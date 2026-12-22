@@ -904,6 +904,68 @@ final class RemoteCommandQueueTests: XCTestCase {
         XCTAssertEqual(delivered, 8)
     }
 
+    func testCancellationRejectsLateResultAndPreservesOrdering() async {
+        let queue = RemoteCommandQueue()
+        let started = AsyncGate()
+        let release = AsyncGate()
+        var delivered: [String] = []
+        let old = Task { @MainActor in
+            do {
+                try await queue.enqueueAndWait {
+                    await started.open()
+                    await release.wait()
+                    delivered.append("old finished")
+                }
+                return false
+            } catch is CancellationError {
+                return true
+            } catch {
+                return false
+            }
+        }
+
+        await started.wait()
+        queue.cancel()
+        queue.enqueue(command: .home, coalescing: false) {
+            delivered.append("new")
+        }
+        await release.open()
+        let cancelled = await old.value
+        await queue.waitUntilIdle()
+
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(delivered, ["old finished", "new"])
+    }
+
+    func testCallerCancellationCancelsQueuedOperation() async {
+        let queue = RemoteCommandQueue()
+        let started = AsyncGate()
+        let release = AsyncGate()
+        queue.enqueue(command: .up, coalescing: false) {
+            await started.open()
+            await release.wait()
+        }
+        await started.wait()
+
+        var executed = false
+        let waiting = Task { @MainActor in
+            do {
+                try await queue.enqueueAndWait { executed = true }
+                return false
+            } catch is CancellationError {
+                return true
+            } catch {
+                return false
+            }
+        }
+        waiting.cancel()
+        await release.open()
+        let cancelled = await waiting.value
+        await queue.waitUntilIdle()
+        XCTAssertTrue(cancelled)
+        XCTAssertFalse(executed)
+    }
+
     func testCancelPreventsQueuedGenerationFromRunning() async {
         let queue = RemoteCommandQueue()
         var delivered: [RemoteCommand] = []

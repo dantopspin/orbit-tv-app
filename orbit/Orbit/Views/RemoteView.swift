@@ -99,6 +99,7 @@ private struct RepeatableRemoteButton<Label: View>: View {
 
     @State private var repeatTask: Task<Void, Never>?
     @State private var didRepeat = false
+    @State private var resetSuppressionTask: Task<Void, Never>?
 
     var body: some View {
         Button {
@@ -111,6 +112,7 @@ private struct RepeatableRemoteButton<Label: View>: View {
             minimumDuration: 0.34,
             maximumDistance: 44
         ) {
+            resetSuppressionTask?.cancel()
             didRepeat = true
             beginRepeating()
         } onPressingChanged: { isPressing in
@@ -121,6 +123,9 @@ private struct RepeatableRemoteButton<Label: View>: View {
         .onDisappear {
             repeatTask?.cancel()
             repeatTask = nil
+            resetSuppressionTask?.cancel()
+            resetSuppressionTask = nil
+            didRepeat = false
         }
     }
 
@@ -152,10 +157,12 @@ private struct RepeatableRemoteButton<Label: View>: View {
 
         // Keep suppression alive through the Button release callback so a
         // long press does not generate an extra discrete tap on release.
-        Task { @MainActor in
+        resetSuppressionTask?.cancel()
+        resetSuppressionTask = Task { @MainActor in
             try? await Task.sleep(
                 nanoseconds: 80_000_000
             )
+            guard !Task.isCancelled else { return }
             didRepeat = false
         }
     }
