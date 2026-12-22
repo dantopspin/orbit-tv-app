@@ -13,7 +13,7 @@ Orbit is in release-candidate stabilization. Feature scope for 1.0 is frozen.
 - Samsung Tizen adapter with metadata identity, secure WebSocket control and token persistence
 - LG webOS adapter with secure WebSocket control, prompt pairing, pointer socket supervision and client-key persistence
 - Google / Android TV Remote Service v2 adapter with persistent client identity, bounded pairing and stable server-key identity
-- StoreKit 2 subscriptions for `orbit.weekly` and `orbit.monthly`
+- StoreKit 2 subscriptions for `orbit.weekly`, `orbit.monthly`, and `orbit.yearly`, plus `orbit.lifetime` (non-consumable)
 - Free plan: one TV with the complete essential remote
 - Orbit Pro: multiple TVs, room labels, Custom Remote and favorite apps/inputs
 - Free/Pro identity verification so a different TV cannot inherit the Free slot through a reused IP or Bonjour name
@@ -37,7 +37,7 @@ Items requiring Apple/developer-account setup:
 - Request and receive Apple's multicast networking entitlement before promising Samsung/LG SSDP discovery on physical iPhone
 - Add the granted multicast capability to the App ID, provisioning profile and target entitlements
 - Set the Apple Developer team for signing
-- Create `orbit.weekly` and `orbit.monthly` in App Store Connect in one subscription group and ensure the Paid Apps agreement is active
+- Verify the existing App Store Connect record and exact product IDs. Ensure `orbit.weekly`, `orbit.monthly`, and `orbit.yearly` are in one subscription group, `orbit.lifetime` is non-consumable, and the Paid Apps agreement is active. Do not replace existing live product IDs.
 - Configure privacy-policy URL, Terms/EULA metadata and TestFlight beta details
 - Enable a GitHub `main` branch rule requiring PRs + the `iOS Build` status check and blocking force pushes
 

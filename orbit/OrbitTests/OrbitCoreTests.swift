@@ -956,3 +956,33 @@ private actor AsyncGate {
         }
     }
 }
+
+
+final class InstallationCredentialMigrationTests: XCTestCase {
+    func testExistingNativeStatePreservesCredentialsWhenMarkerIsMissing() throws {
+        let suite = "Orbit.InstallationCredentialMigrationTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(Data([1]), forKey: AppSettings.Keys.savedDevices)
+
+        var clears = 0
+        KeychainStore.prepareForCurrentInstall(defaults: defaults) { clears += 1 }
+
+        XCTAssertEqual(clears, 0)
+        XCTAssertTrue(defaults.bool(forKey: AppSettings.Keys.installationInitialized))
+        XCTAssertEqual(defaults.data(forKey: AppSettings.Keys.savedDevices), Data([1]))
+    }
+
+    func testFreshInstallClearsOnlyOnce() throws {
+        let suite = "Orbit.InstallationCredentialMigrationTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var clears = 0
+        KeychainStore.prepareForCurrentInstall(defaults: defaults) { clears += 1 }
+        KeychainStore.prepareForCurrentInstall(defaults: defaults) { clears += 1 }
+
+        XCTAssertEqual(clears, 1)
+        XCTAssertTrue(defaults.bool(forKey: AppSettings.Keys.installationInitialized))
+    }
+}

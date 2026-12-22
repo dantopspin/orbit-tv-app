@@ -1,4 +1,0 @@
-[submodule "orbit-tv-app"]
-	path = orbit-tv-app
-	url = https://github.com/dantopspin/orbit-tv-app.git
-	branch = main

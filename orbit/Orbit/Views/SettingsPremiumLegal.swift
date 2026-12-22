@@ -247,7 +247,7 @@ private struct SupportView: View {
 
     private let issueURL = URL(
         string:
-            "https://github.com/dantopspin/orbit-tv-remote/issues/new?title=Orbit%20support%20request"
+            "https://github.com/dantopspin/orbit-tv-app/issues/new?title=Orbit%20support%20request"
     )!
 
     var body: some View {
@@ -1833,7 +1833,7 @@ struct TermsOfServiceView: View {
                     ),
                     (
                         "4. Subscriptions",
-                        "Paid subscriptions are offered through Apple’s App Store. Available pricing and billing terms are shown before purchase. Orbit offers weekly and monthly subscription options where available."
+                        "Paid subscriptions are offered through Apple’s App Store. Available pricing and billing terms are shown before purchase. Orbit offers weekly, monthly, and yearly subscription options and a one-time lifetime purchase where available."
                     ),
                     (
                         "5. Availability",

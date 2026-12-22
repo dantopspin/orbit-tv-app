@@ -254,11 +254,28 @@ struct KeychainStore {
         Bundle.main.bundleIdentifier ?? "com.dantopspin.orbitremote"
     }
 
-    static func prepareForCurrentInstall() {
-        let defaults = UserDefaults.standard
+    static func prepareForCurrentInstall(
+        defaults: UserDefaults = .standard,
+        clearCredentials: () -> Void = { KeychainStore.removeAll() }
+    ) {
         guard !defaults.bool(forKey: AppSettings.Keys.installationInitialized) else { return }
 
-        removeAll()
+        // Older native installs may have persisted pairing state before
+        // this marker existed. Preserve their credentials during an update.
+        // A genuinely fresh install still clears credentials left by a reinstall.
+        let hasExistingState =
+            defaults.bool(forKey: AppSettings.Keys.onboardingCompleted) ||
+            defaults.object(forKey: AppSettings.Keys.savedDevices) != nil ||
+            defaults.object(forKey: AppSettings.Keys.selectedDeviceID) != nil ||
+            defaults.object(forKey: AppSettings.Keys.lastPairedDeviceID) != nil ||
+            defaults.object(forKey: AppSettings.Keys.pairedHistoryIDs) != nil ||
+            defaults.object(forKey: AppSettings.Keys.freeDeviceID) != nil ||
+            defaults.object(forKey: AppSettings.Keys.lastReachedTV) != nil
+
+        if !hasExistingState {
+            clearCredentials()
+        }
+
         defaults.set(true, forKey: AppSettings.Keys.installationInitialized)
     }
 

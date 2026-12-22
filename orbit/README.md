@@ -8,7 +8,7 @@ Native iOS TV remote built in SwiftUI for iOS 17+.
 - Local-network control; no Orbit account required.
 - The complete essential remote stays useful on Free.
 - Orbit Pro adds multiple TVs/rooms, Custom Remote, and favorite apps/inputs.
-- StoreKit products: `orbit.weekly` and `orbit.monthly`.
+- StoreKit products: `orbit.weekly`, `orbit.monthly`, `orbit.yearly`, and `orbit.lifetime` (one-time purchase).
 - Red is reserved for the power control.
 
 ## Orbit 1.0 scope
@@ -33,7 +33,7 @@ Roku and Fire TV adapters are experimental and compile only in Debug builds.
 - Android TV Bonjour discovery
 - Samsung/LG SSDP discovery plus manual local-IP connection
 - Reconnect supervision with capped backoff and recovery after network return
-- StoreKit 2 weekly/monthly subscriptions
+- StoreKit 2 weekly/monthly/yearly subscriptions and lifetime purchase
 - Keychain-backed pairing credentials
 - Privacy manifest, legal screens and acknowledgements
 - Settings support route with privacy-safe diagnostics
