@@ -56,12 +56,7 @@ private struct NoTVHomeView: View {
                 ZStack {
                     Circle()
                         .fill(Color.orbitSurface)
-                                                .shadow(
-                            color: Color.black.opacity(0.06),
-                            radius: 14,
-                            x: 0,
-                            y: 6
-                        )
+                        .orbitShadow(.hero)
 
                     OrbitMark(size: 82)
                 }
@@ -94,7 +89,7 @@ private struct NoTVHomeView: View {
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
-                .frame(minHeight: 44)
+                .frame(minHeight: OrbitDesign.minimumTouchTarget)
 
                 Spacer()
             }
@@ -120,13 +115,7 @@ private struct NoTVHomeView: View {
                                         Color.orbitSurface
                                     )
                             )
-                                                        .shadow(
-                                color: Color.black
-                                    .opacity(0.05),
-                                radius: 6,
-                                x: 0,
-                                y: 3
-                            )
+                        .orbitShadow(.control)
                     }
                     .buttonStyle(
                         OrbitPressStyle(

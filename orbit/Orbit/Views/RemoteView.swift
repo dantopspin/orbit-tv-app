@@ -12,12 +12,7 @@ struct DPadView: View {
             ZStack {
                 Circle()
                     .fill(Color.orbitSurface)
-                                        .shadow(
-                        color: Color.black.opacity(0.08),
-                        radius: 14,
-                        x: 0,
-                        y: 6
-                    )
+                        .orbitShadow(.hero)
 
                 Circle()
                     .fill(Color.primary.opacity(0.035))
@@ -46,12 +41,7 @@ struct DPadView: View {
                             Circle()
                                 .fill(Color.orbitSurfaceRaised)
                         )
-                                                .shadow(
-                            color: Color.black.opacity(0.08),
-                            radius: 6,
-                            x: 0,
-                            y: 3
-                        )
+                        .orbitShadow(.control)
                 }
                 .buttonStyle(OrbitPressStyle(cornerRadius: size))
                 .accessibilityLabel("OK")
@@ -185,7 +175,7 @@ struct RoundRemoteButton: View {
                         .font(.caption2)
                 }
             }
-            .foregroundStyle(destructivePower ? Color.white : Color.primary)
+            .foregroundStyle(destructivePower ? Color.orbitOnPower : Color.primary)
             .frame(width: 58, height: 58)
             .background(
                 Circle()
@@ -195,15 +185,7 @@ struct RoundRemoteButton: View {
                         : Color.orbitSurface
                     )
             )
-                        .shadow(
-                color:
-                    destructivePower
-                    ? Color.orbitPower.opacity(0.22)
-                    : Color.black.opacity(0.06),
-                radius: destructivePower ? 10 : 7,
-                x: 0,
-                y: destructivePower ? 4 : 3
-            )
+                        .orbitShadow(destructivePower ? .power : .control)
         }
         .buttonStyle(OrbitPressStyle(cornerRadius: 29))
         .accessibilityLabel(label ?? (destructivePower ? "Power" : "Remote control"))
@@ -240,7 +222,7 @@ struct VolumePill: View {
                 }
             )
         }
-        .frame(height: 54)
+        .frame(height: OrbitDesign.primaryButtonHeight)
         .background(
             Capsule()
                 .fill(Color.orbitSurface)
@@ -283,12 +265,7 @@ struct VolumePill: View {
             }
             .allowsHitTesting(false)
         }
-        .shadow(
-            color: Color.black.opacity(0.05),
-            radius: 7,
-            x: 0,
-            y: 3
-        )
+        .orbitShadow(.control)
     }
 }
 
@@ -353,12 +330,7 @@ struct PlaybackRow: View {
                     Capsule()
                         .fill(Color.orbitSurface)
                 )
-                                .shadow(
-                    color: Color.black.opacity(0.05),
-                    radius: 6,
-                    x: 0,
-                    y: 3
-                )
+                        .orbitShadow(.control)
         }
         .buttonStyle(OrbitPressStyle(cornerRadius: 23))
         .foregroundStyle(.primary)
@@ -412,12 +384,7 @@ struct TouchpadView: View {
                 style: .continuous
             )
             .fill(Color.orbitSurface)
-                        .shadow(
-                color: Color.black.opacity(0.06),
-                radius: 12,
-                x: 0,
-                y: 5
-            )
+                        .orbitShadow(.floating)
 
             VStack(spacing: 10) {
                 touchTarget
@@ -438,7 +405,7 @@ struct TouchpadView: View {
         ZStack {
             Circle()
                 .fill(
-                    Color.primary.opacity(0.045)
+                    Color.orbitSubtleSurface
                 )
 
             Image(systemName: "hand.draw")
@@ -586,7 +553,7 @@ struct RemoteView: View {
         HStack(spacing: 12) {
             Image(systemName: "exclamationmark.circle.fill")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(Color.orbitWarning)
                 .frame(width: 30, height: 30)
                 .background(
                     Circle()
@@ -627,12 +594,7 @@ struct RemoteView: View {
             Capsule(style: .continuous)
                 .fill(Color.orbitSurfaceRaised)
         )
-        .shadow(
-            color: Color.black.opacity(0.08),
-            radius: 12,
-            x: 0,
-            y: 4
-        )
+        .orbitShadow(.floating)
         .transition(
             reduceMotion
             ? .opacity
@@ -737,12 +699,7 @@ struct RemoteView: View {
                 Capsule(style: .continuous)
                     .fill(Color.orbitSurfaceRaised)
             )
-                        .shadow(
-                color: Color.black.opacity(0.08),
-                radius: 12,
-                x: 0,
-                y: 4
-            )
+                        .orbitShadow(.floating)
             .transition(
                 reduceMotion
                 ? .opacity
@@ -757,11 +714,11 @@ struct RemoteView: View {
             HStack(spacing: 10) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(Color.orbitSuccess)
                     .frame(width: 30, height: 30)
                     .background(
                         Circle()
-                            .fill(Color.green.opacity(0.12))
+                            .fill(Color.orbitSuccess.opacity(0.12))
                     )
 
                 Text(trialBannerTitle)
@@ -970,7 +927,7 @@ struct RemoteView: View {
                                     )
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .tint(.primary)
+                                .tint(Color.orbitAccent)
                                 .frame(
                                     maxWidth: .infinity,
                                     minHeight: 44
@@ -994,7 +951,7 @@ struct RemoteView: View {
                                 }
                                 .font(.subheadline.weight(.semibold))
                                 .buttonStyle(.plain)
-                                .frame(minHeight: 44)
+                                .frame(minHeight: OrbitDesign.minimumTouchTarget)
                             }
                         }
                     }
@@ -1039,12 +996,7 @@ struct RemoteView: View {
                                     Capsule()
                                         .fill(Color.orbitSurface)
                                 )
-                                                                .shadow(
-                                    color: Color.black.opacity(0.05),
-                                    radius: 6,
-                                    x: 0,
-                                    y: 3
-                                )
+                        .orbitShadow(.control)
                         }
                         .buttonStyle(OrbitPressStyle(cornerRadius: 23))
                         .foregroundStyle(.primary)
@@ -1123,12 +1075,7 @@ struct RemoteView: View {
                                 Capsule()
                                     .fill(Color.orbitSurface)
                             )
-                                                        .shadow(
-                                color: Color.black.opacity(0.05),
-                                radius: 6,
-                                x: 0,
-                                y: 3
-                            )
+                        .orbitShadow(.control)
                     }
 
                     Button {
@@ -1141,12 +1088,7 @@ struct RemoteView: View {
                                 Capsule()
                                     .fill(Color.orbitSurface)
                             )
-                                                        .shadow(
-                                color: Color.black.opacity(0.05),
-                                radius: 6,
-                                x: 0,
-                                y: 3
-                            )
+                        .orbitShadow(.control)
                     }
                 }
                 .buttonStyle(OrbitPressStyle(cornerRadius: 23))
@@ -1191,7 +1133,7 @@ struct RemoteView: View {
                             } label: {
                                 Label("Keyboard", systemImage: "keyboard")
                                     .frame(maxWidth: .infinity)
-                                    .frame(minHeight: 44)
+                                    .frame(minHeight: OrbitDesign.minimumTouchTarget)
                             }
                         }
 
@@ -1208,7 +1150,7 @@ struct RemoteView: View {
                             } label: {
                                 Label("Apps", systemImage: "square.grid.2x2")
                                     .frame(maxWidth: .infinity)
-                                    .frame(minHeight: 44)
+                                    .frame(minHeight: OrbitDesign.minimumTouchTarget)
                             }
                         }
                     }
@@ -1217,14 +1159,9 @@ struct RemoteView: View {
                         Capsule()
                             .fill(Color.orbitSurface)
                     )
-                                        .shadow(
-                        color: Color.black.opacity(0.05),
-                        radius: 6,
-                        x: 0,
-                        y: 3
-                    )
+                        .orbitShadow(.control)
                     .clipShape(Capsule())
-                    .buttonStyle(OrbitPressStyle(cornerRadius: 22))
+                    .buttonStyle(OrbitPressStyle())
                     .foregroundStyle(.primary)
                 }
                 }
@@ -1438,14 +1375,7 @@ struct RemoteView: View {
                             Circle()
                                 .fill(Color.orbitSurface)
                         )
-                                                .shadow(
-                            color: Color.black.opacity(
-                                0.05
-                            ),
-                            radius: 6,
-                            x: 0,
-                            y: 3
-                        )
+                        .orbitShadow(.control)
 
                     VStack(
                         alignment: .leading,
@@ -1493,7 +1423,7 @@ struct RemoteView: View {
                                         appModel
                                             .connectionState ==
                                             .connected
-                                        ? Color.green
+                                        ? Color.orbitSuccess
                                         : Color.secondary
                                             .opacity(0.35)
                                     )
@@ -1570,17 +1500,10 @@ struct RemoteView: View {
                         Circle()
                             .fill(Color.orbitSurface)
                     )
-                                        .shadow(
-                        color: Color.black.opacity(
-                            0.05
-                        ),
-                        radius: 6,
-                        x: 0,
-                        y: 3
-                    )
+                        .orbitShadow(.control)
             }
             .buttonStyle(
-                OrbitPressStyle(cornerRadius: 22)
+                OrbitPressStyle()
             )
             .foregroundStyle(.primary)
             .accessibilityLabel("Menu")
@@ -1608,12 +1531,7 @@ struct TVPairingSheet: View {
                             Circle()
                                 .fill(Color.orbitSurface)
                         )
-                                                .shadow(
-                            color: Color.black.opacity(0.06),
-                            radius: 10,
-                            x: 0,
-                            y: 4
-                        )
+                        .orbitShadow(.panel)
 
                     Text("Pair with your TV")
                         .font(.title2.bold())
@@ -1973,7 +1891,7 @@ struct AppsInputsView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .tint(.primary)
+            .tint(Color.orbitAccent)
         }
         .frame(maxHeight: .infinity)
     }
@@ -2296,7 +2214,7 @@ struct MoreMenuSheet: View {
                                                 systemImage: "pin.slash"
                                             )
                                         }
-                                        .tint(Color.accentColor)
+                                        .tint(Color.orbitAccent)
                                     }
                                 }
                                 .swipeActions(
@@ -2578,7 +2496,7 @@ struct MoreMenuSheet: View {
                             Circle()
                                 .fill(
                                     isReachableNow(device)
-                                        ? Color.green
+                                        ? Color.orbitSuccess
                                         : Color.secondary.opacity(0.35)
                                 )
                                 .frame(width: 9, height: 9)
@@ -2672,7 +2590,7 @@ struct MoreMenuSheet: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(
                         isPinned
-                            ? Color.accentColor
+                            ? Color.orbitAccent
                             : Color.secondary
                     )
                     .symbolEffect(
