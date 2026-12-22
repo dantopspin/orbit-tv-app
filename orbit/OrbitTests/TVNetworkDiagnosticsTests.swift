@@ -1,0 +1,157 @@
+import XCTest
+@testable import Orbit
+
+// SIMULATED tests: classification logic exercised with injected port
+// findings. No network is touched and no real device is involved —
+// real-device validation of discovery happens separately, on hardware.
+
+final class TVNetworkDiagnosticsTests: XCTestCase {
+    private func classify(
+        openPorts: [UInt16],
+        openKinds: [TVServiceKind],
+        legacyCount: Int = 0
+    ) -> TVDiagnosticsReport {
+        TVNetworkDiagnostics.classify(
+            host: "192.168.1.24",
+            openPorts: openPorts,
+            openKinds: openKinds,
+            probedPortCount: TVNetworkDiagnostics.servicePorts.count,
+            legacyAndroidTVServices: legacyCount
+        )
+    }
+
+    func testVestelPortalProducesUnsupportedHeadline() {
+        let report = classify(
+            openPorts: [1925],
+            openKinds: [.vestelSmartPortal]
+        )
+
+        XCTAssertEqual(report.openFindings.count, 1)
+        XCTAssertTrue(
+            report.headline.contains("Vestel"),
+            "Expected Vestel in headline, got: \(report.headline)"
+        )
+        XCTAssertTrue(
+            report.headline.contains("Daewoo"),
+            "Expected Daewoo naming in headline"
+        )
+        XCTAssertNotNil(report.detail)
+    }
+
+    func testRokuProducesNotSupportedHeadline() {
+        let report = classify(
+            openPorts: [8060],
+            openKinds: [.rokuECP]
+        )
+
+        XCTAssertTrue(report.headline.contains("Roku"))
+        XCTAssertTrue(report.headline.contains("can’t control"))
+        XCTAssertNotNil(report.detail)
+    }
+
+    func testFireTVProducesNotSupportedHeadline() {
+        let report = classify(
+            openPorts: [8080],
+            openKinds: [.fireTV]
+        )
+
+        XCTAssertTrue(report.headline.contains("Fire TV"))
+        XCTAssertTrue(report.headline.contains("can’t control"))
+    }
+
+    func testAndroidTVPortsProduceRetryHeadline() {
+        let report = classify(
+            openPorts: [6466, 6467],
+            openKinds: [.androidTVRemote, .androidTVPairing]
+        )
+
+        XCTAssertTrue(
+            report.headline.contains("Android TV"),
+            "Expected Android TV in headline, got: \(report.headline)"
+        )
+        XCTAssertTrue(
+            report.headline.contains("try connecting again"),
+            "Expected retry guidance in headline"
+        )
+    }
+
+    func testSamsungPortsProducePairingFailedHeadline() {
+        let report = classify(
+            openPorts: [8002],
+            openKinds: [.samsungTizen]
+        )
+
+        XCTAssertTrue(report.headline.contains("Samsung"))
+        XCTAssertTrue(report.headline.contains("couldn’t complete pairing"))
+    }
+
+    func testLGPortsProducePairingFailedHeadline() {
+        let report = classify(
+            openPorts: [3001],
+            openKinds: [.lgWebOS]
+        )
+
+        XCTAssertTrue(report.headline.contains("LG webOS"))
+        XCTAssertTrue(report.headline.contains("couldn’t complete pairing"))
+    }
+
+    func testADBOnlyProducesWakeHint() {
+        let report = classify(
+            openPorts: [5555],
+            openKinds: [.androidADB]
+        )
+
+        XCTAssertTrue(report.headline.contains("remote service didn’t respond"))
+        XCTAssertNotNil(report.detail)
+    }
+
+    func testNoOpenPortsButLegacyMDNSProducesLegacyHeadline() {
+        let report = classify(
+            openPorts: [],
+            openKinds: [],
+            legacyCount: 1
+        )
+
+        XCTAssertTrue(report.headline.contains("older Android TV remote protocol"))
+        XCTAssertTrue(report.headline.contains("isn’t supported"))
+        XCTAssertEqual(report.legacyAndroidTVServices, 1)
+    }
+
+    func testNothingOpenProducesNoAnswerHeadline() {
+        let report = classify(
+            openPorts: [],
+            openKinds: [],
+            legacyCount: 0
+        )
+
+        XCTAssertTrue(report.headline.contains("No TV services answered"))
+        XCTAssertTrue(
+            report.headline.contains("same Wi-Fi")
+        )
+        XCTAssertTrue(report.openFindings.isEmpty)
+    }
+
+    func testAndroidTakesPriorityOverADB() {
+        let report = classify(
+            openPorts: [6466, 5555],
+            openKinds: [.androidTVRemote, .androidADB]
+        )
+
+        XCTAssertTrue(
+            report.headline.contains("try connecting again"),
+            "Android TV remote should outrank the bare ADB finding"
+        )
+    }
+
+    func testServicePortMapIsUniqueAndCoversCanon() {
+        let ports = TVNetworkDiagnostics.servicePorts.map(\.port)
+        XCTAssertEqual(ports.count, Set(ports).count, "Ports must be unique")
+
+        for canonical: UInt16 in [6466, 6467, 8001, 8002, 3000, 3001, 8060, 8080, 1925, 1926, 5555] {
+            XCTAssertTrue(
+                ports.contains(canonical),
+                "Port map should include \(canonical)"
+            )
+        }
+    }
+}
