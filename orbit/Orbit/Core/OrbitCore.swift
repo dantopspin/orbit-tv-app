@@ -133,7 +133,43 @@ struct AppSettings {
     }
 }
 
+// Semantic design tokens shared by every Orbit screen. System colors
+// resolve automatically for light, dark and increased-contrast appearances.
+enum OrbitDesign {
+    static let controlRadius: CGFloat = 22
+    static let panelRadius: CGFloat = 18
+    static let primaryButtonHeight: CGFloat = 54
+    static let minimumTouchTarget: CGFloat = 44
+    static let pressScale: CGFloat = 0.985
+    static let pressDuration: Double = 0.10
+    static let pressOverlayOpacity: Double = 0.08
+    static let disabledOpacity: Double = 0.55
+
+    enum Elevation: Equatable {
+        case control, panel, raisedPanel, subtlePanel, floating, hero, power, selected, unselected
+
+        var metrics: (opacity: Double, radius: CGFloat, y: CGFloat) {
+            switch self {
+            case .control: return (0.05, 6, 3)
+            case .panel: return (0.06, 10, 4)
+            case .raisedPanel: return (0.05, 8, 3)
+            case .subtlePanel: return (0.035, 8, 3)
+            case .floating: return (0.08, 12, 4)
+            case .hero: return (0.08, 14, 6)
+            case .power: return (0.22, 10, 4)
+            case .selected: return (0.055, 8, 3)
+            case .unselected: return (0.035, 5, 3)
+            }
+        }
+    }
+}
+
 extension Color {
+    static let orbitAccent = Color.primary
+    static let orbitOnAccent = Color(uiColor: .systemBackground)
+    static let orbitSuccess = Color(uiColor: .systemGreen)
+    static let orbitWarning = Color(uiColor: .systemOrange)
+    static let orbitSubtleSurface = Color.primary.opacity(0.045)
     static let orbitBackground = Color(uiColor: .systemGroupedBackground)
     /// Flat card wash — a quiet step up from the canvas instead of an
     /// opaque card, so content sits directly on the background with
@@ -142,11 +178,12 @@ extension Color {
     static let orbitSurfaceRaised = Color(uiColor: .tertiarySystemGroupedBackground)
     static let orbitSeparator = Color(uiColor: .separator).opacity(0.30)
     static let orbitPower = Color(red: 0.95, green: 0.20, blue: 0.18)
+    static let orbitOnPower = Color.white
 }
 
 private struct OrbitRaisedPanelModifier: ViewModifier {
     let cornerRadius: CGFloat
-    let shadowOpacity: Double
+    let elevation: OrbitDesign.Elevation
 
     func body(content: Content) -> some View {
         content
@@ -157,71 +194,87 @@ private struct OrbitRaisedPanelModifier: ViewModifier {
                 )
                 .fill(Color.orbitSurface)
             )
-                        .shadow(
-                color: Color.black.opacity(
-                    shadowOpacity
-                ),
-                radius: 8,
-                x: 0,
-                y: 3
-            )
+            .orbitShadow(elevation)
     }
 }
 
 extension View {
+    func orbitShadow(_ elevation: OrbitDesign.Elevation) -> some View {
+        let metrics = elevation.metrics
+        return shadow(
+            color: (elevation == .power ? Color.orbitPower : Color.black)
+                .opacity(metrics.opacity),
+            radius: metrics.radius, x: 0, y: metrics.y
+        )
+    }
+
     func orbitRaisedPanel(
-        cornerRadius: CGFloat = 18,
-        shadowOpacity: Double = 0.05
+        cornerRadius: CGFloat = OrbitDesign.panelRadius,
+        elevation: OrbitDesign.Elevation = .raisedPanel
     ) -> some View {
         modifier(
             OrbitRaisedPanelModifier(
                 cornerRadius: cornerRadius,
-                shadowOpacity: shadowOpacity
+                elevation: elevation
             )
         )
     }
 }
 
 struct OrbitPressStyle: ButtonStyle {
-    var cornerRadius: CGFloat = 22
+    var cornerRadius: CGFloat = OrbitDesign.controlRadius
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(cornerRadius: CGFloat = OrbitDesign.controlRadius) {
+        self.cornerRadius = cornerRadius
+    }
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(
-                configuration.isPressed
-                ? 0.985
+                configuration.isPressed && !reduceMotion && isEnabled
+                ? OrbitDesign.pressScale
                 : 1
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(
-                        configuration.isPressed
-                        ? Color.primary.opacity(0.08)
+                        configuration.isPressed && isEnabled
+                        ? Color.orbitAccent.opacity(OrbitDesign.pressOverlayOpacity)
                         : Color.clear
                     )
                     .allowsHitTesting(false)
             )
+            .opacity(isEnabled ? 1 : OrbitDesign.disabledOpacity)
             .animation(
-                .easeOut(duration: 0.10),
+                reduceMotion ? nil : .easeOut(duration: OrbitDesign.pressDuration),
                 value: configuration.isPressed
             )
     }
 }
 
 struct OrbitPrimaryButtonStyle: ButtonStyle {
-    var height: CGFloat = 54
+    var height: CGFloat = OrbitDesign.primaryButtonHeight
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(height: CGFloat = OrbitDesign.primaryButtonHeight) {
+        self.height = height
+    }
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
-            .foregroundStyle(Color(uiColor: .systemBackground))
+            .foregroundStyle(Color.orbitOnAccent)
             .frame(maxWidth: .infinity)
             .frame(height: height)
             .background(
                 Capsule(style: .continuous)
-                    .fill(Color.primary.opacity(configuration.isPressed ? 0.78 : 1))
+                    .fill(Color.orbitAccent.opacity(configuration.isPressed && isEnabled ? 0.78 : 1))
             )
-            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
+            .opacity(isEnabled ? 1 : OrbitDesign.disabledOpacity)
+            .animation(reduceMotion ? nil : .easeOut(duration: OrbitDesign.pressDuration), value: configuration.isPressed)
     }
 }
 

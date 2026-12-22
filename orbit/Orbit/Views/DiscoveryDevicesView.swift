@@ -41,12 +41,7 @@ struct DiscoveryView: View {
                             Circle()
                                 .fill(Color.orbitSurface)
                         )
-                                                .shadow(
-                            color: Color.black.opacity(0.06),
-                            radius: 10,
-                            x: 0,
-                            y: 4
-                        )
+                        .orbitShadow(.panel)
 
                     VStack(spacing: 6) {
                         Text("Find Your TV")
@@ -109,7 +104,7 @@ struct DiscoveryView: View {
                             .buttonStyle(
                                 .borderedProminent
                             )
-                            .tint(.primary)
+                            .tint(Color.orbitAccent)
 
                             if appModel.discovery
                                 .automaticSearchLimited ||
@@ -142,7 +137,7 @@ struct DiscoveryView: View {
                                 .semibold
                             )
                         )
-                        .frame(minHeight: 44)
+                        .frame(minHeight: OrbitDesign.minimumTouchTarget)
                     }
                 } else {
                     List(appModel.discovery.devices) { device in
@@ -183,9 +178,7 @@ struct DiscoveryView: View {
                                     .background(
                                         Circle()
                                             .fill(
-                                                Color.primary.opacity(
-                                                    0.045
-                                                )
+                                                Color.orbitSubtleSurface
                                             )
                                     )
 
@@ -279,7 +272,7 @@ struct DiscoveryView: View {
                                 .semibold
                             )
                         )
-                        .frame(minHeight: 44)
+                        .frame(minHeight: OrbitDesign.minimumTouchTarget)
                     }
 
                     if appModel.currentDevice == nil {
@@ -293,7 +286,7 @@ struct DiscoveryView: View {
                                 .semibold
                             )
                         )
-                        .frame(minHeight: 44)
+                        .frame(minHeight: OrbitDesign.minimumTouchTarget)
                     }
                 }
                 .padding(.bottom, 16)
@@ -419,7 +412,7 @@ struct DiscoveryView: View {
             if reconnectingSaved {
                 HStack(spacing: 10) {
                     ProgressView()
-                        .tint(Color(uiColor: .systemBackground))
+                        .tint(Color.orbitOnAccent)
 
                     Text("Connecting…")
                         .font(.headline)
@@ -429,7 +422,7 @@ struct DiscoveryView: View {
                 .frame(height: 66)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(1))
+                        .fill(Color.orbitAccent)
                 )
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Connecting to \(record.name)")
@@ -439,7 +432,7 @@ struct DiscoveryView: View {
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .frame(minHeight: 44)
+                .frame(minHeight: OrbitDesign.minimumTouchTarget)
             } else {
                 Button {
                     attemptReconnect(record)
@@ -504,7 +497,7 @@ struct DiscoveryView: View {
                     }
                     .font(.subheadline.weight(.semibold))
                     .buttonStyle(.bordered)
-                    .tint(.primary)
+                    .tint(Color.orbitAccent)
                     .disabled(reconnectingSaved)
                 }
                 .padding(.horizontal, 8)
@@ -641,7 +634,7 @@ struct DiscoveryView: View {
                             }
                             .font(.subheadline.weight(.semibold))
                             .buttonStyle(.bordered)
-                            .tint(.primary)
+                            .tint(Color.orbitAccent)
                             .disabled(
                                 appModel.discovery.isSearching
                             )
@@ -755,7 +748,7 @@ private struct TVDiagnosticRow: View {
                     ? "checkmark.circle.fill" : "circle.slash.fill"
             )
             .foregroundStyle(
-                answered ? Color.green : Color.secondary
+                answered ? Color.orbitSuccess : Color.secondary
             )
             .padding(.top, 2)
 
@@ -838,9 +831,7 @@ struct DevicesView: View {
                                     .background(
                                         Circle()
                                             .fill(
-                                                Color.primary.opacity(
-                                                    0.045
-                                                )
+                                                Color.orbitSubtleSurface
                                             )
                                     )
 
@@ -1022,9 +1013,7 @@ private struct RoomAssignmentsView: View {
                                     .background(
                                         Circle()
                                             .fill(
-                                                Color.primary.opacity(
-                                                    0.045
-                                                )
+                                                Color.orbitSubtleSurface
                                             )
                                     )
 
