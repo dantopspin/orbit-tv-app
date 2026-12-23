@@ -14,6 +14,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     private let eventEmitter = TVAdapterEventEmitter()
 
     private var transport: JSONWebSocketTransport?
+    private var connectionGeneration = 0
     private var metadata: SamsungTVMetadata?
 
     var events: AsyncStream<TVAdapterEvent> {
@@ -59,8 +60,12 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
 
     func connect() async throws -> TVConnectionInfo {
         await disconnect()
+        try Task.checkCancellation()
+        let generation = connectionGeneration
 
         let metadata = try await fetchMetadata()
+        try Task.checkCancellation()
+        guard connectionGeneration == generation else { throw CancellationError() }
         self.metadata = metadata
 
         let previousDeviceID = device.id
@@ -107,6 +112,13 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             delegate: trustDelegate
         )
         self.transport = transport
+        var connected = false
+        defer {
+            if !connected {
+                transport.disconnect()
+                if self.transport === transport { self.transport = nil }
+            }
+        }
 
         transport.onUnexpectedClose = {
             [weak eventEmitter] error in
@@ -123,6 +135,10 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         let data = try await transport.nextEvent(
             timeout: 60
         )
+        try Task.checkCancellation()
+        guard connectionGeneration == generation, self.transport === transport else {
+            throw CancellationError()
+        }
         let envelope = try parseEnvelope(data)
 
         guard envelope.event == "ms.channel.connect" else {
@@ -176,6 +192,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             }
         }
 
+        connected = true
         return TVConnectionInfo(
             state: metadata.isPoweredOff ? .off : .connected,
             capabilities: device.capabilities,
@@ -184,6 +201,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     }
 
     func disconnect() async {
+        connectionGeneration += 1
         transport?.disconnect()
         transport = nil
     }

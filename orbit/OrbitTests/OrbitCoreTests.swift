@@ -1048,3 +1048,84 @@ final class InstallationCredentialMigrationTests: XCTestCase {
         XCTAssertTrue(defaults.bool(forKey: AppSettings.Keys.installationInitialized))
     }
 }
+
+@MainActor
+final class AdapterCallbackGateTests: XCTestCase {
+    func testCompletionBeforeWaitIsConsumedWithoutStartingTransport() async throws {
+        let gate = AdapterCallbackGate<Int>()
+        gate.succeed(42)
+        gate.succeed(99)
+        var started = false
+        let value = try await gate.wait { started = true }
+        XCTAssertEqual(value, 42)
+        XCTAssertFalse(started)
+    }
+
+    func testCancellationBeforeWaitDoesNotStartTransport() async {
+        let gate = AdapterCallbackGate<Int>()
+        gate.fail(CancellationError())
+        var started = false
+        do {
+            _ = try await gate.wait { started = true }
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+            XCTAssertFalse(started)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testCancellationWhileWaitingIgnoresLateCallback() async {
+        let gate = AdapterCallbackGate<Int>()
+        let started = AsyncGate()
+        let waiter = Task { @MainActor in
+            do {
+                _ = try await gate.wait {
+                    Task { await started.open() }
+                }
+                return false
+            } catch is CancellationError {
+                return true
+            } catch {
+                return false
+            }
+        }
+        await started.wait()
+        waiter.cancel()
+        let didCancel = await waiter.value
+        gate.succeed(9)
+        XCTAssertTrue(didCancel)
+    }
+
+    func testTimeoutResolvesWaitWithoutCallback() async {
+        let gate = AdapterCallbackGate<Int>()
+        do {
+            _ = try await gate.wait {
+                gate.fail(after: 0.01, with: TVControlError.unreachable)
+            }
+            XCTFail("Expected timeout")
+        } catch let error as TVControlError {
+            if case .unreachable = error { return }
+            XCTFail("Unexpected transport error")
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+}
+
+@MainActor
+final class WebSocketLifecycleTests: XCTestCase {
+    func testClosedTransportRejectsEventWaitImmediately() async throws {
+        let url = try XCTUnwrap(URL(string: "ws://127.0.0.1:9"))
+        let transport = JSONWebSocketTransport(url: url, configuration: .ephemeral)
+        // No socket is started; this test never touches the network.
+        transport.disconnect()
+        do {
+            _ = try await transport.nextEvent(timeout: 0)
+            XCTFail("A closed transport cannot receive events")
+        } catch let error as TVControlError {
+            if case .unreachable = error { return }
+            XCTFail("Unexpected transport error")
+        }
+    }
+}
