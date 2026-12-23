@@ -21,6 +21,9 @@ final class AndroidTVAdapter: TVControlling {
     private var remoteManager: RemoteManager?
     private var pairingExpiryTask: Task<Void, Never>?
     private var remoteGeneration = 0
+    private var lifecycleGeneration = 0
+    private var cancelPairingWait: (() -> Void)?
+    private var cancelRemoteWait: (() -> Void)?
 
     init(device: TVDevice) {
         self.device = device
@@ -60,6 +63,9 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     func connect() async throws -> TVConnectionInfo {
+        await disconnect()
+        try Task.checkCancellation()
+        let generation = lifecycleGeneration
         try prepareProtocolManagersIfNeeded()
 
         if hasPairingMarker {
@@ -78,6 +84,8 @@ final class AndroidTVAdapter: TVControlling {
                         timeout: 1.0
                     )
 
+                guard lifecycleGeneration == generation else { throw CancellationError() }
+                try Task.checkCancellation()
                 guard pairingServiceReachable else {
                     throw TVControlError.transport(
                         "Android TV rejected the saved pairing identity, but its pairing service is not reachable yet. Make sure the TV is awake and try again."
@@ -132,6 +140,11 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     func disconnect() async {
+        lifecycleGeneration += 1
+        cancelPairingWait?()
+        cancelPairingWait = nil
+        cancelRemoteWait?()
+        cancelRemoteWait = nil
         pairingExpiryTask?.cancel()
         pairingExpiryTask = nil
 
@@ -146,6 +159,7 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     func pairingRequirement() async throws -> TVPairingRequirement {
+        try Task.checkCancellation()
         try prepareProtocolManagersIfNeeded()
 
         if pairingManager != nil {
@@ -166,14 +180,11 @@ final class AndroidTVAdapter: TVControlling {
         )
         pairingManager = manager
 
-        let gate = AndroidTVCallbackGate<TVPairingRequirement>()
+        let gate = AdapterCallbackGate<TVPairingRequirement>()
+        cancelPairingWait = { gate.fail(CancellationError()) }
 
         do {
-            let requirement = try await withCheckedThrowingContinuation {
-                (continuation:
-                    CheckedContinuation<TVPairingRequirement, Error>) in
-
-                gate.install(continuation)
+            let requirement = try await gate.wait {
                 gate.fail(
                     after: 12,
                     with: TVControlError.transport(
@@ -213,13 +224,18 @@ final class AndroidTVAdapter: TVControlling {
                 )
             }
 
+            try Task.checkCancellation()
+            guard pairingManager === manager else { throw CancellationError() }
+            cancelPairingWait = nil
             schedulePairingExpiry()
             return requirement
         } catch {
+            manager.stateChanged = nil
             manager.disconnect()
 
             if pairingManager === manager {
                 pairingManager = nil
+                cancelPairingWait = nil
             }
 
             throw error
@@ -237,10 +253,8 @@ final class AndroidTVAdapter: TVControlling {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
 
-        guard code.count == 6,
-              code.allSatisfy({
-                  $0.isNumber || ("A"..."F").contains(String($0))
-              }) else {
+        guard code.utf8.count == 6,
+              code.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) }) else {
             throw TVControlError.permissionDenied(
                 "The Android TV code must contain 6 hexadecimal characters."
             )
@@ -255,13 +269,11 @@ final class AndroidTVAdapter: TVControlling {
         pairingExpiryTask?.cancel()
         pairingExpiryTask = nil
 
-        let gate = AndroidTVCallbackGate<Void>()
+        let gate = AdapterCallbackGate<Void>()
+        cancelPairingWait = { gate.fail(CancellationError()) }
 
         do {
-            try await withCheckedThrowingContinuation {
-                (continuation: CheckedContinuation<Void, Error>) in
-
-                gate.install(continuation)
+            try await gate.wait {
                 gate.fail(
                     after: 12,
                     with: TVControlError.permissionDenied(
@@ -290,14 +302,19 @@ final class AndroidTVAdapter: TVControlling {
 
                 manager.sendSecret(code)
             }
+            try Task.checkCancellation()
+            guard pairingManager === manager else { throw CancellationError() }
         } catch {
+            let wasCurrent = pairingManager === manager
             manager.stateChanged = nil
             manager.disconnect()
 
-            if pairingManager === manager {
+            if wasCurrent {
                 pairingManager = nil
+                cancelPairingWait = nil
             }
 
+            guard wasCurrent, !Task.isCancelled else { throw CancellationError() }
             if let controlError =
                     error as? TVControlError,
                case .permissionDenied = controlError,
@@ -310,6 +327,7 @@ final class AndroidTVAdapter: TVControlling {
             throw error
         }
 
+        cancelPairingWait = nil
         manager.stateChanged = nil
         manager.disconnect()
         pairingManager = nil
@@ -495,8 +513,11 @@ final class AndroidTVAdapter: TVControlling {
             ) as? String ?? "1"
         )
 
+        try Task.checkCancellation()
         remoteGeneration += 1
         let generation = remoteGeneration
+        cancelRemoteWait?()
+        cancelRemoteWait = nil
 
         if let previousManager = remoteManager {
             previousManager.stateChanged = nil
@@ -510,13 +531,11 @@ final class AndroidTVAdapter: TVControlling {
         )
         remoteManager = manager
 
-        let gate = AndroidTVCallbackGate<Void>()
+        let gate = AdapterCallbackGate<Void>()
+        cancelRemoteWait = { gate.fail(CancellationError()) }
 
         do {
-            try await withCheckedThrowingContinuation {
-                (continuation: CheckedContinuation<Void, Error>) in
-
-                gate.install(continuation)
+            try await gate.wait {
                 gate.fail(
                     after: 10,
                     with: TVControlError.transport(
@@ -558,16 +577,21 @@ final class AndroidTVAdapter: TVControlling {
                     timeout: 8
                 )
             }
+            try Task.checkCancellation()
+            guard remoteGeneration == generation, remoteManager === manager else { throw CancellationError() }
         } catch {
+            manager.stateChanged = nil
             manager.disconnect()
 
             if remoteManager === manager {
                 remoteManager = nil
+                cancelRemoteWait = nil
             }
 
             throw error
         }
 
+        cancelRemoteWait = nil
         resolveStableIdentityFromServerKey()
 
         manager.stateChanged = { [weak self, weak manager] state in
@@ -807,18 +831,35 @@ private final class AndroidTVServerKeyBox: @unchecked Sendable {
     }
 }
 
-private final class AndroidTVCallbackGate<Value: Sendable>: @unchecked Sendable {
+final class AdapterCallbackGate<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Value, Error>?
     private var timeoutTask: Task<Void, Never>?
-    private var resolved = false
+    private var result: Swift.Result<Value, Error>?
 
-    func install(
-        _ continuation: CheckedContinuation<Value, Error>
-    ) {
-        lock.lock()
-        self.continuation = continuation
-        lock.unlock()
+    // The completion may race cancellation, timeout, or even installation.
+    // Keep the winning result until the sole waiter can consume it.
+    @MainActor
+    func wait(start: @MainActor () -> Void) async throws -> Value {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                if let result {
+                    lock.unlock()
+                    continuation.resume(with: result)
+                    return
+                }
+                self.continuation = continuation
+                lock.unlock()
+                if Task.isCancelled {
+                    fail(CancellationError())
+                } else {
+                    start()
+                }
+            }
+        } onCancel: {
+            self.fail(CancellationError())
+        }
     }
 
     func succeed(_ value: Value) {
@@ -849,7 +890,7 @@ private final class AndroidTVCallbackGate<Value: Sendable>: @unchecked Sendable 
 
         lock.lock()
 
-        if resolved {
+        if result != nil {
             lock.unlock()
             task.cancel()
             return
@@ -865,12 +906,12 @@ private final class AndroidTVCallbackGate<Value: Sendable>: @unchecked Sendable 
     ) {
         lock.lock()
 
-        guard !resolved else {
+        guard self.result == nil else {
             lock.unlock()
             return
         }
 
-        resolved = true
+        self.result = result
         let continuation = self.continuation
         self.continuation = nil
         let timeoutTask = self.timeoutTask

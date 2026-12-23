@@ -11,6 +11,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     private let eventEmitter = TVAdapterEventEmitter()
 
     private var transport: JSONWebSocketTransport?
+    private var connectionGeneration = 0
     private var pointerSession: URLSession?
     private var pointerTask: URLSessionWebSocketTask?
     private var pointerReaderTask: Task<Void, Never>?
@@ -120,61 +121,77 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 
     func connect() async throws -> TVConnectionInfo {
         await disconnect()
+        try Task.checkCancellation()
+        let generation = connectionGeneration
+        do {
+            let previousID = device.id
+            let identified = try await identify()
+            try checkConnection(generation)
+            device = identified
 
-        let previousID = device.id
-        let identified = try await identify()
-        device = identified
-
-        if previousID != identified.id,
-           let credential =
-                try? PairingCredentialStore.load(
-                    LGCredential.self,
+            if previousID != identified.id,
+               let credential =
+                    try? PairingCredentialStore.load(
+                        LGCredential.self,
+                        platform: .lgWebOS,
+                        deviceID: previousID
+                    ) {
+                try? PairingCredentialStore.save(
+                    credential,
+                    platform: .lgWebOS,
+                    deviceID: identified.id
+                )
+                PairingCredentialStore.remove(
                     platform: .lgWebOS,
                     deviceID: previousID
-                ) {
-            try? PairingCredentialStore.save(
-                credential,
-                platform: .lgWebOS,
-                deviceID: identified.id
+                )
+            }
+
+            try await connect(
+                using: "wss",
+                port: Self.securePort
             )
-            PairingCredentialStore.remove(
-                platform: .lgWebOS,
-                deviceID: previousID
+
+            try checkConnection(generation)
+            await refreshDeviceMetadataIfAvailable(generation: generation)
+            try checkConnection(generation)
+
+            let capabilities: Set<TVCapability> = [
+                .directionalNavigation,
+                .touchpad,
+                .keyboard,
+                .power,
+                .volume,
+                .mute,
+                .inputSelection,
+                .appLaunching,
+                .playback,
+                .channels
+            ]
+
+            device.capabilities = capabilities
+
+            try await connectPointerSocket(generation: generation)
+            try checkConnection(generation)
+
+            return TVConnectionInfo(
+                state: .connected,
+                capabilities: capabilities,
+                pairingRequirement: .none
             )
+        } catch {
+            if connectionGeneration == generation { await disconnect() }
+            throw error
         }
+    }
 
-        try await connect(
-            using: "wss",
-            port: Self.securePort
-        )
-
-        await refreshDeviceMetadataIfAvailable()
-
-        let capabilities: Set<TVCapability> = [
-            .directionalNavigation,
-            .touchpad,
-            .keyboard,
-            .power,
-            .volume,
-            .mute,
-            .inputSelection,
-            .appLaunching,
-            .playback,
-            .channels
-        ]
-
-        device.capabilities = capabilities
-
-        try await connectPointerSocket()
-
-        return TVConnectionInfo(
-            state: .connected,
-            capabilities: capabilities,
-            pairingRequirement: .none
-        )
+    private func checkConnection(_ generation: Int) throws {
+        try Task.checkCancellation()
+        guard connectionGeneration == generation else { throw CancellationError() }
     }
 
     func disconnect() async {
+        connectionGeneration += 1
         pointerPingTask?.cancel()
         pointerPingTask = nil
 
@@ -356,6 +373,9 @@ final class LGWebOSAdapter: NSObject, TVControlling {
                     timeout: 60
                 )
             } catch {
+                if error is CancellationError || Task.isCancelled || self.transport !== transport {
+                    throw CancellationError()
+                }
                 if sawPrompt {
                     throw TVControlError.permissionDenied(
                         "Check your LG TV and accept the Orbit pairing prompt."
@@ -365,6 +385,8 @@ final class LGWebOSAdapter: NSObject, TVControlling {
                 throw error
             }
 
+            try Task.checkCancellation()
+            guard self.transport === transport else { throw CancellationError() }
             let root = try decode(data)
 
             if root["type"] as? String == "response",
@@ -480,12 +502,13 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         )
     }
 
-    private func connectPointerSocket() async throws {
+    private func connectPointerSocket(generation: Int) async throws {
         let payload = try await request(
             uri:
                 "ssap://com.webos.service.networkinput/getPointerInputSocket"
         )
 
+        try checkConnection(generation)
         guard let socketPath =
             payload["socketPath"] as? String,
               let url = URL(
@@ -590,25 +613,16 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     private func sendPing(
         on task: URLSessionWebSocketTask
     ) async throws {
-        try await withCheckedThrowingContinuation {
-            (
-                continuation:
-                    CheckedContinuation<Void, Error>
-            ) in
-
+        let gate = AdapterCallbackGate<Void>()
+        try await gate.wait {
+            gate.fail(after: 10, with: TVControlError.unreachable)
             task.sendPing { error in
-                if let error {
-                    continuation.resume(
-                        throwing: error
-                    )
-                } else {
-                    continuation.resume()
-                }
+                if let error { gate.fail(error) } else { gate.succeed(()) }
             }
         }
     }
 
-    private func refreshDeviceMetadataIfAvailable() async {
+    private func refreshDeviceMetadataIfAvailable(generation: Int) async {
         guard let payload = try? await request(
             uri:
                 "ssap://com.webos.service.update/getCurrentSWInformation"
@@ -616,6 +630,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             return
         }
 
+        guard connectionGeneration == generation, !Task.isCancelled else { return }
         if let modelName =
                 payload["model_name"] as? String,
            device.name == "LG TV",
@@ -650,6 +665,8 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             id: id,
             timeout: 8
         )
+        try Task.checkCancellation()
+        guard self.transport === transport else { throw CancellationError() }
         let response = try decode(data)
 
         if response["type"] as? String == "error" {
@@ -701,6 +718,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
                 .string(message)
             )
         } catch {
+            if Task.isCancelled || error is CancellationError { throw CancellationError() }
             if pointerTask === task {
                 eventEmitter.yield(
                     .disconnected(

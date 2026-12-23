@@ -1584,6 +1584,9 @@ final class PurchaseManager {
     var errorMessage: String?
 
     @ObservationIgnored private var updatesTask: Task<Void, Never>?
+    @ObservationIgnored private var entitlementRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingProductID: String?
+    @ObservationIgnored var onEntitlementsChanged: (() -> Void)?
 
     init() {
         updatesTask = observeTransactions()
@@ -1595,6 +1598,12 @@ final class PurchaseManager {
     }
 
     func refresh() async {
+        // A slow price request must not overwrite another refresh or
+        // temporarily hide an already verified entitlement.
+        guard !isLoading else {
+            await refreshEntitlements()
+            return
+        }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -1622,9 +1631,10 @@ final class PurchaseManager {
 
     @discardableResult
     func purchase(_ product: Product) async -> Bool {
-        guard !isPurchasing else { return false }
+        guard !isPurchasing, Self.proProductIDs.contains(product.id) else { return false }
 
         isPurchasing = true
+        pendingProductID = nil
         purchasePending = false
         errorMessage = nil
         defer { isPurchasing = false }
@@ -1635,11 +1645,12 @@ final class PurchaseManager {
             switch result {
             case .success(let verification):
                 let transaction = try verified(verification)
-                await transaction.finish()
                 await refreshEntitlements()
+                await transaction.finish()
                 return isPremium
 
             case .pending:
+                pendingProductID = product.id
                 purchasePending = true
                 return false
 
@@ -1663,7 +1674,6 @@ final class PurchaseManager {
         guard !isPurchasing else { return }
 
         isPurchasing = true
-        purchasePending = false
         errorMessage = nil
         defer { isPurchasing = false }
 
@@ -1692,11 +1702,26 @@ final class PurchaseManager {
     }
 
     func refreshEntitlements() async {
+        // Serialize snapshots. A foreground refresh begun before a
+        // purchase/revocation must not publish after the newer snapshot.
+        let previous = entitlementRefreshTask
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            await self?.readCurrentEntitlements()
+        }
+        entitlementRefreshTask = task
+        await task.value
+    }
+
+    private func readCurrentEntitlements() async {
+        let wasPremium = isPremium
+        let wasResolved = entitlementsResolved
         var active = false
         var activeProductID: String?
         var lifetime = false
         var subscription = false
         var trialEnd: Date?
+        var verifiedActiveProductIDs: Set<String> = []
         let now = Date()
 
         for await result in Transaction.currentEntitlements {
@@ -1717,6 +1742,7 @@ final class PurchaseManager {
                !transaction.isUpgraded,
                isNotExpired {
                 active = true
+                verifiedActiveProductIDs.insert(transaction.productID)
 
                 if transaction.productID == Self.lifetimeID {
                     lifetime = true
@@ -1775,8 +1801,13 @@ final class PurchaseManager {
             activeProductID
         entitlementsResolved = true
 
-        if active {
+        if let pendingProductID,
+           verifiedActiveProductIDs.contains(pendingProductID) {
+            self.pendingProductID = nil
             purchasePending = false
+        }
+        if wasPremium != isPremium || !wasResolved {
+            onEntitlementsChanged?()
         }
     }
 
@@ -1784,10 +1815,14 @@ final class PurchaseManager {
         Task { [weak self] in
             for await update in Transaction.updates {
                 guard let self else { return }
-                if let transaction = try? self.verified(update) {
-                    await transaction.finish()
-                    self.purchasePending = false
+                if let transaction = try? self.verified(update),
+                   Self.proProductIDs.contains(transaction.productID) {
                     await self.refreshEntitlements()
+                    await transaction.finish()
+                    if self.pendingProductID == transaction.productID {
+                        self.pendingProductID = nil
+                        self.purchasePending = false
+                    }
                 }
             }
         }
@@ -2283,6 +2318,9 @@ final class AppModel {
     init() {
         KeychainStore.prepareForCurrentInstall()
         deviceStore.ensureAvailableSelection()
+        purchases.onEntitlementsChanged = { [weak self] in
+            self?.enforceFreeSelectionIfNeeded()
+        }
 
         if let history = UserDefaults.standard.stringArray(
             forKey: AppSettings.Keys.pairedHistoryIDs

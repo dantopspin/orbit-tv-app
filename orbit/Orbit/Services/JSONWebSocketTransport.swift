@@ -24,6 +24,7 @@ final class JSONWebSocketTransport {
     private var invalidated = false
 
     private struct PendingRequest {
+        let token: UUID
         let continuation: CheckedContinuation<Data, Error>
         let timeoutTask: Task<Void, Never>
     }
@@ -33,6 +34,7 @@ final class JSONWebSocketTransport {
 
     private var bufferedEvents: [Data] = []
     private var eventContinuation: CheckedContinuation<Data, Error>?
+    private var eventToken: UUID?
     private var eventTimeoutTask: Task<Void, Never>?
 
     init(
@@ -96,6 +98,7 @@ final class JSONWebSocketTransport {
     func sendJSONObject(
         _ object: [String: Any]
     ) async throws {
+        try Task.checkCancellation()
         guard let webSocketTask else {
             throw TVControlError.unreachable
         }
@@ -115,7 +118,10 @@ final class JSONWebSocketTransport {
             try await webSocketTask.send(
                 .string(string)
             )
+            try Task.checkCancellation()
+            guard self.webSocketTask === webSocketTask else { throw CancellationError() }
         } catch {
+            if Task.isCancelled || error is CancellationError { throw CancellationError() }
             throw TVControlError.unreachable
         }
     }
@@ -125,14 +131,16 @@ final class JSONWebSocketTransport {
         id: String,
         timeout: TimeInterval = 8
     ) async throws -> Data {
+        try Task.checkCancellation()
         guard webSocketTask != nil else {
             throw TVControlError.unreachable
         }
 
-        guard pendingRequests[id] == nil else {
+        guard pendingRequests[id] == nil, !retiredRequestIDs.contains(id) else {
             throw TVControlError.invalidResponse
         }
 
+        let token = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<Data, Error>) in
@@ -150,17 +158,24 @@ final class JSONWebSocketTransport {
 
                     self?.failPendingRequest(
                         id: id,
+                        token: token,
                         error: TVControlError.unreachable
                     )
                 }
 
                 pendingRequests[id] = PendingRequest(
+                    token: token,
                     continuation: continuation,
                     timeoutTask: timeoutTask
                 )
 
+                if Task.isCancelled {
+                    failPendingRequest(id: id, token: token, error: CancellationError())
+                    return
+                }
+
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.pendingRequests[id]?.token == token else { return }
 
                     do {
                         try await self.sendJSONObject(
@@ -169,6 +184,7 @@ final class JSONWebSocketTransport {
                     } catch {
                         self.failPendingRequest(
                             id: id,
+                            token: token,
                             error: error
                         )
                     }
@@ -178,6 +194,7 @@ final class JSONWebSocketTransport {
             Task { @MainActor [weak self] in
                 self?.failPendingRequest(
                     id: id,
+                    token: token,
                     error: CancellationError()
                 )
             }
@@ -187,6 +204,8 @@ final class JSONWebSocketTransport {
     func nextEvent(
         timeout: TimeInterval = 60
     ) async throws -> Data {
+        try Task.checkCancellation()
+        guard webSocketTask != nil else { throw TVControlError.unreachable }
         if !bufferedEvents.isEmpty {
             return bufferedEvents.removeFirst()
         }
@@ -195,11 +214,17 @@ final class JSONWebSocketTransport {
             throw TVControlError.invalidResponse
         }
 
+        let token = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<Data, Error>) in
 
                 eventContinuation = continuation
+                eventToken = token
+                if Task.isCancelled {
+                    failEventWaiter(with: CancellationError(), token: token)
+                    return
+                }
 
                 eventTimeoutTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(
@@ -213,14 +238,16 @@ final class JSONWebSocketTransport {
                     }
 
                     self?.failEventWaiter(
-                        with: TVControlError.unreachable
+                        with: TVControlError.unreachable,
+                        token: token
                     )
                 }
             }
         } onCancel: {
             Task { @MainActor [weak self] in
                 self?.failEventWaiter(
-                    with: CancellationError()
+                    with: CancellationError(),
+                    token: token
                 )
             }
         }
@@ -232,6 +259,7 @@ final class JSONWebSocketTransport {
         while !Task.isCancelled {
             do {
                 let message = try await webSocketTask.receive()
+                guard !Task.isCancelled, self.webSocketTask === webSocketTask else { return }
                 let data = try Self.data(from: message)
                 route(data)
             } catch is CancellationError {
@@ -267,6 +295,7 @@ final class JSONWebSocketTransport {
 
         if let eventContinuation {
             self.eventContinuation = nil
+            eventToken = nil
             eventTimeoutTask?.cancel()
             eventTimeoutTask = nil
 
@@ -298,6 +327,9 @@ final class JSONWebSocketTransport {
         }
 
         intentionallyClosed = true
+        invalidated = true
+        readerTask?.cancel()
+        readerTask = nil
 
         pingTask?.cancel()
         pingTask = nil
@@ -316,14 +348,18 @@ final class JSONWebSocketTransport {
             with: TVControlError.unreachable
         )
 
+        bufferedEvents.removeAll()
+        session.invalidateAndCancel()
         onUnexpectedClose?(error)
     }
 
     private func failPendingRequest(
         id: String,
+        token: UUID,
         error: Error
     ) {
-        guard let pending = pendingRequests.removeValue(
+        guard pendingRequests[id]?.token == token,
+              let pending = pendingRequests.removeValue(
             forKey: id
         ) else {
             return
@@ -351,13 +387,16 @@ final class JSONWebSocketTransport {
     }
 
     private func failEventWaiter(
-        with error: Error
+        with error: Error,
+        token: UUID? = nil
     ) {
-        guard let eventContinuation else {
+        guard token == nil || token == eventToken,
+              let eventContinuation else {
             return
         }
 
         self.eventContinuation = nil
+        eventToken = nil
         eventTimeoutTask?.cancel()
         eventTimeoutTask = nil
 
@@ -392,17 +431,11 @@ final class JSONWebSocketTransport {
             throw TVControlError.unreachable
         }
 
-        try await withCheckedThrowingContinuation {
-            (continuation: CheckedContinuation<Void, Error>) in
-
+        let gate = AdapterCallbackGate<Void>()
+        try await gate.wait {
+            gate.fail(after: 10, with: TVControlError.unreachable)
             webSocketTask.sendPing { error in
-                if let error {
-                    continuation.resume(
-                        throwing: error
-                    )
-                } else {
-                    continuation.resume()
-                }
+                if let error { gate.fail(error) } else { gate.succeed(()) }
             }
         }
     }
