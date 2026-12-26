@@ -163,13 +163,15 @@ enum TVNetworkDiagnostics {
         async let legacyCount = countLegacyAndroidTVServices()
         let open = previouslyOpen.union(await newlyOpen)
         let merged = servicePorts.filter { open.contains($0.port) }
+        async let deviceIsOn = isOn(host: previous.host, openPorts: open)
 
         return classify(
             host: previous.host,
             openPorts: merged.map(\.port),
             openKinds: merged.map(\.kind),
             probedPortCount: previous.probedPortCount,
-            legacyAndroidTVServices: await legacyCount
+            legacyAndroidTVServices: await legacyCount,
+            deviceIsOn: await deviceIsOn
         )
     }
 
@@ -193,14 +195,26 @@ enum TVNetworkDiagnostics {
         async let legacyCount = countLegacyAndroidTVServices()
         let open = await ports
         let findings = servicePorts.filter { open.contains($0.port) }
+        async let deviceIsOn = isOn(host: host, openPorts: open)
 
         return classify(
             host: host,
             openPorts: findings.map(\.port),
             openKinds: findings.map(\.kind),
             probedPortCount: servicePorts.count,
-            legacyAndroidTVServices: await legacyCount
+            legacyAndroidTVServices: await legacyCount,
+            deviceIsOn: await deviceIsOn
         )
+    }
+
+    /// A device with every port closed still refuses connections, which
+    /// tells it apart from an address that is off or unused.
+    static func isOn(host: String, openPorts: Set<UInt16>) async -> Bool {
+        guard openPorts.isEmpty else { return true }
+        async let remote = LocalTCPProbe.refuses(host: host, port: 6466, timeout: 1.2)
+        async let pairing = LocalTCPProbe.refuses(host: host, port: 6467, timeout: 1.2)
+        let answers = await [remote, pairing]
+        return answers.contains(true)
     }
 
     /// Run at most four probes at once; retain canonical report order
@@ -240,7 +254,8 @@ enum TVNetworkDiagnostics {
         openPorts: [UInt16],
         openKinds: [TVServiceKind],
         probedPortCount: Int,
-        legacyAndroidTVServices: Int
+        legacyAndroidTVServices: Int,
+        deviceIsOn: Bool = false
     ) -> TVDiagnosticsReport {
         let findings = zip(openPorts, openKinds)
             .map { TVServiceFinding(port: $0, kind: $1) }
@@ -289,13 +304,18 @@ enum TVNetworkDiagnostics {
                 "Orbit currently supports Samsung Tizen, LG webOS and Google TV / Android TV."
         } else if hasADB {
             headline =
-                "An Android device answered, but its remote service didn’t respond. Wake the device, give it a few seconds, and try again."
+                "An Android device is on at this address, but its remote service isn’t running. Restart the device, and check in its app settings that Android TV Remote Service is enabled."
             detail =
-                "Generic TV boxes need the Android TV Remote Service installed to be controllable."
+                "Some boxes don’t include that service or never start it. Orbit can’t control those over Wi-Fi."
         } else if legacyAndroidTVServices > 0 {
             headline =
                 "Orbit found a device on your network speaking an older Android TV remote protocol. That protocol isn’t supported by this version."
             detail = nil
+        } else if deviceIsOn {
+            headline =
+                "A device is on at this address, but it isn’t running a remote service Orbit can use. If it’s an Android TV box, restart it, and check in its app settings that Android TV Remote Service is enabled."
+            detail =
+                "Some boxes never start that service, even when it’s enabled. Orbit can’t control those over Wi-Fi."
         } else {
             headline =
                 "No TV services answered at that address. Check the address, and that the TV is on, awake, and connected to the same Wi-Fi."

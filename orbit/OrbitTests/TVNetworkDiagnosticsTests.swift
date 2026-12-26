@@ -1,3 +1,4 @@
+import Network
 import XCTest
 @testable import Orbit
 
@@ -9,14 +10,16 @@ final class TVNetworkDiagnosticsTests: XCTestCase {
     private func classify(
         openPorts: [UInt16],
         openKinds: [TVServiceKind],
-        legacyCount: Int = 0
+        legacyCount: Int = 0,
+        deviceIsOn: Bool = false
     ) -> TVDiagnosticsReport {
         TVNetworkDiagnostics.classify(
             host: "192.168.1.24",
             openPorts: openPorts,
             openKinds: openKinds,
             probedPortCount: TVNetworkDiagnostics.servicePorts.count,
-            legacyAndroidTVServices: legacyCount
+            legacyAndroidTVServices: legacyCount,
+            deviceIsOn: deviceIsOn
         )
     }
 
@@ -91,13 +94,13 @@ final class TVNetworkDiagnosticsTests: XCTestCase {
         XCTAssertTrue(report.headline.contains("couldn’t complete pairing"))
     }
 
-    func testADBOnlyProducesWakeHint() {
+    func testADBOnlySaysTheRemoteServiceIsNotRunning() {
         let report = classify(
             openPorts: [5555],
             openKinds: [.androidADB]
         )
 
-        XCTAssertTrue(report.headline.contains("remote service didn’t respond"))
+        XCTAssertTrue(report.headline.contains("remote service isn’t running"))
         XCTAssertNotNil(report.detail)
     }
 
@@ -125,6 +128,32 @@ final class TVNetworkDiagnosticsTests: XCTestCase {
             report.headline.contains("same Wi-Fi")
         )
         XCTAssertTrue(report.openFindings.isEmpty)
+    }
+
+    func testDeviceWithEveryPortClosedIsNotCalledOffOrABrand() {
+        let report = classify(openPorts: [], openKinds: [], deviceIsOn: true)
+
+        XCTAssertTrue(report.headline.contains("A device is on"), report.headline)
+        XCTAssertTrue(report.headline.contains("If it’s an Android TV box"), report.headline)
+        XCTAssertNotNil(report.detail)
+    }
+
+    func testClosedPortMeansOnAndOpenPortDoesNot() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { $0.cancel() }
+        listener.start(queue: .main)
+        for _ in 0..<200 where (listener.port?.rawValue ?? 0) == 0 {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        let port = try XCTUnwrap(listener.port?.rawValue)
+
+        let whileOpen = await LocalTCPProbe.refuses(host: "127.0.0.1", port: port, timeout: 2)
+        XCTAssertFalse(whileOpen)
+
+        listener.cancel()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let whenClosed = await LocalTCPProbe.refuses(host: "127.0.0.1", port: port, timeout: 2)
+        XCTAssertTrue(whenClosed)
     }
 
     func testAndroidTakesPriorityOverADB() {

@@ -557,8 +557,11 @@ final class AndroidTVAdapter: TVControlling {
             return .permissionDenied("Android TV no longer recognizes Orbit. Pair it again.")
         case .noAnswer:
             return .transport("Android TV did not respond in time.")
+        case .serviceNotRunning:
+            // The first sentence is the title on the remote's status bar.
+            return .transport("No remote service. The device at this address is on, but isn’t accepting remotes. Restart your TV or box. If that doesn’t help, check in its app settings that Android TV Remote Service is enabled.")
         default:
-            return .transport("Orbit could not connect to Android TV. Make sure it is awake and on the same Wi-Fi network, then try again.")
+            return .transport("Orbit can’t reach Android TV. Make sure it is awake and on the same Wi-Fi network, then try again.")
         }
     }
 

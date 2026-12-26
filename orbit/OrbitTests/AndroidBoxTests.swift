@@ -413,6 +413,21 @@ final class AndroidBoxTests: XCTestCase {
         XCTAssertEqual(box.pairingsStarted, 0)
     }
 
+    func testStoppedRemoteServiceIsExplained() async throws {
+        try await start { $0.isPaired = true }
+        let id = try await save()
+        box.stop()
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        do {
+            _ = try await makeAdapter(id: id, expecting: id).connect()
+            XCTFail("Connected to a stopped service")
+        } catch TVControlError.transport(let message) {
+            XCTAssertEqual(ConnectionProblem(message: message).title, "No remote service")
+        }
+        XCTAssertTrue(isPaired(id), "A stopped service must not cost the pairing")
+    }
+
     func testADifferentBoxAtASavedAddressIsNeverPaired() async throws {
         try await start()
         let other = "androidtv-" + String(repeating: "0", count: 32)

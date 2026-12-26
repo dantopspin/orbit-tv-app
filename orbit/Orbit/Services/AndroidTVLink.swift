@@ -14,6 +14,8 @@ enum AndroidTVLinkError: Error, Equatable {
     /// The TV hung up. Before its first message this can also mean "not paired".
     case closed(beforeFirstMessage: Bool)
     case unreachable
+    /// A device is on at this address, but its remote service isn't running.
+    case serviceNotRunning
     case noAnswer
     case wrongCode
     case pairingRefused
@@ -216,6 +218,8 @@ final class AndroidTVLink {
             reason = .notPaired
         } else if isOpen {
             reason = .closed(beforeFirstMessage: !heardFromTV)
+        } else if case .posix(.ECONNREFUSED) = error {
+            reason = .serviceNotRunning
         } else {
             reason = .unreachable
         }
