@@ -1,47 +1,94 @@
 import Foundation
 @preconcurrency import Network
 
-enum AndroidTVBonjourScanner {
-    private static let serviceType = "_androidtvremote2._tcp"
+/// Shared plumbing for searches that report TVs as they find them, so one
+/// slow device or a long listening window never holds back the others.
+enum TVDiscoveryStream {
+    enum Outcome<Value: Sendable>: Sendable {
+        case found(Value)
+        /// Already handled. Trying again would not help.
+        case skipped
+        /// No answer. Worth one more try, because the TV may be waking up.
+        case failed
+    }
 
-    static func scan(
-        timeout: TimeInterval = 1.8
-    ) async -> [TVDevice] {
-        let endpoints = await browseEndpoints(timeout: timeout)
-        guard !Task.isCancelled else { return [] }
-
-        return await withTaskGroup(
-            of: TVDevice?.self,
-            returning: [TVDevice].self
-        ) { group in
-            // A large LAN can advertise many services. Keep at most
-            // eight connections in flight, replenishing as they finish.
-            var remaining = endpoints.makeIterator()
-            for _ in 0..<8 {
-                guard let endpoint = remaining.next() else { break }
-                group.addTask { await resolve(endpoint: endpoint) }
+    /// Cancelling the task that reads the results cancels the work.
+    static func make<Value: Sendable>(
+        _ work: @escaping @Sendable (_ report: @escaping @Sendable (Value) -> Void) async -> Void
+    ) -> AsyncStream<Value> {
+        AsyncStream { continuation in
+            let task = Task {
+                await work { continuation.yield($0) }
+                continuation.finish()
             }
-
-            var devices: [TVDevice] = []
-            for await device in group {
-                if Task.isCancelled {
-                    group.cancelAll()
-                    break
-                }
-                if let device { devices.append(device) }
-                if let endpoint = remaining.next() {
-                    group.addTask { await resolve(endpoint: endpoint) }
-                }
-            }
-
-            return devices
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 
-    private static func browseEndpoints(
-        timeout: TimeInterval
-    ) async -> [NWEndpoint] {
-        await LocalBonjourBrowse.endpoints(serviceType: serviceType, timeout: timeout)
+    /// The first result that matches. The rest of the work is stopped right
+    /// away, so a finished search never keeps contacting other TVs.
+    static func first<Value: Sendable>(
+        where matches: @escaping @Sendable (Value) -> Bool = { _ in true },
+        from work: @escaping @Sendable (_ report: @escaping @Sendable (Value) -> Void) async -> Void
+    ) async -> Value? {
+        let (results, continuation) = AsyncStream<Value>.makeStream()
+        let task = Task {
+            await work { continuation.yield($0) }
+            continuation.finish()
+        }
+        defer { task.cancel() }
+
+        return await withTaskCancellationHandler {
+            let result = await results.first(where: matches)
+            return Task.isCancelled ? nil : result
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// Checks inputs as they arrive, at most `limit` at a time.
+    static func check<Input: Sendable, Value: Sendable>(
+        _ inputs: AsyncStream<Input>,
+        limit: Int = 8,
+        retryAfter: TimeInterval,
+        using check: @escaping @Sendable (Input) async -> Outcome<Value>,
+        report: @escaping @Sendable (Value) -> Void
+    ) async {
+        await withTaskGroup(of: Void.self) { group in
+            var started = 0
+            for await input in inputs {
+                if started >= limit { await group.next() }
+                started += 1
+                group.addTask {
+                    var outcome = await check(input)
+                    if case .failed = outcome {
+                        try? await Task.sleep(nanoseconds: UInt64(retryAfter * 1_000_000_000))
+                        guard !Task.isCancelled else { return }
+                        outcome = await check(input)
+                    }
+                    if case .found(let value) = outcome, !Task.isCancelled { report(value) }
+                }
+            }
+        }
+    }
+}
+
+enum AndroidTVBonjourScanner {
+    private static let serviceType = "_androidtvremote2._tcp"
+
+    static func stream(timeout: TimeInterval) -> AsyncStream<TVDevice> {
+        TVDiscoveryStream.make { report in
+            await TVDiscoveryStream.check(
+                LocalBonjourBrowse.stream(
+                    serviceType: serviceType, timeout: timeout, includeTXT: false
+                ),
+                retryAfter: timeout / 2,
+                using: { advertisement in
+                    await resolve(endpoint: advertisement.endpoint).map { .found($0) } ?? .failed
+                },
+                report: report
+            )
+        }
     }
 
     private static func resolve(
@@ -108,13 +155,6 @@ enum LocalTCPProbe {
         ) != nil
     }
 
-    static func confirmReachability(
-        alreadyReached: Bool, host: String, ports: [UInt16], timeout: TimeInterval
-    ) async -> Bool {
-        if alreadyReached { return !Task.isCancelled }
-        return await anyReachable(host: host, ports: ports, timeout: timeout)
-    }
-
     /// For the known TV protocol ports, stop at the first successful
     /// connection. Cancellation is propagated to the losing probes.
     static func anyReachable(
@@ -165,6 +205,10 @@ private enum EndpointResolver {
                     gate.succeed(resolvedEndpoint(for: connection, fallback: endpoint))
                 case .failed, .cancelled:
                     gate.succeed(nil)
+                case .waiting(.posix(.ECONNREFUSED)):
+                    // The device answered that the port is closed. Other
+                    // waits (such as the Local Network prompt) can still clear.
+                    gate.succeed(nil)
                 default:
                     break
                 }
@@ -209,8 +253,29 @@ enum LocalBonjourBrowse {
         await advertisements(serviceType: serviceType, timeout: timeout, includeTXT: false).map(\.endpoint)
     }
 
+    /// Each advertisement once, as soon as the system reports it.
+    static func stream(
+        serviceType: String, timeout: TimeInterval, includeTXT: Bool
+    ) -> AsyncStream<BonjourAdvertisement> {
+        TVDiscoveryStream.make { report in
+            let batches = TVDiscoveryStream.make { (reportBatch: @escaping @Sendable ([BonjourAdvertisement]) -> Void) in
+                _ = await advertisements(
+                    serviceType: serviceType, timeout: timeout,
+                    includeTXT: includeTXT, onChange: reportBatch
+                )
+            }
+            var seen = Set<BonjourAdvertisement>()
+            for await batch in batches {
+                for advertisement in batch where seen.insert(advertisement).inserted {
+                    report(advertisement)
+                }
+            }
+        }
+    }
+
     static func advertisements(
-        serviceType: String, timeout: TimeInterval, includeTXT: Bool = true
+        serviceType: String, timeout: TimeInterval, includeTXT: Bool = true,
+        onChange: (@Sendable ([BonjourAdvertisement]) -> Void)? = nil
     ) async -> [BonjourAdvertisement] {
         guard !Task.isCancelled else { return [] }
         let descriptor: NWBrowser.Descriptor = includeTXT
@@ -228,13 +293,15 @@ enum LocalBonjourBrowse {
         _ = try? await gate.wait {
             gate.fail(after: timeout, with: TVControlError.unreachable)
             browser.browseResultsChangedHandler = { results, _ in
-                snapshot.update(results.map { result in
+                let advertisements = results.map { result in
                     var attributes: [String: String] = [:]
                     if case .bonjour(let record) = result.metadata {
                         attributes = record.dictionary
                     }
                     return BonjourAdvertisement(endpoint: result.endpoint, attributes: attributes)
-                })
+                }
+                snapshot.update(advertisements)
+                onChange?(advertisements)
             }
             browser.stateUpdateHandler = { state in
                 switch state {
@@ -269,7 +336,7 @@ private final class BonjourBrowseSnapshot: @unchecked Sendable {
 }
 
 
-struct BonjourAdvertisement: Sendable {
+struct BonjourAdvertisement: Hashable, Sendable {
     let endpoint: NWEndpoint
     let attributes: [String: String]
 }
@@ -310,75 +377,59 @@ enum TVBonjourScanner {
     private struct Candidate: Sendable {
         let advertisement: BonjourAdvertisement
         let platform: TVPlatform
-        let serviceType: String
     }
 
-    static func scan(timeout: TimeInterval) async -> [TVDevice] {
-        let candidates = await withTaskGroup(of: [Candidate].self) { group in
-            for serviceType in serviceTypes {
-                group.addTask {
-                    let advertisements = await LocalBonjourBrowse.advertisements(
-                        serviceType: serviceType, timeout: timeout
-                    )
-                    return advertisements.compactMap { advertisement in
-                        guard let platform = Self.platform(
-                            serviceType: serviceType, attributes: advertisement.attributes
-                        ) else { return nil }
-                        return Candidate(advertisement: advertisement, platform: platform, serviceType: serviceType)
+    /// Bounds identity checks to one per address and 16 addresses in all.
+    private actor IdentityProbeClaims {
+        private var addresses = Set<String>()
+
+        func claim(_ address: String) -> Bool {
+            addresses.count < 16 && addresses.insert(address).inserted
+        }
+
+        func release(_ address: String) { addresses.remove(address) }
+    }
+
+    static func stream(timeout: TimeInterval) -> AsyncStream<TVDevice> {
+        TVDiscoveryStream.make { report in
+            let claims = IdentityProbeClaims()
+            await TVDiscoveryStream.check(
+                candidates(timeout: timeout),
+                retryAfter: timeout / 2,
+                using: { candidate in
+                    guard let device = await resolve(candidate) else { return .failed }
+                    // A TV can advertise several services. Ask it once.
+                    let address = "\(device.platform.rawValue)|\(device.host)"
+                    guard await claims.claim(address) else { return .skipped }
+                    if let verified = await verify(device) { return .found(verified) }
+                    await claims.release(address)
+                    return .failed
+                },
+                report: report
+            )
+        }
+    }
+
+    private static func candidates(timeout: TimeInterval) -> AsyncStream<Candidate> {
+        TVDiscoveryStream.make { report in
+            await withTaskGroup(of: Void.self) { group in
+                for serviceType in serviceTypes {
+                    group.addTask {
+                        // The manufacturers' own services name the platform
+                        // by themselves. Only shared ones need their details.
+                        let needsDetails = platform(serviceType: serviceType, attributes: [:]) == nil
+                        var seen = Set<NWEndpoint>()
+                        for await advertisement in LocalBonjourBrowse.stream(
+                            serviceType: serviceType, timeout: timeout, includeTXT: needsDetails
+                        ) {
+                            guard let platform = platform(
+                                serviceType: serviceType, attributes: advertisement.attributes
+                            ), seen.insert(advertisement.endpoint).inserted else { continue }
+                            report(Candidate(advertisement: advertisement, platform: platform))
+                        }
                     }
                 }
             }
-            var candidates: [Candidate] = []
-            for await batch in group { candidates.append(contentsOf: batch) }
-            return candidates
-        }
-        guard !Task.isCancelled else { return [] }
-
-        // Prefer manufacturer-specific advertisements. Bound the number
-        // of network probes and total concurrent connections on busy LANs.
-        let ordered = candidates.sorted {
-            let lhs = serviceTypes.firstIndex(of: $0.serviceType) ?? Int.max
-            let rhs = serviceTypes.firstIndex(of: $1.serviceType) ?? Int.max
-            if lhs != rhs { return lhs < rhs }
-            return String(describing: $0.advertisement.endpoint) < String(describing: $1.advertisement.endpoint)
-        }
-        let resolved = await withTaskGroup(of: TVDevice?.self) { group in
-            var remaining = ordered.prefix(8).makeIterator()
-            for _ in 0..<8 {
-                guard let candidate = remaining.next() else { break }
-                group.addTask { await resolve(candidate) }
-            }
-            var devices: [TVDevice] = []
-            for await device in group {
-                if Task.isCancelled { group.cancelAll(); break }
-                if let device { devices.append(device) }
-                if let candidate = remaining.next() {
-                    group.addTask { await resolve(candidate) }
-                }
-            }
-            return devices
-        }
-        guard !Task.isCancelled else { return [] }
-
-        // Resolve advertisements first and probe each manufacturer/address
-        // only once even if it advertises both AirPlay and Cast.
-        var seen = Set<String>()
-        let unique = resolved.filter { seen.insert("\($0.platform.rawValue)|\($0.host)").inserted }
-        return await withTaskGroup(of: TVDevice?.self) { group in
-            var remaining = unique.makeIterator()
-            for _ in 0..<8 {
-                guard let device = remaining.next() else { break }
-                group.addTask { await verify(device) }
-            }
-            var devices: [TVDevice] = []
-            for await device in group {
-                if Task.isCancelled { group.cancelAll(); break }
-                if let device { devices.append(device) }
-                if let candidate = remaining.next() {
-                    group.addTask { await verify(candidate) }
-                }
-            }
-            return devices
         }
     }
 
@@ -497,33 +548,30 @@ enum TVReconnectDiscovery {
         guard !Task.isCancelled else { return nil }
         switch saved.platform {
         case .samsung, .lgWebOS:
-            let devices = await TVBonjourScanner.scan(timeout: 3)
-            return devices.first {
+            return await TVDiscoveryStream.first(where: {
                 $0.host != saved.host &&
                     TVReconnectIdentity.matches(expectedID: expectedID, platform: saved.platform, candidate: $0)
-            }
+            }, from: { report in
+                for await device in TVBonjourScanner.stream(timeout: 3) { report(device) }
+            })
         #if DEBUG
         case .vizio:
             let devices = await VizioBonjourScanner.scan(timeout: 3)
             return devices.first { $0.host != saved.host && TVReconnectIdentity.matches(expectedID: expectedID, platform: .vizio, candidate: $0) }
         #endif
         case .androidTV:
-            let devices = await AndroidTVBonjourScanner.scan(timeout: 3)
-            guard !Task.isCancelled else { return nil }
-            let candidates = devices.filter { $0.host != saved.host }.prefix(4)
-            return await withTaskGroup(of: TVDevice?.self) { group in
-                for candidate in candidates {
-                    group.addTask {
-                        await identify(candidate: candidate, expectedID: expectedID)
-                    }
-                }
-                for await candidate in group {
-                    if let candidate, !Task.isCancelled {
-                        group.cancelAll()
-                        return candidate
-                    }
-                }
-                return nil
+            return await TVDiscoveryStream.first { report in
+                await TVDiscoveryStream.check(
+                    AndroidTVBonjourScanner.stream(timeout: 3),
+                    limit: 4,
+                    retryAfter: 1,
+                    using: { candidate in
+                        guard candidate.host != saved.host else { return .skipped }
+                        return await identify(candidate: candidate, expectedID: expectedID)
+                            .map { .found($0) } ?? .skipped
+                    },
+                    report: report
+                )
             }
         default:
             return nil

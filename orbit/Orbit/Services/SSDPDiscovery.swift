@@ -59,10 +59,6 @@ struct SSDPResponse: Hashable, Sendable {
         return trimmed.lowercased()
     }
 
-    var deduplicationKey: String {
-        canonicalUSN ?? location.absoluteString.lowercased()
-    }
-
     static func parse(data: Data) -> SSDPResponse? {
         guard let text = String(
             data: data,
@@ -122,20 +118,19 @@ struct SSDPResponse: Hashable, Sendable {
     }
 }
 
-struct SSDPScanResult: Sendable {
-    let responses: [SSDPResponse]
-    let multicastSendSucceeded: Bool
-}
-
 enum SSDPScanner {
     private static let multicastAddress = "239.255.255.250"
     private static let multicastPort: UInt16 = 1900
 
+    /// Reports every different reply as it arrives. One TV answers several
+    /// times, and not every reply names its brand, so none may replace another.
+    /// Returns whether the search could be sent at all.
     static func scan(
-        timeout: TimeInterval = 1.8
-    ) async -> SSDPScanResult {
+        timeout: TimeInterval,
+        onResponse: @escaping @Sendable (SSDPResponse) -> Void
+    ) async -> Bool {
         let worker = Task.detached(priority: .userInitiated) {
-            scanBlocking(timeout: timeout)
+            scanBlocking(timeout: timeout, onResponse: onResponse)
         }
         return await withTaskCancellationHandler {
             await worker.value
@@ -145,10 +140,11 @@ enum SSDPScanner {
     }
 
     private static func scanBlocking(
-        timeout: TimeInterval
-    ) -> SSDPScanResult {
+        timeout: TimeInterval,
+        onResponse: (SSDPResponse) -> Void
+    ) -> Bool {
         guard !Task.isCancelled else {
-            return SSDPScanResult(responses: [], multicastSendSucceeded: false)
+            return false
         }
         let socketFD = Darwin.socket(
             AF_INET,
@@ -157,10 +153,7 @@ enum SSDPScanner {
         )
 
         guard socketFD >= 0 else {
-            return SSDPScanResult(
-                responses: [],
-                multicastSendSucceeded: false
-            )
+            return false
         }
 
         defer {
@@ -179,7 +172,7 @@ enum SSDPScanner {
         }
 
         guard timeoutConfigured == 0 else {
-            return SSDPScanResult(responses: [], multicastSendSucceeded: false)
+            return false
         }
 
         var destination = sockaddr_in()
@@ -192,10 +185,7 @@ enum SSDPScanner {
             multicastAddress,
             &destination.sin_addr
         ) == 1 else {
-            return SSDPScanResult(
-                responses: [],
-                multicastSendSucceeded: false
-            )
+            return false
         }
 
         var multicastSendSucceeded =
@@ -206,7 +196,7 @@ enum SSDPScanner {
 
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         var nextSearchDate = ProcessInfo.processInfo.systemUptime + 1.5
-        var responses: [String: SSDPResponse] = [:]
+        var seen = Set<SSDPResponse>()
         var buffer = [UInt8](repeating: 0, count: 65_535)
 
         while !Task.isCancelled && ProcessInfo.processInfo.systemUptime < deadline {
@@ -244,12 +234,10 @@ enum SSDPScanner {
             if received > 0 {
                 let data = Data(buffer.prefix(received))
 
-                if let response = SSDPResponse.parse(
-                    data: data
-                ) {
-                    responses[
-                        response.deduplicationKey
-                    ] = response
+                // The cap keeps a noisy network from growing this forever.
+                if let response = SSDPResponse.parse(data: data),
+                   seen.count < 512, seen.insert(response).inserted {
+                    onResponse(response)
                 }
 
                 continue
@@ -262,11 +250,7 @@ enum SSDPScanner {
             }
         }
 
-        return SSDPScanResult(
-            responses: Array(responses.values),
-            multicastSendSucceeded:
-                multicastSendSucceeded
-        )
+        return multicastSendSucceeded
     }
 
     private static func sendSearches(

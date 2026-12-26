@@ -1024,6 +1024,117 @@ private enum LastReachedTVProbe {
 
 }
 
+/// The TVs one scan has found so far, one row per TV.
+/// Rows never move once shown, so a late result can't slide a different TV
+/// under the user's finger.
+struct DiscoveredTVList {
+    /// How sure Orbit is about a row. A surer result replaces a weaker one.
+    private enum Evidence: Int {
+        case savedAddress
+        case broadcast
+        case service
+    }
+
+    private(set) var devices: [TVDevice] = []
+    private var evidence: [String: Evidence] = [:]
+    private var broadcasts: [String: [(device: TVDevice, response: SSDPResponse)]] = [:]
+
+    mutating func addSaved(_ device: TVDevice) { place(device, .savedAddress) }
+
+    /// A TV found through its own Bonjour service.
+    mutating func addService(_ device: TVDevice) { place(device, .service) }
+
+    /// One TV sends several broadcast replies. The best one names it and the
+    /// others stay as aliases.
+    mutating func addBroadcast(_ device: TVDevice, response: SSDPResponse) {
+        let key = Self.key(device)
+        broadcasts[key, default: []].append((device, response))
+        let replies = broadcasts[key] ?? []
+
+        guard var chosen = replies.min(by: { first, second in
+            let ranks = (Self.rank(first.response, first.device.platform),
+                         Self.rank(second.response, second.device.platform))
+            return ranks.0 == ranks.1 ? first.device.id < second.device.id : ranks.0 < ranks.1
+        })?.device else { return }
+
+        chosen.formDiscoveryAliases(Set(replies.map(\.device.id)).subtracting([chosen.id]))
+        place(chosen, .broadcast)
+    }
+
+    mutating func removeSaved() {
+        devices.removeAll { $0.id.hasPrefix("saved-") }
+    }
+
+    private mutating func place(_ device: TVDevice, _ strength: Evidence) {
+        let key = Self.key(device)
+
+        // The same TV can answer on two addresses (Wi-Fi and cable).
+        if let twin = devices.firstIndex(where: { $0.id == device.id && Self.key($0) != key }) {
+            let twinKey = Self.key(devices[twin])
+            guard strength.rawValue > (evidence[twinKey]?.rawValue ?? -1) else { return }
+            devices.remove(at: twin)
+            evidence[twinKey] = nil
+        }
+
+        guard let index = devices.firstIndex(where: { Self.key($0) == key }) else {
+            devices.append(device)
+            evidence[key] = strength
+            return
+        }
+
+        guard strength.rawValue >= (evidence[key]?.rawValue ?? -1) else { return }
+        // An address match is not an identity match, so the weaker row's
+        // ID is dropped and never becomes an alias.
+        devices[index] = device
+        evidence[key] = strength
+    }
+
+    private static func key(_ device: TVDevice) -> String {
+        "\(device.platform.rawValue)|\(device.host.lowercased())"
+    }
+
+    private static func rank(_ response: SSDPResponse, _ platform: TVPlatform) -> Int {
+        let target = response.searchTarget?.lowercased() ?? ""
+
+        switch platform {
+        case .samsung: return target.contains("remotecontrolreceiver") ? 0 : 10
+        case .lgWebOS: return target.contains("webos-second-screen") ? 0 : 10
+        case .roku: return target == "roku:ecp" ? 0 : 10
+        default: return 10
+        }
+    }
+}
+
+/// Everything discovery asks the network. Tests swap in their own answers.
+struct DiscoverySources: Sendable {
+    /// Reports each reply; returns whether the search could be sent.
+    var broadcasts: @Sendable (@escaping @Sendable (SSDPResponse) -> Void) async -> Bool = {
+        await SSDPScanner.scan(timeout: 5, onResponse: $0)
+    }
+    var services: [@Sendable () -> AsyncStream<TVDevice>] = [
+        { AndroidTVBonjourScanner.stream(timeout: 5) },
+        { TVBonjourScanner.stream(timeout: 5) },
+        {
+            TVDiscoveryStream.make { report in
+                for device in await VizioBonjourScanner.scan(timeout: 5) { report(device) }
+            }
+        }
+    ]
+    var savedTV: @Sendable (LastReachedTVRecord?) async -> TVDevice? = {
+        await LastReachedTVProbe.run(record: $0)
+    }
+    var isReachable: @Sendable (_ host: String, _ ports: [UInt16], _ timeout: TimeInterval) async -> Bool = {
+        await LocalTCPProbe.anyReachable(host: $0, ports: $1, timeout: $2)
+    }
+    var identify: @MainActor @Sendable (TVDevice) async -> TVDevice? = { candidate in
+        switch candidate.platform {
+        case .samsung: return try? await SamsungTizenAdapter(device: candidate).identify()
+        case .lgWebOS: return try? await LGWebOSAdapter(device: candidate).identify()
+        default: return nil
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class DiscoveryService {
@@ -1051,7 +1162,15 @@ final class DiscoveryService {
     func forgetLastReachedTV() {
         LastReachedTVStore.clear()
         lastReachedRecord = nil
+        found.removeSaved()
         devices.removeAll { $0.id.hasPrefix("saved-") }
+    }
+
+    @ObservationIgnored private let sources: DiscoverySources
+    @ObservationIgnored private var found = DiscoveredTVList()
+
+    init(sources: DiscoverySources = DiscoverySources()) {
+        self.sources = sources
     }
 
     @ObservationIgnored private var scanTask: Task<Void, Never>?
@@ -1071,124 +1190,84 @@ final class DiscoveryService {
         sawNetworkResponders = false
         devices = []
 
+        found = DiscoveredTVList()
+
         let savedRecord = lastReachedRecord
+        let sources = sources
         scanTask = Task { [weak self] in
-            async let ssdpScan = SSDPScanner.scan(
-                timeout: 5.0
-            )
-            async let androidTVs = AndroidTVBonjourScanner.scan(
-                timeout: 5.0
-            )
-            async let bonjourTVs = TVBonjourScanner.scan(timeout: 5.0)
-            async let vizioTVs = VizioBonjourScanner.scan(timeout: 5.0)
-            // The saved TV's address is probed alongside the scan, so it
-            // costs the scan no waiting time.
-            async let lastReached = LastReachedTVProbe.run(record: savedRecord)
-
-            let (ssdpResult, androidDevices, bonjourDevices, vizioDevices, lastReachedDevice) =
-                await (
-                    ssdpScan,
-                    androidTVs,
-                    bonjourTVs,
-                    vizioTVs,
-                    lastReached
-                )
-            let responses = ssdpResult.responses
-
-            guard !Task.isCancelled, let self, self.searchEpoch == epoch else { return }
-
-            var discovered: [String: TVDevice] = [:]
-            var ssdpGroups:
-                [String: [(TVDevice, SSDPResponse)]] = [:]
-
-            for response in responses {
-                guard let device = self.device(
-                    from: response
-                ),
-                TVPlatformAvailability.isEnabled(
-                    device.platform
-                ) else {
-                    continue
+            // Every search runs at once and reports as it goes.
+            async let broadcastSent = sources.broadcasts { [weak self] response in
+                Task { @MainActor in
+                    self?.receive(response, epoch: epoch)
                 }
-
-                let key =
-                    "\(device.platform.rawValue)|" +
-                    device.host.lowercased()
-
-                ssdpGroups[key, default: []].append(
-                    (device, response)
-                )
             }
 
-            for candidates in ssdpGroups.values {
-                guard var chosen =
-                        self.preferredSSDPDevice(
-                            from: candidates
-                        ) else {
-                    continue
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { [weak self] in
+                    let device = await sources.savedTV(savedRecord)
+                    await self?.receiveSaved(device, record: savedRecord, epoch: epoch)
                 }
-
-                let aliases = Set(
-                    candidates.map { $0.0.id }
-                ).subtracting(
-                    [chosen.id]
-                )
-
-                chosen.formDiscoveryAliases(
-                    aliases
-                )
-                discovered[chosen.id] = chosen
+                for search in sources.services {
+                    group.addTask { [weak self] in
+                        for await device in search() {
+                            await self?.receive(device, epoch: epoch)
+                        }
+                    }
+                }
             }
 
-            for device in androidDevices
-            where TVPlatformAvailability.isEnabled(device.platform) {
-                discovered[device.id] = device
-            }
-
-            // Prefer protocol-verified identity over provisional SSDP
-            // results at the same address. An address match is NOT an
-            // identity alias and must never grant access to a saved slot.
-            for device in bonjourDevices + vizioDevices {
-                let duplicates = discovered.values.filter {
-                    $0.platform == device.platform && $0.host == device.host
-                }.map(\.id)
-                for id in duplicates { discovered.removeValue(forKey: id) }
-                discovered[device.id] = device
-            }
-
-            // The saved TV joins the list unless the scan already found
-            // the same address — a named scan result is preferred.
-            if let saved = lastReachedDevice,
-               self.lastReachedRecord == savedRecord,
-               !discovered.values.contains(where: {
-                   $0.platform == saved.platform &&
-                   $0.host.lowercased() ==
-                       saved.host.lowercased()
-               }) {
-                discovered[saved.id] = saved
-            }
-
-            self.devices = discovered.values.sorted {
-                $0.name.localizedCaseInsensitiveCompare(
-                    $1.name
-                ) == .orderedAscending
-            }
-
-            self.sawNetworkResponders = !ssdpResult.responses.isEmpty || !bonjourDevices.isEmpty || !androidDevices.isEmpty || !vizioDevices.isEmpty
-
-            self.automaticSearchLimited =
-                self.devices.isEmpty &&
-                !ssdpResult.multicastSendSucceeded
-
-            if self.automaticSearchLimited {
-                self.lastError =
-                    "Orbit couldn’t complete the search. Make sure the TV is on and on the same Wi-Fi, then scan again. If it still doesn’t appear, enter its TV address."
-            }
-
-            self.isSearching = false
-            self.scanTask = nil
-            self.onDevicesUpdated?(self.devices)
+            let couldBroadcast = await broadcastSent
+            self?.finishScan(couldBroadcast: couldBroadcast, epoch: epoch)
         }
+    }
+
+    private func isCurrentScan(_ epoch: Int) -> Bool {
+        searchEpoch == epoch && isSearching
+    }
+
+    private func receive(_ response: SSDPResponse, epoch: Int) {
+        guard isCurrentScan(epoch) else { return }
+        sawNetworkResponders = true
+
+        guard let device = device(from: response),
+              TVPlatformAvailability.isEnabled(device.platform) else { return }
+        found.addBroadcast(device, response: response)
+        showFoundDevices()
+    }
+
+    private func receive(_ device: TVDevice, epoch: Int) {
+        guard isCurrentScan(epoch) else { return }
+        sawNetworkResponders = true
+
+        guard TVPlatformAvailability.isEnabled(device.platform) else { return }
+        found.addService(device)
+        showFoundDevices()
+    }
+
+    private func receiveSaved(_ device: TVDevice?, record: LastReachedTVRecord?, epoch: Int) {
+        // The user can forget the TV while it is being checked.
+        guard isCurrentScan(epoch), let device, lastReachedRecord == record else { return }
+        found.addSaved(device)
+        showFoundDevices()
+    }
+
+    private func showFoundDevices() {
+        if devices != found.devices { devices = found.devices }
+    }
+
+    private func finishScan(couldBroadcast: Bool, epoch: Int) {
+        guard !Task.isCancelled, isCurrentScan(epoch) else { return }
+
+        automaticSearchLimited = devices.isEmpty && !couldBroadcast
+
+        if automaticSearchLimited {
+            lastError =
+                "Orbit couldn’t complete the search. Make sure the TV is on and on the same Wi-Fi, then scan again. If it still doesn’t appear, enter its TV address."
+        }
+
+        isSearching = false
+        scanTask = nil
+        onDevicesUpdated?(devices)
     }
 
     func stopScan() {
@@ -1216,6 +1295,44 @@ final class DiscoveryService {
         lastError = updated.headline
     }
 
+    private func addManualAndroidTV(host trimmed: String) -> TVDevice {
+        var androidCandidate = TVDevice(
+            id: "androidtv-\(trimmed)",
+            name: "Android TV",
+            platform: .androidTV,
+            host: trimmed,
+            port: 6466,
+            capabilities: [
+                .directionalNavigation,
+                .touchpad,
+                .power,
+                .volume,
+                .mute,
+                .inputSelection,
+                .playback,
+                .channels
+            ]
+        )
+
+        if let discoveredAlias = devices.first(
+            where: {
+                $0.platform == .androidTV &&
+                $0.host == trimmed &&
+                $0.id != androidCandidate.id
+            }
+        )?.id {
+            androidCandidate.formDiscoveryAliases(
+                [discoveredAlias]
+            )
+        }
+
+        devices.removeAll {
+            $0.id == androidCandidate.id
+        }
+        devices.append(androidCandidate)
+        return androidCandidate
+    }
+
     func addManualTV(host: String) async -> TVDevice? {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -1231,74 +1348,38 @@ final class DiscoveryService {
         lastDiagnostics = nil
         defer { if searchEpoch == epoch { isSearching = false } }
 
+        let sources = sources
+        let started = ProcessInfo.processInfo.systemUptime
+        async let samsungAnswered = sources.isReachable(trimmed, [8001, 8002], 0.8)
+        async let lgAnswered = sources.isReachable(trimmed, [3000, 3001], 0.8)
+
+        var androidReachable = await sources.isReachable(trimmed, [6467, 6466], 1.2)
+
         // Generic Android TV boxes can take seconds to accept TCP after
-        // waking, so a failed quick probe is retried with a longer timeout
-        // before the address is treated as having no Android TV service.
-        async let samsungHTTP = LocalTCPProbe.isReachable(
-            host: trimmed,
-            port: 8001
-        )
-        async let samsungSecure = LocalTCPProbe.isReachable(
-            host: trimmed,
-            port: 8002
-        )
-        async let lgPlain = LocalTCPProbe.isReachable(
-            host: trimmed,
-            port: 3000
-        )
-        async let lgSecure = LocalTCPProbe.isReachable(
-            host: trimmed,
-            port: 3001
-        )
+        // waking, so they get a slower second check. A Samsung or LG TV that
+        // already answered doesn't wait for it.
+        let otherBrandAnswered: Bool
+        if androidReachable {
+            otherBrandAnswered = false
+        } else {
+            let (samsung, lg) = await (samsungAnswered, lgAnswered)
+            otherBrandAnswered = samsung || lg
+        }
 
-        var androidReachable = await LocalTCPProbe.anyReachable(
-            host: trimmed, ports: [6467, 6466], timeout: 1.2
-        )
+        func checkWakingAndroid() async -> Bool {
+            guard searchEpoch == epoch, !Task.isCancelled else { return false }
+            let wait = started + 1.2 - ProcessInfo.processInfo.systemUptime
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            guard searchEpoch == epoch, !Task.isCancelled else { return false }
+            return await sources.isReachable(trimmed, [6467, 6466], 2.5)
+        }
 
-        if !androidReachable, searchEpoch == epoch, !Task.isCancelled {
-            androidReachable = await LocalTCPProbe.anyReachable(
-                host: trimmed, ports: [6467, 6466], timeout: 2.5
-            )
+        if !androidReachable, !otherBrandAnswered {
+            androidReachable = await checkWakingAndroid()
         }
 
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
-        if androidReachable {
-            var androidCandidate = TVDevice(
-                id: "androidtv-\(trimmed)",
-                name: "Android TV",
-                platform: .androidTV,
-                host: trimmed,
-                port: 6466,
-                capabilities: [
-                    .directionalNavigation,
-                    .touchpad,
-                    .power,
-                    .volume,
-                    .mute,
-                    .inputSelection,
-                    .playback,
-                    .channels
-                ]
-            )
-
-            if let discoveredAlias = devices.first(
-                where: {
-                    $0.platform == .androidTV &&
-                    $0.host == trimmed &&
-                    $0.id != androidCandidate.id
-                }
-            )?.id {
-                androidCandidate.formDiscoveryAliases(
-                    [discoveredAlias]
-                )
-            }
-
-            devices.removeAll {
-                $0.id == androidCandidate.id
-            }
-            devices.append(androidCandidate)
-            return androidCandidate
-        }
+        if androidReachable { return addManualAndroidTV(host: trimmed) }
 
         #if DEBUG
         if TVPlatformAvailability.isEnabled(.fireTV) {
@@ -1336,29 +1417,17 @@ final class DiscoveryService {
 
         #endif
 
-        let (
-            samsungHTTPReachable,
-            samsungSecureReachable,
-            lgPlainReachable,
-            lgSecureReachable
-        ) = await (
-            samsungHTTP,
-            samsungSecure,
-            lgPlain,
-            lgSecure
-        )
+        let (samsungReached, lgReached) = await (samsungAnswered, lgAnswered)
 
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
         // Early results can miss a TV that wakes during the Android
         // retry window. Recheck negative families concurrently.
-        async let samsungRetry = LocalTCPProbe.confirmReachability(
-            alreadyReached: samsungHTTPReachable || samsungSecureReachable,
-            host: trimmed, ports: [8001, 8002], timeout: 0.8
-        )
-        async let lgRetry = LocalTCPProbe.confirmReachability(
-            alreadyReached: lgPlainReachable || lgSecureReachable,
-            host: trimmed, ports: [3000, 3001], timeout: 0.8
-        )
+        @Sendable func confirm(_ reached: Bool, _ ports: [UInt16]) async -> Bool {
+            if reached { return !Task.isCancelled }
+            return await sources.isReachable(trimmed, ports, 0.8)
+        }
+        async let samsungRetry = confirm(samsungReached, [8001, 8002])
+        async let lgRetry = confirm(lgReached, [3000, 3001])
         let samsungReachable = await samsungRetry
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
         if samsungReachable {
@@ -1370,12 +1439,7 @@ final class DiscoveryService {
                 port: 8002
             )
 
-            let samsung = SamsungTizenAdapter(
-                device: samsungCandidate
-            )
-
-            if var identified =
-                try? await samsung.identify() {
+            if var identified = await sources.identify(samsungCandidate) {
                 guard searchEpoch == epoch, !Task.isCancelled else { return nil }
                 if let discoveredAlias = devices.first(
                     where: {
@@ -1421,12 +1485,7 @@ final class DiscoveryService {
                 ]
             )
 
-            let lg = LGWebOSAdapter(
-                device: lgCandidate
-            )
-
-            if var identified =
-                try? await lg.identify() {
+            if var identified = await sources.identify(lgCandidate) {
                 guard searchEpoch == epoch, !Task.isCancelled else { return nil }
                 if let discoveredAlias =
                     devices.first(
@@ -1448,6 +1507,14 @@ final class DiscoveryService {
                 return identified
             }
         }
+
+        // Another brand's port answered, but it wasn't that TV after all.
+        // Give Android TV the slower check that was skipped above.
+        if otherBrandAnswered, await checkWakingAndroid() {
+            guard searchEpoch == epoch, !Task.isCancelled else { return nil }
+            return addManualAndroidTV(host: trimmed)
+        }
+        guard searchEpoch == epoch, !Task.isCancelled else { return nil }
 
         #if DEBUG
         if let vizio = await VizioSmartCastAdapter.probe(host: trimmed) {
@@ -1499,56 +1566,6 @@ final class DiscoveryService {
         lastDiagnostics = report
         lastError = report.headline
         return nil
-    }
-
-    private func preferredSSDPDevice(
-        from candidates: [(TVDevice, SSDPResponse)]
-    ) -> TVDevice? {
-        candidates.sorted { lhs, rhs in
-            let leftRank = discoveryRank(
-                for: lhs.1,
-                platform: lhs.0.platform
-            )
-            let rightRank = discoveryRank(
-                for: rhs.1,
-                platform: rhs.0.platform
-            )
-
-            if leftRank != rightRank {
-                return leftRank < rightRank
-            }
-
-            return lhs.0.id < rhs.0.id
-        }
-        .first?
-        .0
-    }
-
-    private func discoveryRank(
-        for response: SSDPResponse,
-        platform: TVPlatform
-    ) -> Int {
-        let target =
-            response.searchTarget?
-                .lowercased() ?? ""
-
-        switch platform {
-        case .samsung:
-            return target.contains(
-                "remotecontrolreceiver"
-            ) ? 0 : 10
-
-        case .lgWebOS:
-            return target.contains(
-                "webos-second-screen"
-            ) ? 0 : 10
-
-        case .roku:
-            return target == "roku:ecp" ? 0 : 10
-
-        default:
-            return 10
-        }
     }
 
     private func device(from response: SSDPResponse) -> TVDevice? {

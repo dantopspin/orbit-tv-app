@@ -201,11 +201,15 @@ struct DiscoveryView: View {
                 }
 
                 if connectingID == nil {
-                    Button("Scan Again") { scanAgain() }
-                        .buttonStyle(
-                            OrbitSecondaryButtonStyle(height: 44, fillsWidth: false)
-                        )
-                        .padding(.top, 8)
+                    if discovery.isSearching {
+                        OrbitStatus(text: searchStatus)
+                    } else {
+                        Button("Scan Again") { scanAgain() }
+                            .buttonStyle(
+                                OrbitSecondaryButtonStyle(height: 44, fillsWidth: false)
+                            )
+                            .padding(.top, 8)
+                    }
                 }
             }
 
@@ -311,7 +315,7 @@ struct DiscoveryView: View {
 
     private var searchStatus: String {
         if showStillLooking { return "Still looking…" }
-        return discovery.lastReachedRecord == nil
+        return discovery.lastReachedRecord == nil && discovery.devices.isEmpty
             ? "Looking for TVs…"
             : "Looking for other TVs…"
     }
@@ -402,6 +406,8 @@ struct DiscoveryView: View {
 
         Haptics.shared.play(.key)
         reconnectError = nil
+        // The TV is chosen. Later results must not change its row.
+        discovery.stopScan()
         connectingID = device.id
         connectTask = Task { await finishSelecting(device) }
     }

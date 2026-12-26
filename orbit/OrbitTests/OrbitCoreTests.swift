@@ -34,10 +34,6 @@ final class SSDPResponseTests: XCTestCase {
             response.canonicalUSN,
             "uuid:roku:ecp:abc123"
         )
-        XCTAssertEqual(
-            response.deduplicationKey,
-            "uuid:roku:ecp:abc123"
-        )
 
         let discoveredID =
             "roku-\(response.canonicalUSN ?? "fallback")"
