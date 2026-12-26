@@ -10,6 +10,9 @@ import Network
 final class DeviceStore {
     private(set) var devices: [TVDevice] = []
     var selectedDeviceID: String?
+    @ObservationIgnored private var savedRecoverySnapshot: [String: Any]?
+
+    var hasUnreadableSavedDevices: Bool { savedRecoverySnapshot != nil }
 
     init() { load() }
 
@@ -26,6 +29,9 @@ final class DeviceStore {
     }
 
     func ensureAvailableSelection() {
+        // On startup a decode failure is not equivalent to an empty store.
+        // Never rewrite the user's original bytes just to normalize selection.
+        guard !hasUnreadableSavedDevices else { return }
         if let selectedDevice,
            TVPlatformAvailability.isEnabled(
                selectedDevice.platform
@@ -604,8 +610,15 @@ final class DeviceStore {
 
     private func load() {
         selectedDeviceID = UserDefaults.standard.string(forKey: AppSettings.Keys.selectedDeviceID)
-        guard let data = UserDefaults.standard.data(forKey: AppSettings.Keys.savedDevices),
-              let decoded = try? JSONDecoder().decode([TVDevice].self, from: data) else { return }
+        guard let stored = UserDefaults.standard.object(forKey: AppSettings.Keys.savedDevices) else { return }
+        guard let data = stored as? Data,
+              let decoded = try? JSONDecoder().decode([TVDevice].self, from: data) else {
+            var recovery: [String: Any] = ["savedDevices": stored]
+            recovery["selectedDeviceID"] = selectedDeviceID
+            recovery["freeDeviceID"] = UserDefaults.standard.string(forKey: AppSettings.Keys.freeDeviceID)
+            savedRecoverySnapshot = recovery
+            return
+        }
 
         devices = decoded
 
@@ -615,10 +628,32 @@ final class DeviceStore {
     }
 
     private func persist() {
-        if let data = try? SavedTVPersistence.encode(devices) {
-            UserDefaults.standard.set(data, forKey: AppSettings.Keys.savedDevices)
+        guard let data = try? SavedTVPersistence.encode(devices) else { return }
+        let defaults = UserDefaults.standard
+        if let recoverySnapshot = savedRecoverySnapshot,
+           let unreadable = recoverySnapshot["savedDevices"] {
+            // Preserve the original record and related selection metadata
+            // before an explicit mutation writes a new valid native record.
+            // Never overwrite an earlier, different recovery record.
+            let recoveryKey = AppSettings.Keys.savedDevicesRecovery
+            if let existing = defaults.object(forKey: recoveryKey) {
+                guard let recovery = existing as? [String: Any],
+                      let previous = recovery["savedDevices"] as? NSObject,
+                      previous.isEqual(unreadable) else {
+                    OrbitDiagnostics.shared.recordVendorFailure(platform: "local_store", category: "recovery_conflict")
+                    return
+                }
+            } else {
+                defaults.set(recoverySnapshot, forKey: recoveryKey)
+                // A failed backup must never allow destructive replacement.
+                guard let saved = defaults.dictionary(forKey: recoveryKey),
+                      let original = saved["savedDevices"] as? NSObject,
+                      original.isEqual(unreadable) else { return }
+            }
+            savedRecoverySnapshot = nil
         }
-        UserDefaults.standard.set(selectedDeviceID, forKey: AppSettings.Keys.selectedDeviceID)
+        defaults.set(data, forKey: AppSettings.Keys.savedDevices)
+        defaults.set(selectedDeviceID, forKey: AppSettings.Keys.selectedDeviceID)
     }
 }
 
@@ -2413,13 +2448,14 @@ final class AppModel {
                 $0.id == storedFreeID
             }
 
-        if storedFreeID == nil ||
+        if !deviceStore.hasUnreadableSavedDevices,
+           (storedFreeID == nil ||
             storedFreeDevice == nil ||
             storedFreeDevice.map({
                 !TVPlatformAvailability.isEnabled(
                     $0.platform
                 )
-            }) == true {
+            }) == true) {
             if let selectedID =
                     deviceStore.selectedDeviceID {
                 UserDefaults.standard.set(

@@ -34,3 +34,21 @@ new runtime flags remain available in memory.
 This is narrowly verified against the previous **native repository** schema,
 not the unknown App Store/Rork binary. A replacement hotfix may still need
 other compatibility work, and the physical upgrade test remains mandatory.
+
+### Unreadable saved-TV data guard
+
+Unknown capability strings in otherwise valid TV records are ignored by the
+current decoder, without granting any unsupported feature. Required identity
+fields and malformed capability types still fail decoding. If a native saved-TV
+record cannot be decoded at all, automatic initialization does not rewrite the
+blob, selection, or Free slot. An explicit replacement that reaches persistence
+backs up the original local value and original selection/Free-slot metadata in
+`orbit.savedDevicesRecovery` before writing; a different existing backup blocks
+that replacement from being written. The backup contains local TV metadata,
+not Keychain credentials, and is never included in diagnostics.
+
+This is a loss-prevention mechanism, not a migration or automatic recovery flow.
+Unrecoverable records with an existing backup conflict require recovery by a
+future explicit user-facing repair flow; new in-memory changes in that case
+are not persisted. Do not suggest deleting or reinstalling the app as a
+migration fix. The published app's storage schema still needs verification.

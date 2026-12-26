@@ -752,9 +752,65 @@ final class DeviceStoreTests: XCTestCase {
         XCTAssertNil(store.selectedDevice?.manualWakeMAC)
     }
 
+    func testUnreadableStoreIsNotClearedDuringStartup() {
+        clearDeviceDefaults()
+        defer { clearDeviceDefaults() }
+        let defaults = UserDefaults.standard
+        let original = Data("not a native device array".utf8)
+        defaults.set(original, forKey: AppSettings.Keys.savedDevices)
+        defaults.set("old-tv", forKey: AppSettings.Keys.selectedDeviceID)
+        defaults.set("old-tv", forKey: AppSettings.Keys.freeDeviceID)
+        let store = DeviceStore()
+        XCTAssertTrue(store.hasUnreadableSavedDevices)
+        store.ensureAvailableSelection()
+        XCTAssertEqual(defaults.data(forKey: AppSettings.Keys.savedDevices), original)
+        XCTAssertEqual(defaults.string(forKey: AppSettings.Keys.selectedDeviceID), "old-tv")
+        XCTAssertEqual(defaults.string(forKey: AppSettings.Keys.freeDeviceID), "old-tv")
+        XCTAssertNil(defaults.object(forKey: AppSettings.Keys.savedDevicesRecovery))
+    }
+
+    func testExplicitMutationBacksUpUnreadableRecordAndIdentityMetadataFirst() throws {
+        clearDeviceDefaults()
+        defer { clearDeviceDefaults() }
+        let defaults = UserDefaults.standard
+        let original = Data("unreadable old device list".utf8)
+        defaults.set(original, forKey: AppSettings.Keys.savedDevices)
+        defaults.set("old-tv", forKey: AppSettings.Keys.selectedDeviceID)
+        defaults.set("old-tv", forKey: AppSettings.Keys.freeDeviceID)
+        let store = DeviceStore()
+        // Even if an explicit replacement changes the Free slot before
+        // persisting, the recovery snapshot keeps the original metadata.
+        defaults.removeObject(forKey: AppSettings.Keys.freeDeviceID)
+        let newTV = TVDevice(id: "new-tv", name: "New TV", platform: .samsung, host: "192.168.1.12")
+        store.addOrUpdate(newTV)
+        let recovery = try XCTUnwrap(defaults.dictionary(forKey: AppSettings.Keys.savedDevicesRecovery))
+        XCTAssertEqual(recovery["savedDevices"] as? Data, original)
+        XCTAssertEqual(recovery["selectedDeviceID"] as? String, "old-tv")
+        XCTAssertEqual(recovery["freeDeviceID"] as? String, "old-tv")
+        let persisted = try XCTUnwrap(defaults.data(forKey: AppSettings.Keys.savedDevices))
+        XCTAssertEqual(try JSONDecoder().decode([TVDevice].self, from: persisted).map(\.id), ["new-tv"])
+        XCTAssertFalse(store.hasUnreadableSavedDevices)
+    }
+
+    func testExistingDifferentRecoveryCopyPreventsOverwrite() {
+        clearDeviceDefaults()
+        defer { clearDeviceDefaults() }
+        let defaults = UserDefaults.standard
+        let original = Data("second unreadable record".utf8)
+        let prior = Data("first unreadable record".utf8)
+        defaults.set(original, forKey: AppSettings.Keys.savedDevices)
+        defaults.set(["savedDevices": prior], forKey: AppSettings.Keys.savedDevicesRecovery)
+        let store = DeviceStore()
+        store.addOrUpdate(TVDevice(id: "new-tv", name: "New TV", platform: .samsung, host: "192.168.1.12"))
+        XCTAssertEqual(defaults.data(forKey: AppSettings.Keys.savedDevices), original)
+        XCTAssertEqual(defaults.dictionary(forKey: AppSettings.Keys.savedDevicesRecovery)?["savedDevices"] as? Data, prior)
+        XCTAssertTrue(store.hasUnreadableSavedDevices)
+    }
+
     private func clearDeviceDefaults() {
         for key in [
             AppSettings.Keys.savedDevices,
+            AppSettings.Keys.savedDevicesRecovery,
             AppSettings.Keys.selectedDeviceID,
             AppSettings.Keys.freeDeviceID
         ] {
@@ -1579,5 +1635,22 @@ final class SavedTVRollbackContractTests: XCTestCase {
         XCTAssertEqual(current.first?.host, first.host)
         XCTAssertTrue(first.capabilities.contains(.nativePressRelease))
         XCTAssertTrue(first.capabilities.contains(.appShortcuts))
+    }
+}
+
+final class SavedTVForwardCompatibilityTests: XCTestCase {
+    func testUnknownCapabilityDoesNotInvalidateSavedDeviceArray() throws {
+        let data = Data(#"[{"id":"tv-a","name":"Living room","platform":"samsung","host":"192.168.1.12","capabilities":["power","futureCapability"]},{"id":"tv-b","name":"Bedroom","platform":"lgWebOS","host":"192.168.1.13","capabilities":["volume"]}]"#.utf8)
+        let devices = try JSONDecoder().decode([TVDevice].self, from: data)
+        XCTAssertEqual(devices.map(\.id), ["tv-a", "tv-b"])
+        XCTAssertEqual(devices.first?.capabilities, [.power])
+        XCTAssertEqual(devices.last?.capabilities, [.volume])
+    }
+
+    func testMalformedIdentityAndWrongCapabilityTypeStillFailClosed() {
+        let malformed = Data(#"{"id":"tv","name":"TV","platform":"samsung","host":123,"capabilities":["power"]}"#.utf8)
+        let wrongShape = Data(#"{"id":"tv","name":"TV","platform":"samsung","host":"192.168.1.12","capabilities":"power"}"#.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(TVDevice.self, from: malformed))
+        XCTAssertThrowsError(try JSONDecoder().decode(TVDevice.self, from: wrongShape))
     }
 }

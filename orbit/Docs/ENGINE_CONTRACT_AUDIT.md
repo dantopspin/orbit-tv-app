@@ -114,3 +114,18 @@ Proposed engineering budgets: a warm command must not wait behind a stuck
 write beyond the configured timeout; compare actual median and p95 against the
 prior shipped version before setting a public latency claim. A synthetic write
 callback is not evidence of visible remote latency or battery consumption.
+
+## RC self-check
+
+The pre-rollback-fix stack at 49222fc8713d8e63e6ad92a1092070d475ec1c46
+passed 136 tests, Debug and Release builds in CI run 51971449608.
+The subsequent rollback compatibility head's static checks passed but its
+macOS job was cancelled before compilation; the latest head must be built
+and tested independently.
+
+The singleton diagnostics accessor is now main-actor isolated because its
+callers (app, purchase and adapter code) are main-actor isolated. MetricKit
+callbacks still run nonisolated and read only the immutable logger. Verify
+this removes the previous Swift 6 warning on the pinned compiler; the
+app still uses Swift 5 language mode. See MIGRATION.md for saved-device
+forward compatibility and the non-destructive unreadable-record guard.

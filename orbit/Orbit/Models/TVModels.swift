@@ -98,6 +98,30 @@ struct TVDevice: Identifiable, Codable, Hashable, Sendable {
         self.manualWakeMAC = manualWakeMAC.flatMap { TVMACAddress.normalized([$0])?.first }
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, name, platform, host, port, roomName, discoveryID, discoveryIDs
+        case capabilities, macAddresses, manualWakeMAC
+    }
+
+    // A capability introduced by a newer build must not make the entire
+    // saved-TV array unreadable. Unknown names are not treated as supported.
+    // Identity, platform and other required fields remain strictly decoded.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        platform = try container.decode(TVPlatform.self, forKey: .platform)
+        host = try container.decode(String.self, forKey: .host)
+        port = try container.decodeIfPresent(Int.self, forKey: .port)
+        roomName = try container.decodeIfPresent(String.self, forKey: .roomName)
+        discoveryID = try container.decodeIfPresent(String.self, forKey: .discoveryID)
+        discoveryIDs = try container.decodeIfPresent(Set<String>.self, forKey: .discoveryIDs)
+        let names = try container.decode([String].self, forKey: .capabilities)
+        capabilities = Set(names.compactMap(TVCapability.init(rawValue:)))
+        macAddresses = try container.decodeIfPresent([String].self, forKey: .macAddresses)
+        manualWakeMAC = try container.decodeIfPresent(String.self, forKey: .manualWakeMAC)
+    }
+
     var discoveryAliases: Set<String> {
         var aliases = discoveryIDs ?? []
 

@@ -7,7 +7,9 @@ import MetricKit
 
 final class OrbitDiagnostics: NSObject,
     MXMetricManagerSubscriber {
-    static let shared = OrbitDiagnostics()
+    // App, purchase and adapter call sites are main-actor isolated.
+    // MetricKit callbacks remain nonisolated and only read the immutable logger.
+    @MainActor static let shared = OrbitDiagnostics()
 
     private let logger = Logger(
         subsystem: "com.dantopspin.orbitremote",
@@ -97,6 +99,8 @@ struct AppSettings {
         static let keepScreenAwake = "orbit.keepScreenAwake"
         static let selectedDeviceID = "orbit.selectedDeviceID"
         static let savedDevices = "orbit.savedDevices"
+        /// Local recovery copy of an unreadable native saved-TV record.
+        static let savedDevicesRecovery = "orbit.savedDevicesRecovery"
         /// ID of the last TV a successful connection reached, so Orbit
         /// can offer one-tap reconnection to that TV on the next launch.
         static let lastPairedDeviceID = "orbit.lastPairedDeviceID"
