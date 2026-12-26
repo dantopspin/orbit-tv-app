@@ -691,6 +691,43 @@ final class DeviceStoreTests: XCTestCase {
         )
     }
 
+    func testVerifiedEndpointRecoveryPreservesSavedMetadataAndFreeSlot() {
+        clearDeviceDefaults()
+        defer { clearDeviceDefaults() }
+        let store = DeviceStore()
+        let saved = TVDevice(id: "samsung-hardware-123", name: "Living Room",
+            platform: .samsung, host: "192.168.1.10", port: 8002,
+            roomName: "Living Room", discoveryIDs: ["samsung-uuid:ssdp-123"],
+            capabilities: [.power])
+        store.addOrUpdate(saved)
+        UserDefaults.standard.set(saved.id, forKey: AppSettings.Keys.freeDeviceID)
+        var candidate = TVDevice(id: "samsung-hardware-456", name: "Other",
+            platform: .samsung, host: "192.168.1.20", port: 8002,
+            discoveryIDs: [saved.id])
+        XCTAssertFalse(store.updateVerifiedEndpoint(savedID: saved.id, candidate: candidate))
+        XCTAssertEqual(store.selectedDevice, saved)
+        candidate.id = saved.id
+        XCTAssertTrue(store.updateVerifiedEndpoint(savedID: saved.id, candidate: candidate))
+        var expected = saved
+        expected.host = candidate.host
+        XCTAssertEqual(store.selectedDevice, expected)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: AppSettings.Keys.freeDeviceID), saved.id)
+        XCTAssertEqual(store.devices.count, 1)
+    }
+
+    func testProtectedRecordRejectsUnverifiedDiscoveryEndpointChange() {
+        clearDeviceDefaults()
+        defer { clearDeviceDefaults() }
+        let store = DeviceStore()
+        let saved = TVDevice(id: "lg-hardware-123", name: "LG TV", platform: .lgWebOS,
+            host: "192.168.1.10", discoveryIDs: ["lg-uuid:ssdp-123"])
+        store.addOrUpdate(saved)
+        let spoof = TVDevice(id: "lg-uuid:ssdp-123", name: "LG TV", platform: .lgWebOS,
+            host: "192.168.1.99")
+        XCTAssertTrue(store.refreshKnownDevices(from: [spoof], protectedIDs: [saved.id]).isEmpty)
+        XCTAssertEqual(store.selectedDevice, saved)
+    }
+
     private func clearDeviceDefaults() {
         for key in [
             AppSettings.Keys.savedDevices,
@@ -1166,5 +1203,37 @@ final class TVBonjourClassificationTests: XCTestCase {
         XCTAssertNil(TVBonjourScanner.platform(serviceType: "_airplay._tcp", attributes: ["manufacturer": "Samsung", "model": "LG"]))
         XCTAssertNil(TVBonjourScanner.platform(serviceType: "_http._tcp", attributes: ["manufacturer": "LG"]))
         XCTAssertNil(TVBonjourScanner.platform(serviceType: "_airplay._tcp", attributes: ["model": "Widget"]))
+    }
+}
+
+
+final class TVReconnectIdentityTests: XCTestCase {
+    func testProvisionalAddressAndBonjourNameCannotBecomeReconnectIdentity() {
+        XCTAssertNil(TVReconnectIdentity.expectedID(for: TVDevice(
+            id: "samsung-192.168.1.10", name: "TV", platform: .samsung, host: "192.168.1.20")))
+        XCTAssertNil(TVReconnectIdentity.expectedID(for: TVDevice(
+            id: "lg-fe80::1234", name: "TV", platform: .lgWebOS, host: "192.168.1.20")))
+        XCTAssertNil(TVReconnectIdentity.expectedID(for: TVDevice(
+            id: "androidtv-living-room", name: "TV", platform: .androidTV, host: "192.168.1.20")))
+    }
+
+    func testAndroidServerFingerprintMustMatchExactly() {
+        let id = "androidtv-0123456789abcdef0123456789abcdef"
+        let candidate = TVDevice(id: id, name: "TV", platform: .androidTV, host: "192.168.1.20")
+        XCTAssertEqual(TVReconnectIdentity.expectedID(for: candidate), id)
+        XCTAssertTrue(TVReconnectIdentity.matches(expectedID: id, platform: .androidTV, candidate: candidate))
+        XCTAssertFalse(TVReconnectIdentity.matches(expectedID: id, platform: .samsung, candidate: candidate))
+        XCTAssertFalse(TVReconnectIdentity.matches(expectedID: "androidtv-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            platform: .androidTV, candidate: candidate))
+    }
+}
+
+
+final class TVEndpointAddressTests: XCTestCase {
+    func testIPv6URLAuthorityBracketsOnlyOnce() {
+        XCTAssertEqual(TVEndpointAddress.urlHost("192.168.1.10"), "192.168.1.10")
+        XCTAssertEqual(TVEndpointAddress.urlHost("2001:db8::1"), "[2001:db8::1]")
+        XCTAssertEqual(TVEndpointAddress.urlHost("[2001:db8::1]"), "[2001:db8::1]")
+        XCTAssertNotNil(URL(string: "wss://\(TVEndpointAddress.urlHost("2001:db8::1")):3001"))
     }
 }

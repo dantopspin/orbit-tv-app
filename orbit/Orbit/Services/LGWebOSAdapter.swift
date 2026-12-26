@@ -4,6 +4,7 @@ import Security
 @MainActor
 final class LGWebOSAdapter: NSObject, TVControlling {
     private(set) var device: TVDevice
+    private let expectedIdentity: String?
 
     private static let securePort = 3001
 
@@ -38,8 +39,9 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         }
     }
 
-    init(device: TVDevice) {
+    init(device: TVDevice, expectedIdentity: String? = nil) {
         self.device = device
+        self.expectedIdentity = expectedIdentity
         self.trustDelegate = LGLocalTrustDelegate(
             host: device.host
         )
@@ -48,7 +50,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     func identify() async throws -> TVDevice {
         guard let url = URL(
             string:
-                "wss://\(device.host):\(Self.securePort)"
+                "wss://\(TVEndpointAddress.urlHost(device.host)):\(Self.securePort)"
         ) else {
             throw TVControlError.invalidResponse
         }
@@ -124,28 +126,12 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         try Task.checkCancellation()
         let generation = connectionGeneration
         do {
-            let previousID = device.id
             let identified = try await identify()
             try checkConnection(generation)
-            device = identified
-
-            if previousID != identified.id,
-               let credential =
-                    try? PairingCredentialStore.load(
-                        LGCredential.self,
-                        platform: .lgWebOS,
-                        deviceID: previousID
-                    ) {
-                try? PairingCredentialStore.save(
-                    credential,
-                    platform: .lgWebOS,
-                    deviceID: identified.id
-                )
-                PairingCredentialStore.remove(
-                    platform: .lgWebOS,
-                    deviceID: previousID
-                )
+            if let expectedIdentity, identified.id != expectedIdentity {
+                throw TVControlError.transport("The saved LG TV could not be verified at this address.")
             }
+            device = identified
 
             try await connect(
                 using: "wss",
@@ -315,7 +301,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     ) async throws {
         guard let url = URL(
             string:
-                "\(scheme)://\(device.host):\(port)"
+                "\(scheme)://\(TVEndpointAddress.urlHost(device.host)):\(port)"
         ) else {
             throw TVControlError.invalidResponse
         }
@@ -353,9 +339,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             platform: .lgWebOS,
             deviceID: device.id
         )
-        var usedStoredClientKey =
-            credential?.clientKey != nil
-        var retriedWithoutStoredKey = false
+        let usedStoredClientKey = credential?.clientKey != nil
 
         try await transport.sendJSONObject(
             registrationMessage(
@@ -370,7 +354,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 
             do {
                 data = try await transport.nextEvent(
-                    timeout: 60
+                    timeout: usedStoredClientKey && !sawPrompt ? 8 : 60
                 )
             } catch {
                 if error is CancellationError || Task.isCancelled || self.transport !== transport {
@@ -467,23 +451,11 @@ final class LGWebOSAdapter: NSObject, TVControlling {
                     lowered.contains("403") ||
                     lowered.contains("unauthorized")
 
-                if authorizationFailure,
-                   usedStoredClientKey,
-                   !retriedWithoutStoredKey {
-                    PairingCredentialStore.remove(
-                        platform: .lgWebOS,
-                        deviceID: device.id
+                if authorizationFailure, usedStoredClientKey {
+                    PairingCredentialStore.remove(platform: .lgWebOS, deviceID: device.id)
+                    throw TVControlError.permissionDenied(
+                        "LG TV no longer recognizes Orbit. Tap Reconnect and accept the pairing prompt on your TV."
                     )
-                    usedStoredClientKey = false
-                    retriedWithoutStoredKey = true
-                    sawPrompt = false
-
-                    try await transport.sendJSONObject(
-                        registrationMessage(
-                            clientKey: nil
-                        )
-                    )
-                    continue
                 }
 
                 if authorizationFailure ||

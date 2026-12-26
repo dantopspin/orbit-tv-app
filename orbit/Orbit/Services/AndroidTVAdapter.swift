@@ -7,8 +7,9 @@ import CryptoKit
 @MainActor
 final class AndroidTVAdapter: TVControlling {
     private(set) var device: TVDevice
+    private let expectedIdentity: String?
 
-    private let serverKeyBox = AndroidTVServerKeyBox()
+    private var serverKeyBox = AndroidTVServerKeyBox()
     private let eventEmitter = TVAdapterEventEmitter()
 
     var events: AsyncStream<TVAdapterEvent> {
@@ -25,41 +26,30 @@ final class AndroidTVAdapter: TVControlling {
     private var cancelPairingWait: (() -> Void)?
     private var cancelRemoteWait: (() -> Void)?
 
-    init(device: TVDevice) {
+    init(device: TVDevice, expectedIdentity: String? = nil) {
         self.device = device
+        self.expectedIdentity = expectedIdentity
     }
 
     func identifyForSelection() async throws -> TVDevice {
         try prepareProtocolManagersIfNeeded()
-
+        defer {
+            remoteGeneration += 1
+            remoteManager?.stateChanged = nil
+            remoteManager?.disconnect()
+            remoteManager = nil
+        }
         do {
             try await connectRemote()
-            let identified = device
-
-            remoteGeneration += 1
-            remoteManager?.stateChanged = nil
-            remoteManager?.disconnect()
-            remoteManager = nil
-            return identified
         } catch {
-            // The server certificate is presented during the TLS attempt.
-            // Its public key gives Orbit a stable physical-TV identity
-            // without starting Android TV's pairing UI.
-            resolveStableIdentityFromServerKey()
-
-            remoteGeneration += 1
-            remoteManager?.stateChanged = nil
-            remoteManager?.disconnect()
-            remoteManager = nil
-
-            if Self.isStableIdentity(
-                device.id
-            ) {
-                return device
-            }
-
-            throw error
+            try Task.checkCancellation()
+            // Even a rejected TLS attempt can present the server key.
+            // Never return the input ID as if it had been observed.
+            guard let identity = observedServerIdentity() else { throw error }
+            try acceptObservedIdentity(identity)
         }
+        guard observedServerIdentity() != nil else { throw TVControlError.invalidResponse }
+        return device
     }
 
     func connect() async throws -> TVConnectionInfo {
@@ -96,6 +86,9 @@ final class AndroidTVAdapter: TVControlling {
                     platform: .androidTV,
                     deviceID: device.id
                 )
+                if expectedIdentity != nil {
+                    throw TVControlError.permissionDenied("Android TV no longer recognizes Orbit. Tap Reconnect to pair it again.")
+                }
 
                 remoteGeneration += 1
                 remoteManager?.stateChanged = nil
@@ -169,6 +162,8 @@ final class AndroidTVAdapter: TVControlling {
             )
         }
 
+        resetProtocolManagers()
+        try prepareProtocolManagersIfNeeded()
         guard let tlsManager,
               let cryptoManager else {
             throw TVControlError.invalidResponse
@@ -226,6 +221,9 @@ final class AndroidTVAdapter: TVControlling {
 
             try Task.checkCancellation()
             guard pairingManager === manager else { throw CancellationError() }
+            if let expectedIdentity, observedServerIdentity() != expectedIdentity {
+                throw TVControlError.transport("The saved Android TV could not be verified during pairing.")
+            }
             cancelPairingWait = nil
             schedulePairingExpiry()
             return requirement
@@ -332,13 +330,12 @@ final class AndroidTVAdapter: TVControlling {
         manager.disconnect()
         pairingManager = nil
 
+        try await connectRemote()
         try PairingCredentialStore.save(
             AndroidTVPairingMarker(),
             platform: .androidTV,
             deviceID: device.id
         )
-
-        try await connectRemote()
     }
 
     func send(_ command: RemoteCommand) async throws {
@@ -496,7 +493,14 @@ final class AndroidTVAdapter: TVControlling {
         cryptoManager = crypto
     }
 
+    private func resetProtocolManagers() {
+        serverKeyBox = AndroidTVServerKeyBox()
+        tlsManager = nil
+        cryptoManager = nil
+    }
+
     private func connectRemote() async throws {
+        resetProtocolManagers()
         try prepareProtocolManagersIfNeeded()
 
         guard let tlsManager else {
@@ -537,7 +541,7 @@ final class AndroidTVAdapter: TVControlling {
         do {
             try await gate.wait {
                 gate.fail(
-                    after: 10,
+                    after: 8,
                     with: TVControlError.transport(
                         "Android TV did not respond in time."
                     )
@@ -574,7 +578,7 @@ final class AndroidTVAdapter: TVControlling {
 
                 manager.connect(
                     device.host,
-                    timeout: 8
+                    timeout: 6
                 )
             }
             try Task.checkCancellation()
@@ -588,11 +592,30 @@ final class AndroidTVAdapter: TVControlling {
                 cancelRemoteWait = nil
             }
 
+            try Task.checkCancellation()
+            if let expectedIdentity {
+                guard observedServerIdentity() == expectedIdentity else {
+                    throw TVControlError.transport("The saved Android TV could not be verified at this address.")
+                }
+            }
             throw error
         }
 
         cancelRemoteWait = nil
-        resolveStableIdentityFromServerKey()
+        guard let identity = observedServerIdentity() else {
+            manager.stateChanged = nil
+            manager.disconnect()
+            remoteManager = nil
+            throw TVControlError.invalidResponse
+        }
+        do {
+            try acceptObservedIdentity(identity)
+        } catch {
+            manager.stateChanged = nil
+            manager.disconnect()
+            remoteManager = nil
+            throw error
+        }
 
         manager.stateChanged = { [weak self, weak manager] state in
             switch state {
@@ -622,70 +645,24 @@ final class AndroidTVAdapter: TVControlling {
         }
     }
 
-    private func resolveStableIdentityFromServerKey() {
-        guard let key = serverKeyBox.get() else {
-            return
+    private func observedServerIdentity() -> String? {
+        guard let key = serverKeyBox.get(),
+              let keyData = SecKeyCopyExternalRepresentation(key, nil) as Data? else { return nil }
+        let fingerprint = SHA256.hash(data: keyData).prefix(16)
+            .map { String(format: "%02x", $0) }.joined()
+        return "androidtv-\(fingerprint)"
+    }
+
+    private func acceptObservedIdentity(_ identity: String) throws {
+        if let expectedIdentity, identity != expectedIdentity {
+            throw TVControlError.transport("The saved Android TV could not be verified at this address.")
         }
-
-        var copyError:
-            Unmanaged<CFError>?
-
-        guard let keyData =
-                SecKeyCopyExternalRepresentation(
-                    key,
-                    &copyError
-                ) as Data? else {
-            return
-        }
-
-        let fingerprint = SHA256.hash(
-            data: keyData
-        )
-        .prefix(16)
-        .map {
-            String(
-                format: "%02x",
-                $0
-            )
-        }
-        .joined()
-
-        guard !fingerprint.isEmpty else {
-            return
-        }
-
-        let oldID = device.id
-        let stableID =
-            "androidtv-\(fingerprint)"
-
-        guard oldID != stableID else {
-            return
-        }
-
-        device.discoveryIDs =
-            device.discoveryAliases.filter {
-                AndroidTVAdapter
-                    .isStableIdentity($0)
-            }
+        guard device.id != identity else { return }
+        device.discoveryIDs = device.discoveryAliases.filter { Self.isStableIdentity($0) }
         device.discoveryID = nil
-        device.id = stableID
-
-        if let marker =
-            try? PairingCredentialStore.load(
-                AndroidTVPairingMarker.self,
-                platform: .androidTV,
-                deviceID: oldID
-            ) {
-            try? PairingCredentialStore.save(
-                marker,
-                platform: .androidTV,
-                deviceID: stableID
-            )
-            PairingCredentialStore.remove(
-                platform: .androidTV,
-                deviceID: oldID
-            )
-        }
+        device.id = identity
+        // Pairing markers are not moved between identities. The persistent
+        // client certificate plus a successful connection creates a new marker.
     }
 
     nonisolated private static func isStableIdentity(

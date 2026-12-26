@@ -30,3 +30,10 @@ Other references considered: WebOSClient (MIT), aiowebostv (Apache-2.0),
 TVCommanderKit (MIT), tv-remote (MIT), androidtvremote2 (Apache-2.0),
 androidtv-remote (MIT), BonjourPico (Unlicense, not MIT).
 No source or binary dependencies from these projects were incorporated.
+
+
+Reconnect design references: Home Assistant Core (Apache-2.0),
+androidtvremote2 (Apache-2.0), PolyAI iOS SDK (Apache-2.0), and
+dev-tunnels-swift (MIT). Repository licenses were checked; Orbit retains its
+own Swift callbacks, session epoch, adapter boundary and reconnect policy.
+No third-party source or new dependencies are incorporated in this change.
