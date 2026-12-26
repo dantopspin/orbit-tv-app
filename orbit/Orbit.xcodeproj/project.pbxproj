@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		D30B7A86DC6540A1A4CA52A1 /* PhilipsJointSpaceV1Adapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E30B7A86DC6540A1A4CA52A1 /* PhilipsJointSpaceV1Adapter.swift */; };
+		D40B7A86DC6540A1A4CA52A1 /* SonyBraviaSupplement.swift in Sources */ = {isa = PBXBuildFile; fileRef = E40B7A86DC6540A1A4CA52A1 /* SonyBraviaSupplement.swift */; };
+		D18301C291434B388DEF1E70 /* ProtocolFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E18301C291434B388DEF1E70 /* ProtocolFixtureTests.swift */; };
+		D9421B8C91434B388DEF1E70 /* VizioSmartCastAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9421B8C91434B388DEF1E70 /* VizioSmartCastAdapter.swift */; };
 		1234567890ABCDEF12345678 /* SSDPDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 234567890ABCDEF123456789 /* SSDPDiscovery.swift */; };
 		1ABA15102CACF94F435B33D3 /* RokuAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C945E9F82201653704D54FAB /* RokuAdapter.swift */; };
 		2ADF9308758B1CBF7E1E5E41 /* DiscoveryDevicesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4ED7F331D74E7B309EFCDF9B /* DiscoveryDevicesView.swift */; };
@@ -46,6 +50,10 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		E30B7A86DC6540A1A4CA52A1 /* PhilipsJointSpaceV1Adapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhilipsJointSpaceV1Adapter.swift; sourceTree = "<group>"; };
+		E40B7A86DC6540A1A4CA52A1 /* SonyBraviaSupplement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SonyBraviaSupplement.swift; sourceTree = "<group>"; };
+		E18301C291434B388DEF1E70 /* ProtocolFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolFixtureTests.swift; sourceTree = "<group>"; };
+		E9421B8C91434B388DEF1E70 /* VizioSmartCastAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VizioSmartCastAdapter.swift; sourceTree = "<group>"; };
 		06AA1098890F0026E28E4781 /* MULTICAST.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = MULTICAST.md; sourceTree = "<group>"; };
 		234567890ABCDEF123456789 /* SSDPDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSDPDiscovery.swift; sourceTree = "<group>"; };
 		2E72CF597D46CAD26626176F /* OrbitApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbitApp.swift; sourceTree = "<group>"; };
@@ -113,6 +121,9 @@
 				F102132435465768A9B0C1D2 /* LGWebOSAdapter.swift */,
 				B1C2D3E4F5061728394A5B6C /* SamsungTizenAdapter.swift */,
 				C945E9F82201653704D54FAB /* RokuAdapter.swift */,
+				E9421B8C91434B388DEF1E70 /* VizioSmartCastAdapter.swift */,
+				E30B7A86DC6540A1A4CA52A1 /* PhilipsJointSpaceV1Adapter.swift */,
+				E40B7A86DC6540A1A4CA52A1 /* SonyBraviaSupplement.swift */,
 				7C41EFDB57B45D7A3E35C7BE /* TVServices.swift */,
 				7E5700C20000000000000001 /* TVNetworkDiagnostics.swift */,
 			);
@@ -131,6 +142,7 @@
 			isa = PBXGroup;
 			children = (
 				7E5700020000000000000001 /* OrbitCoreTests.swift */,
+				E18301C291434B388DEF1E70 /* ProtocolFixtureTests.swift */,
 				7E5700E20000000000000001 /* PairingHistoryTests.swift */,
 				7E5700D20000000000000001 /* TVNetworkDiagnosticsTests.swift */,
 			);
@@ -320,6 +332,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				7E5700010000000000000001 /* OrbitCoreTests.swift in Sources */,
+				D18301C291434B388DEF1E70 /* ProtocolFixtureTests.swift in Sources */,
 				7E5700E10000000000000001 /* PairingHistoryTests.swift in Sources */,
 				7E5700D10000000000000001 /* TVNetworkDiagnosticsTests.swift in Sources */,
 			);
@@ -333,6 +346,9 @@
 				B46191C88860464B549D4323 /* TVModels.swift in Sources */,
 				598AD026B35881C47DB1EC7A /* OrbitApp.swift in Sources */,
 				1ABA15102CACF94F435B33D3 /* RokuAdapter.swift in Sources */,
+				D9421B8C91434B388DEF1E70 /* VizioSmartCastAdapter.swift in Sources */,
+				D30B7A86DC6540A1A4CA52A1 /* PhilipsJointSpaceV1Adapter.swift in Sources */,
+				D40B7A86DC6540A1A4CA52A1 /* SonyBraviaSupplement.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5C /* SamsungTizenAdapter.swift in Sources */,
 				E1F2031425364758A9B0C1D2 /* LGWebOSAdapter.swift in Sources */,
 				1234567890ABCDEF12345678 /* SSDPDiscovery.swift in Sources */,

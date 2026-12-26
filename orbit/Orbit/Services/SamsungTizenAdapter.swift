@@ -4,6 +4,7 @@ import Security
 @MainActor
 final class SamsungTizenAdapter: NSObject, TVControlling {
     private(set) var device: TVDevice
+    private let expectedIdentity: String?
 
     private static let appName = "Orbit"
     private static let restPort = 8001
@@ -14,6 +15,8 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     private let eventEmitter = TVAdapterEventEmitter()
 
     private var transport: JSONWebSocketTransport?
+    private var connectionGeneration = 0
+    private var pressed = NativePressLedger()
     private var metadata: SamsungTVMetadata?
 
     var events: AsyncStream<TVAdapterEvent> {
@@ -36,16 +39,19 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         }
     }
 
-    init(device: TVDevice) {
+    init(device: TVDevice, expectedIdentity: String? = nil, restSession: URLSession? = nil) {
         self.device = device
+        self.expectedIdentity = expectedIdentity
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 2.5
         configuration.timeoutIntervalForResource = 4.0
         configuration.waitsForConnectivity = false
 
-        self.restSession = URLSession(
-            configuration: configuration
+        self.restSession = restSession ?? URLSession(
+            configuration: configuration,
+            delegate: SamsungMetadataRedirectDelegate(),
+            delegateQueue: nil
         )
         self.trustDelegate = SamsungLocalTrustDelegate(
             host: device.host
@@ -54,43 +60,41 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
 
     func identify() async throws -> TVDevice {
         let metadata = try await fetchMetadata()
-        return resolvedDevice(from: metadata)
+        guard metadata.stableID?.isEmpty == false else { throw TVControlError.invalidResponse }
+        let identified = resolvedDevice(from: metadata)
+        guard TVReconnectIdentity.expectedID(for: identified) != nil,
+              expectedIdentity == nil || identified.id == expectedIdentity else { throw TVControlError.invalidResponse }
+        return identified
     }
 
     func connect() async throws -> TVConnectionInfo {
         await disconnect()
+        try Task.checkCancellation()
+        let generation = connectionGeneration
 
         let metadata = try await fetchMetadata()
+        try Task.checkCancellation()
+        guard connectionGeneration == generation else { throw CancellationError() }
         self.metadata = metadata
 
-        let previousDeviceID = device.id
-        device = resolvedDevice(from: metadata)
+        let identified = resolvedDevice(from: metadata)
+        guard metadata.stableID?.isEmpty == false,
+              TVReconnectIdentity.expectedID(for: identified) != nil else {
+            throw TVControlError.transport("Samsung TV did not return a stable device identity.")
+        }
+        if let expectedIdentity {
+            guard let stableID = metadata.stableID, !stableID.isEmpty,
+                  identified.id == expectedIdentity else {
+                throw TVControlError.transport("The saved Samsung TV could not be verified at this address.")
+            }
+        }
+        device = identified
 
-        var storedCredential = try? PairingCredentialStore.load(
+        let storedCredential = try? PairingCredentialStore.load(
             SamsungCredential.self,
             platform: .samsung,
             deviceID: device.id
         )
-
-        if storedCredential == nil,
-           previousDeviceID != device.id,
-           let legacyCredential = try? PairingCredentialStore.load(
-               SamsungCredential.self,
-               platform: .samsung,
-               deviceID: previousDeviceID
-           ) {
-            storedCredential = legacyCredential
-
-            try? PairingCredentialStore.save(
-                legacyCredential,
-                platform: .samsung,
-                deviceID: device.id
-            )
-            PairingCredentialStore.remove(
-                platform: .samsung,
-                deviceID: previousDeviceID
-            )
-        }
 
         let url = try remoteURL(
             token: storedCredential?.token
@@ -107,6 +111,13 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             delegate: trustDelegate
         )
         self.transport = transport
+        var connected = false
+        defer {
+            if !connected {
+                transport.disconnect()
+                if self.transport === transport { self.transport = nil }
+            }
+        }
 
         transport.onUnexpectedClose = {
             [weak eventEmitter] error in
@@ -121,8 +132,12 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         transport.start()
 
         let data = try await transport.nextEvent(
-            timeout: 60
+            timeout: storedCredential == nil ? 60 : 8
         )
+        try Task.checkCancellation()
+        guard connectionGeneration == generation, self.transport === transport else {
+            throw CancellationError()
+        }
         let envelope = try parseEnvelope(data)
 
         guard envelope.event == "ms.channel.connect" else {
@@ -130,6 +145,9 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             self.transport = nil
 
             if envelope.event == "ms.channel.unauthorized" {
+                if expectedIdentity == device.id, storedCredential != nil {
+                    PairingCredentialStore.remove(platform: .samsung, deviceID: device.id)
+                }
                 throw TVControlError.permissionDenied(
                     "Orbit was blocked on your Samsung TV. On the TV, open Settings → General (or General & Privacy) → External Device Manager → Device Connection Manager → Device List, remove Orbit, then tap Reconnect and choose Allow."
                 )
@@ -176,6 +194,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             }
         }
 
+        connected = true
         return TVConnectionInfo(
             state: metadata.isPoweredOff ? .off : .connected,
             capabilities: device.capabilities,
@@ -184,8 +203,21 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     }
 
     func disconnect() async {
-        transport?.disconnect()
+        connectionGeneration += 1
+        let oldTransport = transport
         transport = nil
+        let held = pressed.drain()
+        if let oldTransport {
+            oldTransport.onEvent = nil
+            oldTransport.onUnexpectedClose = nil
+            // Detach first, then best-effort release on that exact socket.
+            // A dead socket cannot deliver Release; never replay it to a new TV.
+            for command in held {
+                guard let key = try? key(for: command) else { continue }
+                try? await oldTransport.sendJSONObject(keyMessage(key, command: "Release"), timeout: 0.25)
+            }
+            oldTransport.disconnect()
+        }
     }
 
     func send(_ command: RemoteCommand) async throws {
@@ -196,17 +228,18 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     }
 
     func beginPress(_ command: RemoteCommand) async throws {
-        try await sendKey(
-            try key(for: command),
-            command: "Press"
-        )
+        guard let transport else { throw TVControlError.unreachable }
+        let key = try key(for: command)
+        guard pressed.begin(command) else { return }
+        try await transport.sendJSONObject(keyMessage(key, command: "Press"), timeout: 2)
     }
 
     func endPress(_ command: RemoteCommand) async throws {
-        try await sendKey(
-            try key(for: command),
-            command: "Release"
-        )
+        guard pressed.contains(command) else { return }
+        guard let transport else { throw TVControlError.unreachable }
+        let key = try key(for: command)
+        try await transport.sendJSONObject(keyMessage(key, command: "Release"), timeout: 1)
+        if self.transport === transport { pressed.released(command) }
     }
 
     func send(text: String) async throws {
@@ -261,7 +294,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     private func fetchMetadata() async throws -> SamsungTVMetadata {
         guard let url = URL(
             string:
-                "http://\(device.host):\(Self.restPort)/api/v2/"
+                "http://\(TVEndpointAddress.urlHost(device.host)):\(Self.restPort)/api/v2/"
         ) else {
             throw TVControlError.invalidResponse
         }
@@ -271,7 +304,8 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
                 from: url
             )
 
-            guard let http = response as? HTTPURLResponse else {
+            try Task.checkCancellation()
+            guard let http = response as? HTTPURLResponse, http.url == url, data.count <= 512_000 else {
                 throw TVControlError.invalidResponse
             }
 
@@ -289,7 +323,11 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         } catch let error as TVControlError {
             throw error
         } catch {
-            throw TVControlError.unreachable
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                throw CancellationError()
+            }
+            if error is URLError { throw TVControlError.unreachable }
+            throw TVControlError.invalidResponse
         }
     }
 
@@ -325,6 +363,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
                 aliases.isEmpty ? nil : aliases,
             capabilities: [
                 .directionalNavigation,
+                .nativePressRelease,
                 .touchpad,
                 .keyboard,
                 .power,
@@ -333,17 +372,18 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
                 .inputSelection,
                 .playback,
                 .channels
-            ]
+            ],
+            macAddresses: metadata.macAddresses
         )
     }
 
     private func remoteURL(
         token: String?
     ) throws -> URL {
-        var components = URLComponents()
-        components.scheme = "wss"
-        components.host = device.host
-        components.port = device.port ?? Self.securePort
+        guard var components = URLComponents(string:
+            "wss://\(TVEndpointAddress.urlHost(device.host)):\(device.port ?? Self.securePort)") else {
+            throw TVControlError.invalidResponse
+        }
         components.path =
             "/api/v2/channels/samsung.remote.control"
 
@@ -379,7 +419,11 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         _ key: String,
         command: String
     ) async throws {
-        try await sendJSON([
+        try await sendJSON(keyMessage(key, command: command))
+    }
+
+    private func keyMessage(_ key: String, command: String) -> [String: Any] {
+        [
             "method": "ms.remote.control",
             "params": [
                 "Cmd": command,
@@ -387,7 +431,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
                 "Option": "false",
                 "TypeOfRemote": "SendRemoteKey"
             ]
-        ])
+        ]
     }
 
     private func sendJSON(
@@ -460,6 +504,7 @@ private struct SamsungTVMetadata {
     let name: String?
     let os: String?
     let powerState: String?
+    let macAddresses: [String]?
 
     var isPoweredOff: Bool {
         guard let powerState else { return false }
@@ -492,17 +537,27 @@ private struct SamsungTVMetadata {
             rawName?.removingPercentEncoding ??
             rawName
 
-        let stableID =
-            (device["id"] as? String) ??
-            (device["duid"] as? String) ??
-            (device["udn"] as? String)
+        let stableID = ["id", "duid", "udn"].compactMap { key in
+            (device[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.first { !$0.isEmpty && $0.count <= 256 }
 
         return SamsungTVMetadata(
             stableID: stableID,
             name: name,
             os: os,
-            powerState: device["PowerState"] as? String
+            powerState: device["PowerState"] as? String,
+            macAddresses: TVMACAddress.normalized([device["wifiMac"] as? String].compactMap { $0 })
         )
+    }
+}
+
+// Metadata is a local unauthenticated identity probe, never a browser.
+private final class SamsungMetadataRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 

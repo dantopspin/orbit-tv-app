@@ -152,6 +152,8 @@ struct DiscoveryView: View {
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .background { stopWork() }
+
             guard newPhase == .active,
                   !showManualAddress,
                   discovery.devices.isEmpty,
@@ -170,7 +172,7 @@ struct DiscoveryView: View {
 
             dismiss()
         }
-        .onDisappear(perform: cancelConnecting)
+        .onDisappear(perform: stopWork)
         .sheet(isPresented: $showPro) {
             PremiumView()
         }
@@ -449,7 +451,7 @@ struct DiscoveryView: View {
 
         if accepted {
             dismiss()
-        } else {
+        } else if appModel.pendingProCandidateName != nil {
             showPro = true
         }
     }
@@ -458,6 +460,11 @@ struct DiscoveryView: View {
         reconnectError = message
         Haptics.shared.play(.failure)
         UIAccessibility.post(notification: .announcement, argument: message)
+    }
+
+    private func stopWork() {
+        cancelConnecting()
+        discovery.stopScan()
     }
 
     private func cancelConnecting() {
@@ -484,6 +491,7 @@ private struct ConnectingRow: ViewModifier {
 
 private struct TVAddressView: View {
     @Environment(AppModel.self) private var appModel
+    @Environment(\.scenePhase) private var scenePhase
 
     let onConnected: () -> Void
     let onNeedsPro: () -> Void
@@ -587,11 +595,16 @@ private struct TVAddressView: View {
         .scrollDismissesKeyboard(.interactively)
         .animation(OrbitMotion.fade, value: error)
         .navigationBarTitleDisplayMode(.inline)
-        .onDisappear {
-            // Also runs when a help page is pushed, when nothing is running.
-            connectTask?.cancel()
-            isConnecting = false
+        // Also runs when a help page is pushed, when nothing is running.
+        .onDisappear(perform: cancel)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { cancel() }
         }
+    }
+
+    private func cancel() {
+        connectTask?.cancel()
+        isConnecting = false
     }
 
     private func linkLabel(_ title: String) -> some View {
@@ -636,7 +649,7 @@ private struct TVAddressView: View {
 
             if accepted {
                 onConnected()
-            } else {
+            } else if appModel.pendingProCandidateName != nil {
                 onNeedsPro()
             }
         }
@@ -860,7 +873,7 @@ struct DevicesView: View {
             if canReconnect {
                 Button("Reconnect") {
                     Haptics.shared.play(.key)
-                    appModel.connect()
+                    appModel.connectFromUserAction()
                 }
                 .buttonStyle(OrbitPrimaryButtonStyle(height: 48))
                 .padding([.horizontal, .bottom], 16)
@@ -1074,6 +1087,7 @@ private struct TVDetailsView: View {
     let onNeedsPro: () -> Void
 
     @State private var showRoom = false
+    @State private var showWakeAddress = false
     @State private var showRename = false
     @State private var newName = ""
     @State private var showForget = false
@@ -1115,6 +1129,12 @@ private struct TVDetailsView: View {
         }
         .navigationDestination(isPresented: $showRoom) {
             TVRoomView(deviceID: deviceID, room: device?.roomName ?? "")
+        }
+        .navigationDestination(isPresented: $showWakeAddress) {
+            TVWakeAddressView(
+                deviceID: deviceID,
+                address: device?.manualWakeMAC ?? ""
+            )
         }
         .alert("Rename TV", isPresented: $showRename) {
             TextField("TV name", text: $newName)
@@ -1167,7 +1187,7 @@ private struct TVDetailsView: View {
             } else if appModel.connectionState == .unavailable {
                 Button("Reconnect") {
                     Haptics.shared.play(.key)
-                    appModel.connect()
+                    appModel.connectFromUserAction()
                 }
                 .buttonStyle(OrbitPrimaryButtonStyle(height: 48))
                 .padding([.horizontal, .bottom], 16)
@@ -1233,7 +1253,29 @@ private struct TVDetailsView: View {
                 OrbitRowDivider(leading: 18)
                 OrbitValueRow(title: "Last used", value: lastUsed)
             }
+
+            if canWake(device) {
+                OrbitRowDivider(leading: 18)
+
+                Button {
+                    showWakeAddress = true
+                } label: {
+                    OrbitValueRow(
+                        title: "Wake address",
+                        value: device.manualWakeMAC ??
+                            (device.wakeAddresses.isEmpty ? "None" : "Automatic"),
+                        isButton: true
+                    )
+                }
+                .buttonStyle(OrbitRowButtonStyle())
+            }
         }
+    }
+
+    /// Only a TV Orbit knows for certain may be woken.
+    private func canWake(_ device: TVDevice) -> Bool {
+        appModel.hasConnectedBefore(device.id) &&
+            TVReconnectIdentity.expectedID(for: device) == device.id
     }
 
     private var lastUsed: String? {
@@ -1325,6 +1367,63 @@ private struct TVRoomView: View {
 
     private func save() {
         appModel.deviceStore.setRoomName(for: deviceID, to: trimmed)
+        dismiss()
+    }
+}
+
+/// The network hardware address Reconnect uses to turn on a sleeping TV.
+private struct TVWakeAddressView: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.dismiss) private var dismiss
+
+    let deviceID: String
+    @State var address: String
+
+    private var isValid: Bool {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || TVMACAddress.bytes(trimmed) != nil
+    }
+
+    var body: some View {
+        OrbitScreen(spacing: 24) {
+            VStack(alignment: .leading, spacing: 0) {
+                TextField(
+                    "Wake address",
+                    text: $address,
+                    prompt: Text(verbatim: "00:11:22:33:44:55")
+                        .foregroundStyle(Color.orbitSecondary.opacity(0.8))
+                )
+                .keyboardType(.asciiCapable)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .onSubmit(save)
+                .padding(.horizontal, 22)
+                .frame(minHeight: OrbitLayout.keyHeight)
+                .background(Capsule().fill(Color.orbitSurface))
+
+                Text("Lets Reconnect try to turn on a sleeping TV. Enter the Ethernet MAC address from the TV’s network settings, or leave it empty. Not every TV allows this.")
+                    .font(.footnote)
+                    .foregroundStyle(Color.orbitSecondary)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
+            }
+            .padding(.top, 14)
+        } footer: {
+            Button("Save", action: save)
+                .buttonStyle(OrbitPrimaryButtonStyle())
+                .disabled(!isValid)
+        }
+        .navigationTitle("Wake Address")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func save() {
+        guard appModel.deviceStore.setManualWakeAddress(
+            deviceID: deviceID,
+            value: address
+        ) else { return }
+
         dismiss()
     }
 }

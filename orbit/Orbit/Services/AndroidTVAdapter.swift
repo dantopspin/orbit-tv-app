@@ -7,8 +7,9 @@ import CryptoKit
 @MainActor
 final class AndroidTVAdapter: TVControlling {
     private(set) var device: TVDevice
+    private let expectedIdentity: String?
 
-    private let serverKeyBox = AndroidTVServerKeyBox()
+    private var serverKeyBox = AndroidTVServerKeyBox()
     private let eventEmitter = TVAdapterEventEmitter()
 
     var events: AsyncStream<TVAdapterEvent> {
@@ -21,45 +22,44 @@ final class AndroidTVAdapter: TVControlling {
     private var remoteManager: RemoteManager?
     private var pairingExpiryTask: Task<Void, Never>?
     private var remoteGeneration = 0
+    private var pressed = NativePressLedger()
+    private var appLinkObserver: AndroidTVAppLinkObserver?
+    private var lifecycleGeneration = 0
+    private var cancelPairingWait: (() -> Void)?
+    private var cancelRemoteWait: (() -> Void)?
 
-    init(device: TVDevice) {
+    init(device: TVDevice, expectedIdentity: String? = nil) {
         self.device = device
+        self.expectedIdentity = expectedIdentity
     }
 
     func identifyForSelection() async throws -> TVDevice {
         try prepareProtocolManagersIfNeeded()
-
+        defer {
+            remoteGeneration += 1
+            remoteManager?.stateChanged = nil
+            remoteManager?.receiveData = nil
+            remoteManager?.disconnect()
+            remoteManager = nil
+            appLinkObserver = nil
+        }
         do {
             try await connectRemote()
-            let identified = device
-
-            remoteGeneration += 1
-            remoteManager?.stateChanged = nil
-            remoteManager?.disconnect()
-            remoteManager = nil
-            return identified
         } catch {
-            // The server certificate is presented during the TLS attempt.
-            // Its public key gives Orbit a stable physical-TV identity
-            // without starting Android TV's pairing UI.
-            resolveStableIdentityFromServerKey()
-
-            remoteGeneration += 1
-            remoteManager?.stateChanged = nil
-            remoteManager?.disconnect()
-            remoteManager = nil
-
-            if Self.isStableIdentity(
-                device.id
-            ) {
-                return device
-            }
-
-            throw error
+            try Task.checkCancellation()
+            // Even a rejected TLS attempt can present the server key.
+            // Never return the input ID as if it had been observed.
+            guard let identity = observedServerIdentity() else { throw error }
+            try acceptObservedIdentity(identity)
         }
+        guard observedServerIdentity() != nil else { throw TVControlError.invalidResponse }
+        return device
     }
 
     func connect() async throws -> TVConnectionInfo {
+        await disconnect()
+        try Task.checkCancellation()
+        let generation = lifecycleGeneration
         try prepareProtocolManagersIfNeeded()
 
         if hasPairingMarker {
@@ -78,6 +78,8 @@ final class AndroidTVAdapter: TVControlling {
                         timeout: 1.0
                     )
 
+                guard lifecycleGeneration == generation else { throw CancellationError() }
+                try Task.checkCancellation()
                 guard pairingServiceReachable else {
                     throw TVControlError.transport(
                         "Android TV rejected the saved pairing identity, but its pairing service is not reachable yet. Make sure the TV is awake and try again."
@@ -88,6 +90,9 @@ final class AndroidTVAdapter: TVControlling {
                     platform: .androidTV,
                     deviceID: device.id
                 )
+                if expectedIdentity != nil {
+                    throw TVControlError.permissionDenied("Android TV no longer recognizes Orbit. Tap Reconnect to pair it again.")
+                }
 
                 remoteGeneration += 1
                 remoteManager?.stateChanged = nil
@@ -132,6 +137,11 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     func disconnect() async {
+        lifecycleGeneration += 1
+        cancelPairingWait?()
+        cancelPairingWait = nil
+        cancelRemoteWait?()
+        cancelRemoteWait = nil
         pairingExpiryTask?.cancel()
         pairingExpiryTask = nil
 
@@ -140,12 +150,29 @@ final class AndroidTVAdapter: TVControlling {
         pairingManager = nil
 
         remoteGeneration += 1
-        remoteManager?.stateChanged = nil
-        remoteManager?.disconnect()
+        let oldManager = remoteManager
         remoteManager = nil
+        appLinkObserver = nil
+        oldManager?.receiveData = nil
+        oldManager?.stateChanged = nil
+        let held = pressed.drain()
+        if let oldManager {
+            for command in held {
+                if let key = try? key(for: command) {
+                    try? sendKeyFrame(KeyPress(key, .END_LONG), using: oldManager)
+                }
+            }
+            // The pinned package sends asynchronously without an ACK.
+            // Give queued releases a short opportunity to flush.
+            if !held.isEmpty {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+            }
+            oldManager.disconnect()
+        }
     }
 
     func pairingRequirement() async throws -> TVPairingRequirement {
+        try Task.checkCancellation()
         try prepareProtocolManagersIfNeeded()
 
         if pairingManager != nil {
@@ -155,6 +182,8 @@ final class AndroidTVAdapter: TVControlling {
             )
         }
 
+        resetProtocolManagers()
+        try prepareProtocolManagersIfNeeded()
         guard let tlsManager,
               let cryptoManager else {
             throw TVControlError.invalidResponse
@@ -166,14 +195,11 @@ final class AndroidTVAdapter: TVControlling {
         )
         pairingManager = manager
 
-        let gate = AndroidTVCallbackGate<TVPairingRequirement>()
+        let gate = AdapterCallbackGate<TVPairingRequirement>()
+        cancelPairingWait = { gate.fail(CancellationError()) }
 
         do {
-            let requirement = try await withCheckedThrowingContinuation {
-                (continuation:
-                    CheckedContinuation<TVPairingRequirement, Error>) in
-
-                gate.install(continuation)
+            let requirement = try await gate.wait {
                 gate.fail(
                     after: 12,
                     with: TVControlError.transport(
@@ -213,13 +239,21 @@ final class AndroidTVAdapter: TVControlling {
                 )
             }
 
+            try Task.checkCancellation()
+            guard pairingManager === manager else { throw CancellationError() }
+            if let expectedIdentity, observedServerIdentity() != expectedIdentity {
+                throw TVControlError.transport("The saved Android TV could not be verified during pairing.")
+            }
+            cancelPairingWait = nil
             schedulePairingExpiry()
             return requirement
         } catch {
+            manager.stateChanged = nil
             manager.disconnect()
 
             if pairingManager === manager {
                 pairingManager = nil
+                cancelPairingWait = nil
             }
 
             throw error
@@ -237,10 +271,8 @@ final class AndroidTVAdapter: TVControlling {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
 
-        guard code.count == 6,
-              code.allSatisfy({
-                  $0.isNumber || ("A"..."F").contains(String($0))
-              }) else {
+        guard code.utf8.count == 6,
+              code.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) }) else {
             throw TVControlError.permissionDenied(
                 "The Android TV code must contain 6 hexadecimal characters."
             )
@@ -255,13 +287,11 @@ final class AndroidTVAdapter: TVControlling {
         pairingExpiryTask?.cancel()
         pairingExpiryTask = nil
 
-        let gate = AndroidTVCallbackGate<Void>()
+        let gate = AdapterCallbackGate<Void>()
+        cancelPairingWait = { gate.fail(CancellationError()) }
 
         do {
-            try await withCheckedThrowingContinuation {
-                (continuation: CheckedContinuation<Void, Error>) in
-
-                gate.install(continuation)
+            try await gate.wait {
                 gate.fail(
                     after: 12,
                     with: TVControlError.permissionDenied(
@@ -290,14 +320,19 @@ final class AndroidTVAdapter: TVControlling {
 
                 manager.sendSecret(code)
             }
+            try Task.checkCancellation()
+            guard pairingManager === manager else { throw CancellationError() }
         } catch {
+            let wasCurrent = pairingManager === manager
             manager.stateChanged = nil
             manager.disconnect()
 
-            if pairingManager === manager {
+            if wasCurrent {
                 pairingManager = nil
+                cancelPairingWait = nil
             }
 
+            guard wasCurrent, !Task.isCancelled else { throw CancellationError() }
             if let controlError =
                     error as? TVControlError,
                case .permissionDenied = controlError,
@@ -310,56 +345,41 @@ final class AndroidTVAdapter: TVControlling {
             throw error
         }
 
+        cancelPairingWait = nil
         manager.stateChanged = nil
         manager.disconnect()
         pairingManager = nil
 
+        try await connectRemote()
         try PairingCredentialStore.save(
             AndroidTVPairingMarker(),
             platform: .androidTV,
             deviceID: device.id
         )
-
-        try await connectRemote()
     }
 
     func send(_ command: RemoteCommand) async throws {
-        guard let manager = remoteManager else {
-            throw TVControlError.unreachable
-        }
-
-        manager.send(
-            KeyPress(
-                try key(for: command),
-                .SHORT
-            )
-        )
+        guard let manager = remoteManager else { throw TVControlError.unreachable }
+        try sendKeyFrame(KeyPress(try key(for: command), .SHORT), using: manager)
     }
 
     func beginPress(_ command: RemoteCommand) async throws {
-        guard let manager = remoteManager else {
-            throw TVControlError.unreachable
-        }
-
-        manager.send(
-            KeyPress(
-                try key(for: command),
-                .START_LONG
-            )
-        )
+        guard let manager = remoteManager else { throw TVControlError.unreachable }
+        let key = try key(for: command)
+        guard pressed.begin(command) else { return }
+        try sendKeyFrame(KeyPress(key, .START_LONG), using: manager)
     }
 
     func endPress(_ command: RemoteCommand) async throws {
-        guard let manager = remoteManager else {
-            throw TVControlError.unreachable
-        }
+        guard pressed.contains(command) else { return }
+        guard let manager = remoteManager else { throw TVControlError.unreachable }
+        try sendKeyFrame(KeyPress(try key(for: command), .END_LONG), using: manager)
+        pressed.released(command)
+    }
 
-        manager.send(
-            KeyPress(
-                try key(for: command),
-                .END_LONG
-            )
-        )
+    private func sendKeyFrame(_ press: KeyPress, using manager: RemoteManager) throws {
+        let payload = press.data
+        manager.send(AndroidTVAppLinkCodec.frame(payload))
     }
 
     func send(text: String) async throws {
@@ -367,7 +387,8 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     func apps() async throws -> [TVApp] {
-        []
+        guard remoteManager != nil else { throw TVControlError.unreachable }
+        return AndroidTVAppShortcuts.available
     }
 
     func inputs() async throws -> [TVInput] {
@@ -381,7 +402,28 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     func launch(app: TVApp) async throws {
-        throw TVControlError.unsupported
+        guard let manager = remoteManager, let observer = appLinkObserver else {
+            throw TVControlError.unreachable
+        }
+        guard let link = AndroidTVAppShortcuts.link(for: app.id) else {
+            throw TVControlError.unsupported
+        }
+        let generation = remoteGeneration
+        let token = observer.begin(link: link)
+        defer { observer.finish(token: token) }
+        // DeepLink is already provided by the pinned MIT package. Only
+        // allowlisted ASCII HTTPS URLs are used, not arbitrary intents.
+        let payload = DeepLink(link).data
+        manager.send(AndroidTVAppLinkCodec.frame(payload))
+        // The protocol does not affirm that an app opened. Observe explicit
+        // correlated rejections briefly, but never claim an install check.
+        try await Task.sleep(nanoseconds: 900_000_000)
+        guard remoteGeneration == generation, remoteManager === manager else { throw CancellationError() }
+        if observer.disconnected { throw TVControlError.unreachable }
+        if observer.rejected(token: token) {
+            throw TVControlError.rejected(status: nil,
+                message: "The TV rejected this app shortcut. Make sure the app is installed and supports opening links.")
+        }
     }
 
     func select(input: TVInput) async throws {
@@ -406,19 +448,22 @@ final class AndroidTVAdapter: TVControlling {
             throw TVControlError.unsupported
         }
 
-        manager.send(KeyPress(key))
+        try sendKeyFrame(KeyPress(key), using: manager)
     }
 
     private var capabilities: Set<TVCapability> {
         [
             .directionalNavigation,
+            .nativePressRelease,
+            .appShortcuts,
             .touchpad,
             .power,
             .volume,
             .mute,
             .inputSelection,
             .playback,
-            .channels
+            .channels,
+            .appLaunching
         ]
     }
 
@@ -478,7 +523,14 @@ final class AndroidTVAdapter: TVControlling {
         cryptoManager = crypto
     }
 
+    private func resetProtocolManagers() {
+        serverKeyBox = AndroidTVServerKeyBox()
+        tlsManager = nil
+        cryptoManager = nil
+    }
+
     private func connectRemote() async throws {
+        resetProtocolManagers()
         try prepareProtocolManagersIfNeeded()
 
         guard let tlsManager else {
@@ -495,8 +547,11 @@ final class AndroidTVAdapter: TVControlling {
             ) as? String ?? "1"
         )
 
+        try Task.checkCancellation()
         remoteGeneration += 1
         let generation = remoteGeneration
+        cancelRemoteWait?()
+        cancelRemoteWait = nil
 
         if let previousManager = remoteManager {
             previousManager.stateChanged = nil
@@ -509,16 +564,20 @@ final class AndroidTVAdapter: TVControlling {
             info
         )
         remoteManager = manager
+        let observer = AndroidTVAppLinkObserver()
+        appLinkObserver = observer
+        manager.receiveData = { data, error in
+            if error != nil { observer.markDisconnected(); return }
+            if let data { observer.receive(data) }
+        }
 
-        let gate = AndroidTVCallbackGate<Void>()
+        let gate = AdapterCallbackGate<Void>()
+        cancelRemoteWait = { gate.fail(CancellationError()) }
 
         do {
-            try await withCheckedThrowingContinuation {
-                (continuation: CheckedContinuation<Void, Error>) in
-
-                gate.install(continuation)
+            try await gate.wait {
                 gate.fail(
-                    after: 10,
+                    after: 8,
                     with: TVControlError.transport(
                         "Android TV did not respond in time."
                     )
@@ -555,24 +614,52 @@ final class AndroidTVAdapter: TVControlling {
 
                 manager.connect(
                     device.host,
-                    timeout: 8
+                    timeout: 6
                 )
             }
+            try Task.checkCancellation()
+            guard remoteGeneration == generation, remoteManager === manager else { throw CancellationError() }
         } catch {
+            manager.stateChanged = nil
             manager.disconnect()
 
+            manager.receiveData = nil
             if remoteManager === manager {
                 remoteManager = nil
+                appLinkObserver = nil
+                cancelRemoteWait = nil
             }
 
+            try Task.checkCancellation()
+            if let expectedIdentity {
+                guard observedServerIdentity() == expectedIdentity else {
+                    throw TVControlError.transport("The saved Android TV could not be verified at this address.")
+                }
+            }
             throw error
         }
 
-        resolveStableIdentityFromServerKey()
+        cancelRemoteWait = nil
+        guard let identity = observedServerIdentity() else {
+            manager.stateChanged = nil
+            manager.disconnect()
+            remoteManager = nil
+            throw TVControlError.invalidResponse
+        }
+        do {
+            try acceptObservedIdentity(identity)
+        } catch {
+            manager.stateChanged = nil
+            manager.disconnect()
+            remoteManager = nil
+            throw error
+        }
 
+        device.capabilities = capabilities
         manager.stateChanged = { [weak self, weak manager] state in
             switch state {
             case .error(let error):
+                observer.markDisconnected()
                 let message = AndroidTVAdapter.userMessage(
                     for: error
                 )
@@ -598,70 +685,40 @@ final class AndroidTVAdapter: TVControlling {
         }
     }
 
-    private func resolveStableIdentityFromServerKey() {
-        guard let key = serverKeyBox.get() else {
-            return
+    #if DEBUG
+    /// Explicit research hook only; never used during discovery, pairing,
+    /// or automatic reconnect. No credential or device-store changes.
+    func makeSonySupplement() -> SonyBraviaSupplement? {
+        guard remoteManager != nil, let observer = appLinkObserver,
+              !observer.disconnected, observedServerIdentity() == device.id else { return nil }
+        let generation = remoteGeneration
+        let identity = device.id
+        return SonyBraviaSupplement(device: device) { [weak self, weak observer] in
+            guard let self, let observer, !observer.disconnected else { return false }
+            return self.remoteGeneration == generation && self.remoteManager != nil &&
+                self.device.id == identity && self.observedServerIdentity() == identity
         }
+    }
+    #endif
 
-        var copyError:
-            Unmanaged<CFError>?
+    private func observedServerIdentity() -> String? {
+        guard let key = serverKeyBox.get(),
+              let keyData = SecKeyCopyExternalRepresentation(key, nil) as Data? else { return nil }
+        let fingerprint = SHA256.hash(data: keyData).prefix(16)
+            .map { String(format: "%02x", $0) }.joined()
+        return "androidtv-\(fingerprint)"
+    }
 
-        guard let keyData =
-                SecKeyCopyExternalRepresentation(
-                    key,
-                    &copyError
-                ) as Data? else {
-            return
+    private func acceptObservedIdentity(_ identity: String) throws {
+        if let expectedIdentity, identity != expectedIdentity {
+            throw TVControlError.transport("The saved Android TV could not be verified at this address.")
         }
-
-        let fingerprint = SHA256.hash(
-            data: keyData
-        )
-        .prefix(16)
-        .map {
-            String(
-                format: "%02x",
-                $0
-            )
-        }
-        .joined()
-
-        guard !fingerprint.isEmpty else {
-            return
-        }
-
-        let oldID = device.id
-        let stableID =
-            "androidtv-\(fingerprint)"
-
-        guard oldID != stableID else {
-            return
-        }
-
-        device.discoveryIDs =
-            device.discoveryAliases.filter {
-                AndroidTVAdapter
-                    .isStableIdentity($0)
-            }
+        guard device.id != identity else { return }
+        device.discoveryIDs = device.discoveryAliases.filter { Self.isStableIdentity($0) }
         device.discoveryID = nil
-        device.id = stableID
-
-        if let marker =
-            try? PairingCredentialStore.load(
-                AndroidTVPairingMarker.self,
-                platform: .androidTV,
-                deviceID: oldID
-            ) {
-            try? PairingCredentialStore.save(
-                marker,
-                platform: .androidTV,
-                deviceID: stableID
-            )
-            PairingCredentialStore.remove(
-                platform: .androidTV,
-                deviceID: oldID
-            )
-        }
+        device.id = identity
+        // Pairing markers are not moved between identities. The persistent
+        // client certificate plus a successful connection creates a new marker.
     }
 
     nonisolated private static func isStableIdentity(
@@ -807,18 +864,35 @@ private final class AndroidTVServerKeyBox: @unchecked Sendable {
     }
 }
 
-private final class AndroidTVCallbackGate<Value: Sendable>: @unchecked Sendable {
+final class AdapterCallbackGate<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Value, Error>?
     private var timeoutTask: Task<Void, Never>?
-    private var resolved = false
+    private var result: Swift.Result<Value, Error>?
 
-    func install(
-        _ continuation: CheckedContinuation<Value, Error>
-    ) {
-        lock.lock()
-        self.continuation = continuation
-        lock.unlock()
+    // The completion may race cancellation, timeout, or even installation.
+    // Keep the winning result until the sole waiter can consume it.
+    @MainActor
+    func wait(start: @MainActor () -> Void) async throws -> Value {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                if let result {
+                    lock.unlock()
+                    continuation.resume(with: result)
+                    return
+                }
+                self.continuation = continuation
+                lock.unlock()
+                if Task.isCancelled {
+                    fail(CancellationError())
+                } else {
+                    start()
+                }
+            }
+        } onCancel: {
+            self.fail(CancellationError())
+        }
     }
 
     func succeed(_ value: Value) {
@@ -849,7 +923,7 @@ private final class AndroidTVCallbackGate<Value: Sendable>: @unchecked Sendable 
 
         lock.lock()
 
-        if resolved {
+        if result != nil {
             lock.unlock()
             task.cancel()
             return
@@ -865,12 +939,12 @@ private final class AndroidTVCallbackGate<Value: Sendable>: @unchecked Sendable 
     ) {
         lock.lock()
 
-        guard !resolved else {
+        guard self.result == nil else {
             lock.unlock()
             return
         }
 
-        resolved = true
+        self.result = result
         let continuation = self.continuation
         self.continuation = nil
         let timeoutTask = self.timeoutTask
@@ -888,3 +962,155 @@ private final class AndroidTVCallbackGate<Value: Sendable>: @unchecked Sendable 
     }
 }
 
+
+
+// This is a shortcut catalog, not an inventory of installed TV apps.
+enum AndroidTVAppShortcuts {
+    private static let links: [(id: String, name: String, link: String)] = [
+        ("youtube", "YouTube", "https://www.youtube.com"),
+        ("netflix", "Netflix", "https://www.netflix.com"),
+        ("disneyplus", "Disney+", "https://www.disneyplus.com"),
+        ("primevideo", "Prime Video", "https://www.primevideo.com")
+    ]
+    static var available: [TVApp] { links.map { TVApp(id: $0.id, name: $0.name) } }
+    static func link(for id: String) -> String? { links.first { $0.id == id }?.link }
+}
+
+// Observe only a field-3 RemoteError echoing a field-90 app-link request.
+// A generic error or unrelated key error does not imply a missing app.
+enum AndroidTVAppLinkCodec {
+    static func frame(_ payload: Data) -> Data {
+        var length = UInt(payload.count)
+        var bytes: [UInt8] = []
+        repeat {
+            var byte = UInt8(length & 0x7f)
+            length >>= 7
+            if length != 0 { byte |= 0x80 }
+            bytes.append(byte)
+        } while length != 0
+        var result = Data(bytes)
+        result.append(payload)
+        return result
+    }
+
+    enum Varint {
+        case value(Int, Int)
+        case incomplete
+        case invalid
+    }
+
+    static func varint(_ bytes: [UInt8], at offset: Int) -> Varint {
+        var value = 0
+        for index in 0..<5 {
+            guard offset + index < bytes.count else { return .incomplete }
+            let byte = bytes[offset + index]
+            value |= Int(byte & 0x7f) << (7 * index)
+            if byte & 0x80 == 0 { return .value(value, offset + index + 1) }
+        }
+        return .invalid
+    }
+
+    private struct Field {
+        let number: Int
+        let bytes: [UInt8]
+        let scalar: Int?
+    }
+
+    private static func fields(_ bytes: [UInt8]) -> [Field]? {
+        var index = 0
+        var result: [Field] = []
+        while index < bytes.count {
+            guard case .value(let key, let next) = varint(bytes, at: index), key >> 3 > 0 else { return nil }
+            index = next
+            let number = key >> 3
+            switch key & 7 {
+            case 0:
+                guard case .value(let value, let end) = varint(bytes, at: index) else { return nil }
+                result.append(Field(number: number, bytes: [], scalar: value))
+                index = end
+            case 2:
+                guard case .value(let count, let start) = varint(bytes, at: index),
+                      count <= bytes.count - start else { return nil }
+                result.append(Field(number: number, bytes: Array(bytes[start..<start + count]), scalar: nil))
+                index = start + count
+            case 1, 5:
+                let count = key & 7 == 1 ? 8 : 4
+                guard count <= bytes.count - index else { return nil }
+                index += count
+            default: return nil
+            }
+        }
+        return result
+    }
+
+    static func rejectedLink(_ message: [UInt8]) -> String? {
+        guard let error = fields(message)?.first(where: { $0.number == 3 && $0.scalar == nil }),
+              let errorFields = fields(error.bytes),
+              errorFields.first(where: { $0.number == 1 })?.scalar == 1,
+              let original = errorFields.first(where: { $0.number == 2 && $0.scalar == nil }),
+              let appLink = fields(original.bytes)?.first(where: { $0.number == 90 && $0.scalar == nil }),
+              let link = fields(appLink.bytes)?.first(where: { $0.number == 1 && $0.scalar == nil }) else { return nil }
+        return String(bytes: link.bytes, encoding: .utf8)
+    }
+}
+
+final class AndroidTVAppLinkObserver: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffer: [UInt8] = []
+    private var disabled = false
+    private var disconnectedFlag = false
+    private var pending: (token: UUID, link: String, rejected: Bool)?
+
+    var disconnected: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return disconnectedFlag
+    }
+
+    func markDisconnected() {
+        lock.lock(); defer { lock.unlock() }
+        disconnectedFlag = true
+    }
+
+    func begin(link: String) -> UUID {
+        lock.lock(); defer { lock.unlock() }
+        let token = UUID()
+        pending = (token, link, false)
+        return token
+    }
+
+    func finish(token: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        if pending?.token == token { pending = nil }
+    }
+
+    func rejected(token: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return pending?.token == token && pending?.rejected == true
+    }
+
+    func receive(_ data: Data) {
+        lock.lock(); defer { lock.unlock() }
+        guard !disabled else { return }
+        guard data.count <= 65_536 - buffer.count else {
+            buffer.removeAll(); disabled = true; return
+        }
+        buffer.append(contentsOf: data)
+        while !buffer.isEmpty {
+            switch AndroidTVAppLinkCodec.varint(buffer, at: 0) {
+            case .incomplete: return
+            case .invalid:
+                buffer.removeAll(); disabled = true; return
+            case .value(let count, let start):
+                guard count <= 65_536 - start else { buffer.removeAll(); disabled = true; return }
+                guard count <= buffer.count - start else { return }
+                let end = start + count
+                if let link = AndroidTVAppLinkCodec.rejectedLink(Array(buffer[start..<end])),
+                   var request = pending, request.link == link {
+                    request.rejected = true
+                    pending = request
+                }
+                buffer.removeFirst(end)
+            }
+        }
+    }
+}

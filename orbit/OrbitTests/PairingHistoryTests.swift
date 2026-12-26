@@ -11,6 +11,7 @@ final class PairingHistoryTests: XCTestCase {
         AppSettings.Keys.freeDeviceID,
         AppSettings.Keys.lastConnectedAt,
         AppSettings.Keys.lastReachedTV,
+        AppSettings.Keys.pairedHistoryIDs,
     ]
 
     override func setUp() {
@@ -92,6 +93,42 @@ final class PairingHistoryTests: XCTestCase {
 
         XCTAssertNil(appModel.lastConnectedDate(for: "tv-unknown"))
         XCTAssertNotNil(appModel.lastConnectedDate(for: "tv-a"))
+    }
+
+    /// TVs paired before connection dates existed keep the protection
+    /// against another device taking over their address.
+    func testTVsPairedByAnOlderVersionStillCountAsConnected() {
+        UserDefaults.standard.set(
+            ["tv-a"],
+            forKey: AppSettings.Keys.pairedHistoryIDs
+        )
+        let appModel = AppModel()
+        appModel.deviceStore.addOrUpdate(makeTV("tv-b"))
+        appModel.deviceStore.addOrUpdate(makeTV("tv-a"))
+
+        XCTAssertTrue(appModel.hasConnectedBefore("tv-a"))
+        XCTAssertFalse(appModel.hasConnectedBefore("tv-b"))
+
+        appModel.forget(makeTV("tv-a"))
+
+        XCTAssertFalse(appModel.hasConnectedBefore("tv-a"))
+        XCTAssertFalse(AppModel().hasConnectedBefore("tv-a"))
+    }
+
+    func testAnUnreadableTVListDoesNotLoseLastUsedTimes() {
+        UserDefaults.standard.set(
+            Data("not a list".utf8),
+            forKey: AppSettings.Keys.savedDevices
+        )
+        UserDefaults.standard.set(
+            ["tv-a": 1_700_000_000.0],
+            forKey: AppSettings.Keys.lastConnectedAt
+        )
+        let appModel = AppModel()
+
+        appModel.markConnected("tv-b")
+
+        XCTAssertNotNil(AppModel().lastConnectedDate(for: "tv-a"))
     }
 
     // MARK: - Forget

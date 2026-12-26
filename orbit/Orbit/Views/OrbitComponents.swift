@@ -282,12 +282,17 @@ struct OrbitBarItem<Label: View>: ToolbarContent {
     @ViewBuilder let label: () -> Label
 
     var body: some ToolbarContent {
+        // Xcode 16, which CI uses, doesn't know the iOS 26 call.
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             ToolbarItem(placement: placement) { button }
                 .sharedBackgroundVisibility(.hidden)
         } else {
             ToolbarItem(placement: placement) { button }
         }
+        #else
+        ToolbarItem(placement: placement) { button }
+        #endif
     }
 
     private var button: some View {

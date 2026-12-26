@@ -1,0 +1,354 @@
+#if DEBUG
+import Foundation
+import CryptoKit
+import Security
+import CoreFoundation
+
+// Experimental SmartCast TV only. No soundbars, vendor credentials or
+// production discovery claims. Protocol reference: raman325/vizaio (MIT).
+struct SmartCastEnvelope {
+    let items: [[String: Any]]
+
+    init(data: Data, statusCode: Int) throws {
+        if statusCode == 401 || statusCode == 403 {
+            throw TVControlError.permissionDenied("Vizio pairing is required.")
+        }
+        guard (200..<300).contains(statusCode), data.count <= 512_000,
+              let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let root = Self.normalize(raw) as? [String: Any],
+              let status = root["status"] as? [String: Any],
+              let result = status["result"] as? String else {
+            throw TVControlError.invalidResponse
+        }
+        switch result.lowercased() {
+        case "success": break
+        case "requires_pairing", "pairing_denied":
+            throw TVControlError.permissionDenied("Vizio pairing is required or was declined.")
+        default: throw TVControlError.rejected(status: nil, message: "The Vizio TV rejected the request.")
+        }
+        if let list = root["items"] {
+            guard let list = list as? [[String: Any]] else { throw TVControlError.invalidResponse }
+            items = list
+        } else if let item = root["item"] {
+            guard let item = item as? [String: Any] else { throw TVControlError.invalidResponse }
+            items = [item]
+        } else { items = [] }
+    }
+
+    private static func normalize(_ value: Any) -> Any {
+        if let dict = value as? [String: Any] {
+            var result: [String: Any] = [:]
+            // Reject ambiguous case-folded keys by invalidating the map.
+            for (key, value) in dict {
+                let lower = key.lowercased()
+                guard result[lower] == nil else { return [String: Any]() }
+                result[lower] = normalize(value)
+            }
+            return result
+        }
+        if let list = value as? [Any] { return list.map { normalize($0) } }
+        return value
+    }
+
+    func tvIdentity() throws -> (id: String, name: String) {
+        guard let value = items.first?["value"] as? [String: Any],
+              (value["settings_root"] as? String)?.lowercased() == "tv_settings",
+              let system = value["system_info"] as? [String: Any],
+              let rawSerial = system["serial_number"] as? String else {
+            throw TVControlError.invalidResponse
+        }
+        let serial = rawSerial.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard (4...128).contains(serial.count),
+              serial.contains(where: { $0 != "0" }),
+              serial != "unknown", serial != "none", serial != "null" else {
+            throw TVControlError.invalidResponse
+        }
+        let digest = SHA256.hash(data: Data(serial.utf8)).map { String(format: "%02x", $0) }.joined()
+        let model = (value["model_name"] as? String) ?? (system["model_name"] as? String) ?? "Vizio TV"
+        return ("vizio-" + digest, String(model.prefix(80)))
+    }
+
+    func pairingChallenge() throws -> SmartCastPairChallenge {
+        guard let item = items.first,
+              let kind = Self.integer(item["challenge_type"]),
+              let token = Self.integer(item["pairing_req_token"]),
+              kind >= 0, token >= 0 else { throw TVControlError.invalidResponse }
+        return SmartCastPairChallenge(kind: kind, token: token)
+    }
+
+    func authToken() throws -> String {
+        guard let token = items.first?["auth_token"] as? String,
+              !token.isEmpty, token.utf8.count <= 1024,
+              token.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw TVControlError.invalidResponse
+        }
+        return token
+    }
+
+    private static func integer(_ value: Any?) -> Int? {
+        if let text = value as? String { return Int(text) }
+        if let number = value as? NSNumber,
+           CFGetTypeID(number) != CFBooleanGetTypeID() { return Int(number.stringValue) }
+        return nil
+    }
+}
+
+struct SmartCastPairChallenge: Equatable {
+    let kind: Int
+    let token: Int
+}
+
+enum SmartCastWire {
+    static let capabilities: Set<TVCapability> = [.directionalNavigation, .touchpad, .power, .volume, .mute, .playback, .channels]
+
+    static func validPIN(_ pin: String) -> Bool {
+        pin.utf8.count == 4 && pin.utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    static func validHost(_ host: String) -> Bool { TVEndpointAddress.isPrivateIPv4(host) }
+
+    static func key(_ command: RemoteCommand) -> [String: Any] {
+        let code: (Int, Int)
+        switch command {
+        case .power: code = (11, 2)
+        case .up: code = (3, 8)
+        case .down: code = (3, 0)
+        case .left: code = (3, 1)
+        case .right: code = (3, 7)
+        case .select: code = (3, 2)
+        case .back: code = (4, 0)
+        case .home: code = (4, 3)
+        case .volumeUp: code = (5, 1)
+        case .volumeDown: code = (5, 0)
+        case .mute: code = (5, 4)
+        case .play: code = (2, 3)
+        case .pause: code = (2, 2)
+        case .rewind: code = (2, 1)
+        case .fastForward: code = (2, 0)
+        case .channelUp: code = (8, 1)
+        case .channelDown: code = (8, 0)
+        }
+        return ["KEYLIST": [["CODESET": code.0, "CODE": code.1, "ACTION": "KEYPRESS"]]]
+    }
+}
+
+// Trust-on-first-use is limited to a numeric private IPv4 and the selected
+// port. The first connection only reads public metadata; existing tokens
+// are never sent until the remembered leaf fingerprint matches.
+private final class SmartCastTrust: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    let host: String
+    let port: Int
+    private let lock = NSLock()
+    private var pin: String?
+
+    init(host: String, port: Int) { self.host = host; self.port = port }
+
+    var fingerprint: String? {
+        lock.lock(); defer { lock.unlock() }
+        return pin
+    }
+
+    private func accept(_ fingerprint: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let pin { return pin == fingerprint }
+        pin = fingerprint
+        return true
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              space.host == host, space.port == port, SmartCastWire.validHost(host),
+              let trust = space.serverTrust,
+              let certificate = SecTrustCopyCertificateChain(trust).flatMap({ ($0 as? [SecCertificate])?.first }) else {
+            completionHandler(.cancelAuthenticationChallenge, nil); return
+        }
+        let fingerprint = SHA256.hash(data: SecCertificateCopyData(certificate) as Data).map { String(format: "%02x", $0) }.joined()
+        guard accept(fingerprint) else { completionHandler(.cancelAuthenticationChallenge, nil); return }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+private struct SmartCastCredential: Codable {
+    let token: String
+    let fingerprint: String
+}
+
+@MainActor
+final class VizioSmartCastAdapter: TVControlling {
+    private(set) var device: TVDevice
+    private let expectedIdentity: String?
+    private let emitter = TVAdapterEventEmitter()
+    var events: AsyncStream<TVAdapterEvent> { emitter.stream }
+    private var transport: URLSession?
+    private var trust: SmartCastTrust?
+    private var credential: SmartCastCredential?
+    private var challenge: SmartCastPairChallenge?
+    private var installationID: String?
+    private var generation = 0
+
+    init(device: TVDevice, expectedIdentity: String? = nil) {
+        self.device = device
+        self.expectedIdentity = expectedIdentity
+    }
+
+    static func probe(host: String) async -> TVDevice? {
+        for port in [7345, 9000] {
+            guard !Task.isCancelled else { return nil }
+            guard await LocalTCPProbe.isReachable(host: host, port: UInt16(port), timeout: 0.6) else { continue }
+            let adapter = VizioSmartCastAdapter(device: TVDevice(id: "vizio-\(host)", name: "Vizio TV", platform: .vizio, host: host, port: port))
+            let result = try? await adapter.identify()
+            await adapter.disconnect()
+            if let result { return result }
+        }
+        return nil
+    }
+
+    func identify() async throws -> TVDevice {
+        let host = device.host
+        let port = device.port ?? 7345
+        guard SmartCastWire.validHost(host), [7345, 9000].contains(port) else { throw TVControlError.invalidResponse }
+        if transport == nil {
+            let delegate = SmartCastTrust(host: host, port: port)
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 3
+            configuration.timeoutIntervalForResource = 6
+            configuration.waitsForConnectivity = false
+            configuration.httpShouldSetCookies = false
+            configuration.urlCache = nil
+            configuration.connectionProxyDictionary = [:]
+            trust = delegate
+            transport = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        }
+        let identity = try await request("/state/device/deviceinfo").tvIdentity()
+        if let expectedIdentity, expectedIdentity != identity.id { throw TVControlError.invalidResponse }
+        // A canonical candidate also has to match the actual device.
+        if let candidate = TVReconnectIdentity.expectedID(for: device), candidate != identity.id { throw TVControlError.invalidResponse }
+        device.id = identity.id
+        device.name = identity.name
+        device.port = port
+        device.capabilities = SmartCastWire.capabilities
+        return device
+    }
+
+    func connect() async throws -> TVConnectionInfo {
+        _ = try await identify()
+        if let saved = try PairingCredentialStore.load(SmartCastCredential.self, platform: .vizio, deviceID: device.id) {
+            guard trust?.fingerprint == saved.fingerprint else {
+                throw TVControlError.permissionDenied("The TV certificate changed. Forget the saved TV and pair again only if you recognize it.")
+            }
+            do {
+                _ = try await request("/menu_native/dynamic/tv_settings", token: saved.token)
+                credential = saved
+                return TVConnectionInfo(capabilities: device.capabilities)
+            } catch let error as TVControlError {
+                guard case .permissionDenied = error else { throw error }
+                // The identity and prior pin both matched; require a fresh
+                // user pairing instead of repeatedly sending a rejected token.
+                PairingCredentialStore.remove(platform: .vizio, deviceID: device.id)
+                credential = nil
+                throw TVControlError.permissionDenied("Vizio pairing expired. Reconnect to pair again.")
+            }
+        }
+        let id = try clientID()
+        let envelope = try await request("/pairing/start", method: "PUT", body: ["DEVICE_ID": id, "DEVICE_NAME": "Orbit"])
+        challenge = try envelope.pairingChallenge()
+        return TVConnectionInfo(state: .connecting, capabilities: device.capabilities, pairingRequirement: try await pairingRequirement())
+    }
+
+    func pairingRequirement() async throws -> TVPairingRequirement {
+        if credential != nil { return .none }
+        guard challenge != nil else { throw TVControlError.unreachable }
+        return .pin(length: 4, message: "Enter the 4-digit code shown on your Vizio TV.")
+    }
+
+    func pair(using response: TVPairingResponse) async throws {
+        guard case .pin(let pin) = response, SmartCastWire.validPIN(pin),
+              let challenge, let fingerprint = trust?.fingerprint else {
+            throw TVControlError.rejected(status: nil, message: "Enter the four digits displayed on the TV.")
+        }
+        let envelope = try await request("/pairing/pair", method: "PUT", body: [
+            "DEVICE_ID": try clientID(), "CHALLENGE_TYPE": challenge.kind,
+            "PAIRING_REQ_TOKEN": challenge.token, "RESPONSE_VALUE": pin
+        ])
+        let token = try envelope.authToken()
+        _ = try await request("/menu_native/dynamic/tv_settings", token: token)
+        let saved = SmartCastCredential(token: token, fingerprint: fingerprint)
+        try PairingCredentialStore.save(saved, platform: .vizio, deviceID: device.id)
+        credential = saved
+        self.challenge = nil
+    }
+
+    func disconnect() async {
+        generation += 1
+        transport?.invalidateAndCancel()
+        transport = nil
+        trust = nil
+        credential = nil
+        challenge = nil
+        emitter.finish()
+    }
+
+    func send(_ command: RemoteCommand) async throws {
+        guard let credential else { throw TVControlError.unreachable }
+        do {
+            _ = try await request("/key_command/", method: "PUT", body: SmartCastWire.key(command), token: credential.token)
+        } catch let error as TVControlError {
+            if case .permissionDenied = error {
+                self.credential = nil
+                PairingCredentialStore.remove(platform: .vizio, deviceID: device.id)
+                emitter.yield(.pairingRevoked(message: "Vizio pairing expired. Reconnect to pair again."))
+            }
+            throw error
+        }
+    }
+
+    func send(text: String) async throws { throw TVControlError.unsupported }
+    func apps() async throws -> [TVApp] { [] }
+    func inputs() async throws -> [TVInput] { [] }
+    func launch(app: TVApp) async throws { throw TVControlError.unsupported }
+    func select(input: TVInput) async throws { throw TVControlError.unsupported }
+
+    private func clientID() throws -> String {
+        if let installationID { return installationID }
+        let key = "vizio.installationID"
+        if let existing = try KeychainStore.codable(String.self, for: key) {
+            installationID = existing
+            return existing
+        }
+        let created = UUID().uuidString.lowercased()
+        try KeychainStore.setCodable(created, for: key)
+        installationID = created
+        return created
+    }
+
+    private func request(_ path: String, method: String = "GET", body: [String: Any]? = nil, token: String? = nil) async throws -> SmartCastEnvelope {
+        guard let transport, let url = URL(string: "https://\(device.host):\(device.port ?? 7345)\(path)") else { throw TVControlError.invalidResponse }
+        let epoch = generation
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        if let token { request.setValue(token, forHTTPHeaderField: "AUTH") }
+        if let body {
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response): (Data, URLResponse)
+        do { (data, response) = try await transport.data(for: request) }
+        catch {
+            try Task.checkCancellation()
+            guard generation == epoch else { throw CancellationError() }
+            throw TVControlError.transport("The Vizio TV could not be reached securely.")
+        }
+        try Task.checkCancellation()
+        guard generation == epoch else { throw CancellationError() }
+        guard let http = response as? HTTPURLResponse, http.url == url else { throw TVControlError.invalidResponse }
+        return try SmartCastEnvelope(data: data, statusCode: http.statusCode)
+    }
+}
+#endif
