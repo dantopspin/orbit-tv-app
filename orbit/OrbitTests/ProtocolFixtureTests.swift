@@ -98,6 +98,7 @@ final class SamsungHTTPFixtureTests: XCTestCase {
     private func withFixture(
         host: String, fixture: TVHTTPFixtureProtocol.Fixture,
         expectedIdentity: String? = nil,
+        makeTransport: (@MainActor (URL, URLSessionConfiguration, URLSessionDelegate) -> JSONWebSocketTransport)? = nil,
         run: (SamsungTizenAdapter) async throws -> Void
     ) async rethrows {
         TVHTTPFixtureProtocol.install(fixture, host: host)
@@ -111,7 +112,7 @@ final class SamsungHTTPFixtureTests: XCTestCase {
         }
         let adapter = SamsungTizenAdapter(
             device: TVDevice(id: expectedIdentity ?? "samsung-\(host)", name: "Fixture", platform: .samsung, host: host),
-            expectedIdentity: expectedIdentity, restSession: session)
+            expectedIdentity: expectedIdentity, restSession: session, makeTransport: makeTransport)
         try await run(adapter)
     }
 
@@ -203,6 +204,105 @@ final class SamsungHTTPFixtureTests: XCTestCase {
             catch { XCTFail("Expected cancellation, got \(error)") }
         }
     }
+
+    @MainActor
+    func testSamsungConnectionIgnoresUnrelatedFramesAndSendsTextOnVerifiedSocket() async throws {
+        let channel = ScriptedJSONChannel()
+        channel.push(#"{"event":"ms.channel.clientConnect","data":{"token":"ignored-fixture"}}"#)
+        channel.push("not JSON")
+        channel.push(#"{"event":"ms.channel.connect"}"#)
+        try await withFixture(host: "127.0.0.32", fixture: .init(body: metadata(id: "Fixture-Samsung-Handshake")),
+                              expectedIdentity: "samsung-fixture-samsung-handshake",
+                              makeTransport: { url, _, _ in
+            XCTAssertEqual(url.scheme, "wss")
+            XCTAssertEqual(url.port, 8002)
+            return JSONWebSocketTransport(channel: channel)
+        }) { adapter in
+            do {
+                let connection = try await adapter.connect()
+                XCTAssertEqual(connection.state, .connected)
+                XCTAssertEqual(connection.pairingRequirement, .none)
+                try await adapter.send(text: "orbit-test")
+                let objects: [[String: Any]] = try channel.sent.map { frame in
+                    guard case .string(let string) = frame,
+                          let object = try JSONSerialization.jsonObject(with: Data(string.utf8)) as? [String: Any] else {
+                        throw TVControlError.invalidResponse
+                    }
+                    return object
+                }
+                XCTAssertEqual(objects.count, 2)
+                let params = objects.compactMap { $0["params"] as? [String: Any] }
+                XCTAssertEqual(params.map { $0["TypeOfRemote"] as? String }, ["SendInputString", "SendInputEnd"])
+                XCTAssertEqual(params.first?["Cmd"] as? String, Data("orbit-test".utf8).base64EncodedString())
+            } catch {
+                await adapter.disconnect()
+                throw error
+            }
+            await adapter.disconnect()
+            XCTAssertEqual(channel.cancelCount, 1)
+        }
+    }
+
+    @MainActor
+    func testSamsungOnlyExplicitUnauthorizedEndsPairingAsPermissionDenied() async {
+        let channel = ScriptedJSONChannel()
+        channel.push(#"{"event":"unrelated","data":{"token":"ignored-fixture"}}"#)
+        channel.push(#"{"event":"ms.channel.unauthorized"}"#)
+        await withFixture(host: "127.0.0.33", fixture: .init(body: metadata(id: "Fixture-Samsung-Denied")),
+                          makeTransport: { _, _, _ in JSONWebSocketTransport(channel: channel) }) { adapter in
+            do { _ = try await adapter.connect(); XCTFail("Authorization denial must not connect") }
+            catch let error as TVControlError {
+                guard case .permissionDenied = error else { return XCTFail("Expected explicit permission denial") }
+            } catch { XCTFail("Unexpected error: \(error)") }
+            XCTAssertEqual(channel.cancelCount, 1)
+            XCTAssertTrue(channel.sent.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testSamsungIdentityMismatchNeverCreatesRemoteTransport() async {
+        await withFixture(host: "127.0.0.34", fixture: .init(body: metadata(id: "Fixture-Other")),
+                          expectedIdentity: "samsung-fixture-expected",
+                          makeTransport: { _, _, _ in
+            XCTFail("A recycled address must never receive pairing credentials")
+            return JSONWebSocketTransport(channel: ScriptedJSONChannel())
+        }) { adapter in
+            do { _ = try await adapter.connect(); XCTFail("Expected identity mismatch") }
+            catch let error as TVControlError {
+                guard case .transport = error else { return XCTFail("Expected identity mismatch") }
+            } catch { XCTFail("Unexpected error: \(error)") }
+        }
+    }
+
+    @MainActor
+    func testSamsungUnrelatedHandshakeEventsExpireAsReachabilityFailure() async {
+        let channel = ScriptedJSONChannel()
+        channel.push(#"{"event":"unrelated"}"#)
+        channel.push(#"{"event":"unrelated"}"#)
+        let transport = JSONWebSocketTransport(channel: channel)
+        transport.start()
+        defer { transport.disconnect() }
+        do { _ = try await SamsungWebSocketEnvelope.awaitHandshake(transport: transport, timeout: 0.05); XCTFail("Expected timeout") }
+        catch let error as TVControlError {
+            guard case .unreachable = error else { return XCTFail("A timeout must not become permission denial") }
+        } catch { XCTFail("Unexpected error: \(error)") }
+    }
+
+    @MainActor
+    func testSamsungHandshakeCancellationDoesNotBecomePermissionDenial() async {
+        let channel = ScriptedJSONChannel()
+        let transport = JSONWebSocketTransport(channel: channel)
+        transport.start()
+        defer { transport.disconnect() }
+        let task = Task { try await SamsungWebSocketEnvelope.awaitHandshake(transport: transport, timeout: 10) }
+        let receiving = await channel.waitForReads(1)
+        XCTAssertTrue(receiving)
+        task.cancel()
+        do { _ = try await task.value; XCTFail("Expected cancellation") }
+        catch is CancellationError {}
+        catch { XCTFail("Unexpected error: \(error)") }
+    }
+
 }
 
 final class LGRegistrationFixtureTests: XCTestCase {
@@ -496,6 +596,13 @@ private final class ScriptedJSONChannel: JSONWebSocketChannel {
         }
     }
 
+    func failRead(_ error: Error) -> Bool {
+        guard let pending = waiter else { return false }
+        waiter = nil
+        pending.resume(throwing: error)
+        return true
+    }
+
     func waitForWrites(_ count: Int) async -> Bool {
         for _ in 0..<500 {
             if sent.count >= count { return true }
@@ -515,6 +622,31 @@ private final class ScriptedJSONChannel: JSONWebSocketChannel {
 
 @MainActor
 final class JSONWebSocketContractTests: XCTestCase {
+    func testUnexpectedChannelCancellationRetiresSocketAndUnblocksWaiters() async {
+        let channel = ScriptedJSONChannel()
+        let transport = JSONWebSocketTransport(channel: channel)
+        var closeCount = 0
+        transport.onUnexpectedClose = { _ in closeCount += 1 }
+        transport.start()
+        defer { transport.disconnect() }
+
+        let pending = Task { try await transport.nextEvent(timeout: 2) }
+        let receiving = await channel.waitForReads(1)
+        XCTAssertTrue(receiving)
+        XCTAssertTrue(channel.failRead(CancellationError()))
+
+        do { _ = try await pending.value; XCTFail("Unexpected channel cancellation must fail the event wait") }
+        catch let error as TVControlError {
+            guard case .unreachable = error else { return XCTFail("Expected unreachable") }
+        } catch { XCTFail("Unexpected error: \(error)") }
+        XCTAssertEqual(closeCount, 1)
+        XCTAssertEqual(channel.cancelCount, 1)
+        do { try await transport.sendJSONObject(["type": "request"]); XCTFail("Retired socket must reject writes") }
+        catch let error as TVControlError {
+            guard case .unreachable = error else { return XCTFail("Expected unreachable") }
+        } catch { XCTFail("Unexpected error: \(error)") }
+    }
+
     func testCorrelatedRepliesAndUnsolicitedEventsAreIndependent() async throws {
         let channel = ScriptedJSONChannel()
         let transport = JSONWebSocketTransport(channel: channel)
