@@ -8,22 +8,29 @@ enum AndroidTVBonjourScanner {
         timeout: TimeInterval = 1.8
     ) async -> [TVDevice] {
         let endpoints = await browseEndpoints(timeout: timeout)
+        guard !Task.isCancelled else { return [] }
 
         return await withTaskGroup(
             of: TVDevice?.self,
             returning: [TVDevice].self
         ) { group in
-            for endpoint in endpoints {
-                group.addTask {
-                    await resolve(endpoint: endpoint)
-                }
+            // A large LAN can advertise many services. Keep at most
+            // eight connections in flight, replenishing as they finish.
+            var remaining = endpoints.makeIterator()
+            for _ in 0..<8 {
+                guard let endpoint = remaining.next() else { break }
+                group.addTask { await resolve(endpoint: endpoint) }
             }
 
             var devices: [TVDevice] = []
-
             for await device in group {
-                if let device {
-                    devices.append(device)
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
+                if let device { devices.append(device) }
+                if let endpoint = remaining.next() {
+                    group.addTask { await resolve(endpoint: endpoint) }
                 }
             }
 
@@ -34,50 +41,7 @@ enum AndroidTVBonjourScanner {
     private static func browseEndpoints(
         timeout: TimeInterval
     ) async -> [NWEndpoint] {
-        await withCheckedContinuation { continuation in
-            let queue = DispatchQueue(
-                label: "orbit.discovery.androidtv"
-            )
-
-            let browser = NWBrowser(
-                for: .bonjour(
-                    type: serviceType,
-                    domain: nil
-                ),
-                using: .tcp
-            )
-
-            let session = AndroidTVBrowseSession(
-                browser: browser,
-                continuation: continuation
-            )
-
-            browser.browseResultsChangedHandler = {
-                results,
-                _
-                in
-                session.update(
-                    endpoints: results.map(\.endpoint)
-                )
-            }
-
-            browser.stateUpdateHandler = { state in
-                switch state {
-                case .failed, .cancelled:
-                    session.finish()
-                default:
-                    break
-                }
-            }
-
-            browser.start(queue: queue)
-
-            queue.asyncAfter(
-                deadline: .now() + timeout
-            ) {
-                session.finish()
-            }
-        }
+        await LocalBonjourBrowse.endpoints(serviceType: serviceType, timeout: timeout)
     }
 
     private static func resolve(
@@ -143,6 +107,37 @@ enum LocalTCPProbe {
             timeout: timeout
         ) != nil
     }
+
+    static func confirmReachability(
+        alreadyReached: Bool, host: String, ports: [UInt16], timeout: TimeInterval
+    ) async -> Bool {
+        if alreadyReached { return !Task.isCancelled }
+        return await anyReachable(host: host, ports: ports, timeout: timeout)
+    }
+
+    /// For the known TV protocol ports, stop at the first successful
+    /// connection. Cancellation is propagated to the losing probes.
+    static func anyReachable(
+        host: String,
+        ports: [UInt16],
+        timeout: TimeInterval
+    ) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            for port in Set(ports) {
+                group.addTask {
+                    await isReachable(host: host, port: port, timeout: timeout)
+                }
+            }
+            for await answered in group {
+                if Task.isCancelled || answered {
+                    group.cancelAll()
+                    return answered && !Task.isCancelled
+                }
+            }
+            return false
+        }
+    }
+
 }
 
 private struct ResolvedEndpoint: Sendable {
@@ -155,46 +150,30 @@ private enum EndpointResolver {
         endpoint: NWEndpoint,
         timeout: TimeInterval
     ) async -> ResolvedEndpoint? {
-        await withCheckedContinuation { continuation in
-            let queue = DispatchQueue(
-                label: "orbit.discovery.resolve"
-            )
-            let connection = NWConnection(
-                to: endpoint,
-                using: .tcp
-            )
-            let gate = EndpointResolutionGate(
-                connection: connection,
-                continuation: continuation
-            )
-
+        guard !Task.isCancelled else { return nil }
+        let connection = NWConnection(to: endpoint, using: .tcp)
+        let gate = AdapterCallbackGate<ResolvedEndpoint?>()
+        defer {
+            connection.stateUpdateHandler = nil
+            connection.cancel()
+        }
+        return try? await gate.wait {
+            gate.fail(after: timeout, with: TVControlError.unreachable)
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
-                    gate.finish(
-                        resolved: resolvedEndpoint(
-                            for: connection,
-                            fallback: endpoint
-                        )
-                    )
-
+                    gate.succeed(resolvedEndpoint(for: connection, fallback: endpoint))
                 case .failed, .cancelled:
-                    gate.finish(resolved: nil)
-
+                    gate.succeed(nil)
                 default:
                     break
                 }
             }
-
-            connection.start(queue: queue)
-
-            queue.asyncAfter(
-                deadline: .now() + timeout
-            ) {
-                gate.finish(resolved: nil)
-            }
+            connection.start(queue: resolveQueue)
         }
     }
+
+    private static let resolveQueue = DispatchQueue(label: "orbit.discovery.resolve")
 
     private static func resolvedEndpoint(
         for connection: NWConnection,
@@ -223,85 +202,53 @@ private enum EndpointResolver {
     }
 }
 
-private final class AndroidTVBrowseSession: @unchecked Sendable {
-    private let lock = NSLock()
-    private let browser: NWBrowser
-    private var continuation:
-        CheckedContinuation<[NWEndpoint], Never>?
-    private var endpoints: [NWEndpoint] = []
-    private var finished = false
-
-    init(
-        browser: NWBrowser,
-        continuation:
-            CheckedContinuation<[NWEndpoint], Never>
-    ) {
-        self.browser = browser
-        self.continuation = continuation
-    }
-
-    func update(
-        endpoints: [NWEndpoint]
-    ) {
-        lock.lock()
-        defer { lock.unlock() }
-
-        guard !finished else { return }
-        self.endpoints = endpoints
-    }
-
-    func finish() {
-        lock.lock()
-
-        guard !finished else {
-            lock.unlock()
-            return
+/// Shared, cancellation-aware Bonjour browse used by discovery and
+/// diagnostics; the browser is always released when the wait ends.
+enum LocalBonjourBrowse {
+    static func endpoints(serviceType: String, timeout: TimeInterval) async -> [NWEndpoint] {
+        guard !Task.isCancelled else { return [] }
+        let browser = NWBrowser(for: .bonjour(type: serviceType, domain: nil), using: .tcp)
+        let snapshot = BonjourBrowseSnapshot()
+        let gate = AdapterCallbackGate<Void>()
+        defer {
+            browser.browseResultsChangedHandler = nil
+            browser.stateUpdateHandler = nil
+            browser.cancel()
         }
 
-        finished = true
-        let endpoints = self.endpoints
-        let continuation = self.continuation
-        self.continuation = nil
-        lock.unlock()
+        _ = try? await gate.wait {
+            gate.fail(after: timeout, with: TVControlError.unreachable)
+            browser.browseResultsChangedHandler = { results, _ in
+                snapshot.update(results.map(\.endpoint))
+            }
+            browser.stateUpdateHandler = { state in
+                switch state {
+                case .failed, .cancelled: gate.succeed(())
+                default: break
+                }
+            }
+            browser.start(queue: browseQueue)
+        }
 
-        browser.cancel()
-        continuation?.resume(returning: endpoints)
+        return Task.isCancelled ? [] : snapshot.endpoints
     }
+
+    private static let browseQueue = DispatchQueue(label: "orbit.discovery.bonjour")
 }
 
-private final class EndpointResolutionGate: @unchecked Sendable {
+private final class BonjourBrowseSnapshot: @unchecked Sendable {
     private let lock = NSLock()
-    private let connection: NWConnection
-    private var continuation:
-        CheckedContinuation<ResolvedEndpoint?, Never>?
-    private var finished = false
+    private var storage: [NWEndpoint] = []
 
-    init(
-        connection: NWConnection,
-        continuation:
-            CheckedContinuation<ResolvedEndpoint?, Never>
-    ) {
-        self.connection = connection
-        self.continuation = continuation
+    var endpoints: [NWEndpoint] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
     }
 
-    func finish(
-        resolved: ResolvedEndpoint?
-    ) {
+    func update(_ endpoints: [NWEndpoint]) {
         lock.lock()
-
-        guard !finished else {
-            lock.unlock()
-            return
-        }
-
-        finished = true
-        let continuation = self.continuation
-        self.continuation = nil
+        storage = endpoints
         lock.unlock()
-
-        connection.stateUpdateHandler = nil
-        connection.cancel()
-        continuation?.resume(returning: resolved)
     }
 }

@@ -134,16 +134,22 @@ enum SSDPScanner {
     static func scan(
         timeout: TimeInterval = 1.8
     ) async -> SSDPScanResult {
-        await Task.detached(
-            priority: .userInitiated
-        ) {
+        let worker = Task.detached(priority: .userInitiated) {
             scanBlocking(timeout: timeout)
-        }.value
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     private static func scanBlocking(
         timeout: TimeInterval
     ) -> SSDPScanResult {
+        guard !Task.isCancelled else {
+            return SSDPScanResult(responses: [], multicastSendSucceeded: false)
+        }
         let socketFD = Darwin.socket(
             AF_INET,
             SOCK_DGRAM,
@@ -162,14 +168,18 @@ enum SSDPScanner {
         }
 
         var receiveTimeout = timeval(tv_sec: 0, tv_usec: 200_000)
-        withUnsafePointer(to: &receiveTimeout) { pointer in
-            _ = Darwin.setsockopt(
+        let timeoutConfigured = withUnsafePointer(to: &receiveTimeout) { pointer in
+            Darwin.setsockopt(
                 socketFD,
                 SOL_SOCKET,
                 SO_RCVTIMEO,
                 pointer,
                 socklen_t(MemoryLayout<timeval>.size)
             )
+        }
+
+        guard timeoutConfigured == 0 else {
+            return SSDPScanResult(responses: [], multicastSendSucceeded: false)
         }
 
         var destination = sockaddr_in()
@@ -194,14 +204,13 @@ enum SSDPScanner {
                 destination: &destination
             )
 
-        let deadline = Date().addingTimeInterval(timeout)
-        var nextSearchDate =
-            Date().addingTimeInterval(1.5)
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        var nextSearchDate = ProcessInfo.processInfo.systemUptime + 1.5
         var responses: [String: SSDPResponse] = [:]
         var buffer = [UInt8](repeating: 0, count: 65_535)
 
-        while Date() < deadline {
-            let now = Date()
+        while !Task.isCancelled && ProcessInfo.processInfo.systemUptime < deadline {
+            let now = ProcessInfo.processInfo.systemUptime
 
             if now >= nextSearchDate {
                 multicastSendSucceeded =
@@ -212,7 +221,7 @@ enum SSDPScanner {
                     multicastSendSucceeded
 
                 nextSearchDate =
-                    now.addingTimeInterval(1.5)
+                    now + 1.5
             }
             var source = sockaddr_storage()
             var sourceLength = socklen_t(MemoryLayout<sockaddr_storage>.size)

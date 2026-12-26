@@ -155,3 +155,47 @@ final class TVNetworkDiagnosticsTests: XCTestCase {
         }
     }
 }
+
+private actor ProbeConcurrencyRecorder {
+    private var active = 0
+    private var peak = 0
+    private var seen: [UInt16] = []
+
+    func begin(_ port: UInt16) {
+        active += 1
+        peak = max(peak, active)
+        seen.append(port)
+    }
+
+    func end() { active -= 1 }
+
+    func report() -> (Int, [UInt16]) { (peak, seen) }
+}
+
+extension TVNetworkDiagnosticsTests {
+    func testBoundedProbeBatchDeduplicatesPortsAndKeepsOnlyAnswers() async {
+        let recorder = ProbeConcurrencyRecorder()
+        let ports: [UInt16] = [1, 2, 3, 4, 5, 6, 7, 8, 1, 2]
+        let open = await TVNetworkDiagnostics.probePorts(
+            host: "192.168.1.24",
+            ports: ports
+        ) { _, port in
+            await recorder.begin(port)
+            try? await Task.sleep(nanoseconds: 10_000_000)
+            await recorder.end()
+            return port.isMultiple(of: 2)
+        }
+        let (peak, seen) = await recorder.report()
+        XCTAssertEqual(open, Set<UInt16>([2, 4, 6, 8]))
+        XCTAssertEqual(seen.sorted(), Array(1...8).map { UInt16($0) })
+        XCTAssertLessThanOrEqual(peak, 4)
+    }
+
+    func testEmptyProbeBatchDoesNotCallTransport() async {
+        let open = await TVNetworkDiagnostics.probePorts(host: "192.168.1.24", ports: []) { _, _ in
+            XCTFail("Empty batches must not open sockets")
+            return true
+        }
+        XCTAssertTrue(open.isEmpty)
+    }
+}

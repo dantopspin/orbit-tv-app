@@ -821,17 +821,11 @@ enum LastReachedTVStore {
             rawValue: record.platformRawValue
         ) else { return false }
 
-        for port in remotePorts(for: platform) {
-            if await LocalTCPProbe.isReachable(
-                host: record.host,
-                port: port,
-                timeout: 1.2
-            ) {
-                return true
-            }
-        }
-
-        return false
+        return await LocalTCPProbe.anyReachable(
+            host: record.host,
+            ports: remotePorts(for: platform),
+            timeout: 1.2
+        )
     }
 
     /// The remote-control ports that identify the platform, most
@@ -892,31 +886,10 @@ enum LastReachedTVStore {
 /// for SSDP/mDNS. Protocol-based: the port that answers says what the
 /// device is; nothing is guessed from names.
 private enum LastReachedTVProbe {
-    static func run() async -> TVDevice? {
-        guard let record = LastReachedTVStore.load(),
-              let platform = TVPlatform(
-                  rawValue: record.platformRawValue
-              ),
-              TVPlatformAvailability.isEnabled(platform)
-        else { return nil }
-
-        let ports = LastReachedTVStore.remotePorts(
-            for: platform
-        )
-        var answered = false
-        for port in ports {
-            if await LocalTCPProbe.isReachable(
-                host: record.host,
-                port: port,
-                timeout: 1.2
-            ) {
-                answered = true
-                break
-            }
-        }
-        guard answered else { return nil }
-
-        return LastReachedTVStore.makeDevice(from: record)
+    static func run(record: LastReachedTVRecord?) async -> TVDevice? {
+        guard let record, let device = LastReachedTVStore.makeDevice(from: record),
+              await LastReachedTVStore.isReachable(record) else { return nil }
+        return device
     }
 
 }
@@ -968,6 +941,7 @@ final class DiscoveryService {
         sawNetworkResponders = false
         devices = []
 
+        let savedRecord = lastReachedRecord
         scanTask = Task { [weak self] in
             async let ssdpScan = SSDPScanner.scan(
                 timeout: 5.0
@@ -977,7 +951,7 @@ final class DiscoveryService {
             )
             // The saved TV's address is probed alongside the scan, so it
             // costs the scan no waiting time.
-            async let lastReached = LastReachedTVProbe.run()
+            async let lastReached = LastReachedTVProbe.run(record: savedRecord)
 
             let (ssdpResult, androidDevices, lastReachedDevice) =
                 await (
@@ -1040,6 +1014,7 @@ final class DiscoveryService {
             // The saved TV joins the list unless the scan already found
             // the same address — a named scan result is preferred.
             if let saved = lastReachedDevice,
+               self.lastReachedRecord == savedRecord,
                !discovered.values.contains(where: {
                    $0.platform == saved.platform &&
                    $0.host.lowercased() ==
@@ -1065,8 +1040,9 @@ final class DiscoveryService {
                     "Orbit couldn’t complete the search. Make sure the TV is on and on the same Wi-Fi, then scan again. If it still doesn’t appear, enter its TV address."
             }
 
-            self.onDevicesUpdated?(self.devices)
             self.isSearching = false
+            self.scanTask = nil
+            self.onDevicesUpdated?(self.devices)
         }
     }
 
@@ -1113,36 +1089,35 @@ final class DiscoveryService {
         // Generic Android TV boxes can take seconds to accept TCP after
         // waking, so a failed quick probe is retried with a longer timeout
         // before the address is treated as having no Android TV service.
-        var androidPairingReachable = await LocalTCPProbe.isReachable(
+        async let samsungHTTP = LocalTCPProbe.isReachable(
             host: trimmed,
-            port: 6467,
-            timeout: 1.2
+            port: 8001
         )
-        var androidRemoteReachable = androidPairingReachable
-            ? true
-            : await LocalTCPProbe.isReachable(
-                host: trimmed,
-                port: 6466,
-                timeout: 1.2
-            )
+        async let samsungSecure = LocalTCPProbe.isReachable(
+            host: trimmed,
+            port: 8002
+        )
+        async let lgPlain = LocalTCPProbe.isReachable(
+            host: trimmed,
+            port: 3000
+        )
+        async let lgSecure = LocalTCPProbe.isReachable(
+            host: trimmed,
+            port: 3001
+        )
 
-        if !androidPairingReachable && !androidRemoteReachable {
-            androidPairingReachable = await LocalTCPProbe.isReachable(
-                host: trimmed,
-                port: 6467,
-                timeout: 2.5
+        var androidReachable = await LocalTCPProbe.anyReachable(
+            host: trimmed, ports: [6467, 6466], timeout: 1.2
+        )
+
+        if !androidReachable, searchEpoch == epoch, !Task.isCancelled {
+            androidReachable = await LocalTCPProbe.anyReachable(
+                host: trimmed, ports: [6467, 6466], timeout: 2.5
             )
-            androidRemoteReachable = androidPairingReachable
-                ? true
-                : await LocalTCPProbe.isReachable(
-                    host: trimmed,
-                    port: 6466,
-                    timeout: 2.5
-                )
         }
 
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
-        if androidPairingReachable || androidRemoteReachable {
+        if androidReachable {
             var androidCandidate = TVDevice(
                 id: "androidtv-\(trimmed)",
                 name: "Android TV",
@@ -1216,23 +1191,6 @@ final class DiscoveryService {
 
         #endif
 
-        async let samsungHTTP = LocalTCPProbe.isReachable(
-            host: trimmed,
-            port: 8001
-        )
-        async let samsungSecure = LocalTCPProbe.isReachable(
-            host: trimmed,
-            port: 8002
-        )
-        async let lgPlain = LocalTCPProbe.isReachable(
-            host: trimmed,
-            port: 3000
-        )
-        async let lgSecure = LocalTCPProbe.isReachable(
-            host: trimmed,
-            port: 3001
-        )
-
         let (
             samsungHTTPReachable,
             samsungSecureReachable,
@@ -1246,8 +1204,19 @@ final class DiscoveryService {
         )
 
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
-        if samsungHTTPReachable ||
-            samsungSecureReachable {
+        // Early results can miss a TV that wakes during the Android
+        // retry window. Recheck negative families concurrently.
+        async let samsungRetry = LocalTCPProbe.confirmReachability(
+            alreadyReached: samsungHTTPReachable || samsungSecureReachable,
+            host: trimmed, ports: [8001, 8002], timeout: 0.8
+        )
+        async let lgRetry = LocalTCPProbe.confirmReachability(
+            alreadyReached: lgPlainReachable || lgSecureReachable,
+            host: trimmed, ports: [3000, 3001], timeout: 0.8
+        )
+        let samsungReachable = await samsungRetry
+        guard searchEpoch == epoch, !Task.isCancelled else { return nil }
+        if samsungReachable {
             let samsungCandidate = TVDevice(
                 id: "samsung-\(trimmed)",
                 name: "Samsung TV",
@@ -1284,8 +1253,9 @@ final class DiscoveryService {
         }
 
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
-        if lgSecureReachable ||
-            lgPlainReachable {
+        let lgReachable = await lgRetry
+        guard searchEpoch == epoch, !Task.isCancelled else { return nil }
+        if lgReachable {
             let lgCandidate = TVDevice(
                 id: "lg-\(trimmed)",
                 name: "LG TV",
@@ -2131,84 +2101,14 @@ enum RecentSortOrder: String {
 /// on each Recent TVs row. The probe only opens a connection to see
 /// whether the TV answers; it never sends a TV command.
 enum TVReachabilityProbe {
-    /// Guards the exactly-once resume of the probe's continuation:
-    /// the connection's state handler, the timeout, and a cancel can
-    /// all race to finish the same probe.
-    private final class Gate: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<Bool, Never>?
-        private var resumed = false
-
-        func stash(_ continuation: CheckedContinuation<Bool, Never>) {
-            lock.lock()
-            self.continuation = continuation
-            lock.unlock()
-        }
-
-        func resume(_ value: Bool) {
-            lock.lock()
-            let continuation = self.continuation
-            let shouldResume = !resumed && continuation != nil
-            resumed = resumed || shouldResume
-            lock.unlock()
-
-            if shouldResume {
-                continuation?.resume(returning: value)
-            }
-        }
-    }
-
-    /// Opens a TCP connection to the host's port. True the moment it
-    /// connects; false on error, cancel, or after `timeout` seconds.
+    /// Uses the same cancellation-aware TCP probe as discovery.
     static func isReachable(
         host: String,
         port: Int,
         timeout: TimeInterval = 1.5
     ) async -> Bool {
-        guard port > 0,
-              port <= Int(UInt16.max),
-              let endpointPort = NWEndpoint.Port(
-                rawValue: UInt16(port)
-              ) else {
-            return false
-        }
-
-        let connection = NWConnection(
-            host: NWEndpoint.Host(host),
-            port: endpointPort,
-            using: .tcp
-        )
-        let gate = Gate()
-
-        return await withCheckedContinuation { continuation in
-            gate.stash(continuation)
-
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    gate.resume(true)
-                    connection.cancel()
-
-                case .failed, .cancelled:
-                    gate.resume(false)
-
-                default:
-                    break
-                }
-            }
-            connection.start(
-                queue: DispatchQueue(
-                    label: "Orbit.ReachabilityProbe"
-                )
-            )
-
-            DispatchQueue.global().asyncAfter(
-                deadline: .now() + timeout
-            ) {
-                connection.cancel()
-                gate.resume(false)
-            }
-        }
+        guard let validPort = UInt16(exactly: port), validPort > 0 else { return false }
+        return await LocalTCPProbe.isReachable(host: host, port: validPort, timeout: timeout)
     }
 }
 

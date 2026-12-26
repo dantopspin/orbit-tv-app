@@ -158,39 +158,18 @@ enum TVNetworkDiagnostics {
         previous: TVDiagnosticsReport
     ) async -> TVDiagnosticsReport {
         let previouslyOpen = Set(previous.openFindings.map(\.port))
-        var openPorts = previous.openFindings.map(\.port)
-        var openKinds = previous.openFindings.map(\.kind)
-
-        for (port, kind) in servicePorts
-        where !previouslyOpen.contains(port) {
-            if await LocalTCPProbe.isReachable(
-                host: previous.host,
-                port: port,
-                timeout: 1.2
-            ) {
-                openPorts.append(port)
-                openKinds.append(kind)
-            }
-        }
-
-        // classify reports findings in the order given, so keep the
-        // canonical probe order for the merged set.
-        let order = Dictionary(
-            uniqueKeysWithValues: servicePorts.enumerated().map {
-                ($0.element.port, $0.offset)
-            }
-        )
-        let merged = zip(openPorts, openKinds)
-            .sorted { order[$0.0, default: 0] < order[$1.0, default: 0] }
-
-        let legacyCount = await countLegacyAndroidTVServices()
+        let missingPorts = servicePorts.map(\.port).filter { !previouslyOpen.contains($0) }
+        async let newlyOpen = probePorts(host: previous.host, ports: missingPorts)
+        async let legacyCount = countLegacyAndroidTVServices()
+        let open = previouslyOpen.union(await newlyOpen)
+        let merged = servicePorts.filter { open.contains($0.port) }
 
         return classify(
             host: previous.host,
-            openPorts: merged.map(\.0),
-            openKinds: merged.map(\.1),
+            openPorts: merged.map(\.port),
+            openKinds: merged.map(\.kind),
             probedPortCount: previous.probedPortCount,
-            legacyAndroidTVServices: legacyCount
+            legacyAndroidTVServices: await legacyCount
         )
     }
 
@@ -210,29 +189,48 @@ enum TVNetworkDiagnostics {
     }
 
     static func probe(host: String) async -> TVDiagnosticsReport {
-        var openPorts: [UInt16] = []
-        var openKinds: [TVServiceKind] = []
-
-        for (port, kind) in servicePorts {
-            if await LocalTCPProbe.isReachable(
-                host: host,
-                port: port,
-                timeout: 1.2
-            ) {
-                openPorts.append(port)
-                openKinds.append(kind)
-            }
-        }
-
-        let legacyCount = await countLegacyAndroidTVServices()
+        async let ports = probePorts(host: host, ports: servicePorts.map(\.port))
+        async let legacyCount = countLegacyAndroidTVServices()
+        let open = await ports
+        let findings = servicePorts.filter { open.contains($0.port) }
 
         return classify(
             host: host,
-            openPorts: openPorts,
-            openKinds: openKinds,
+            openPorts: findings.map(\.port),
+            openKinds: findings.map(\.kind),
             probedPortCount: servicePorts.count,
-            legacyAndroidTVServices: legacyCount
+            legacyAndroidTVServices: await legacyCount
         )
+    }
+
+    /// Run at most four probes at once; retain canonical report order
+    /// independently of the order in which connections finish.
+    static func probePorts(
+        host: String,
+        ports: [UInt16],
+        probe: @escaping @Sendable (String, UInt16) async -> Bool = { host, port in
+            await LocalTCPProbe.isReachable(host: host, port: port, timeout: 1.2)
+        }
+    ) async -> Set<UInt16> {
+        await withTaskGroup(of: (UInt16, Bool).self) { group in
+            var remaining = Array(Set(ports)).sorted().makeIterator()
+            for _ in 0..<4 {
+                guard let port = remaining.next(), !Task.isCancelled else { break }
+                group.addTask { (port, await probe(host, port)) }
+            }
+            var open: Set<UInt16> = []
+            for await (port, answered) in group {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
+                if answered { open.insert(port) }
+                if let next = remaining.next() {
+                    group.addTask { (next, await probe(host, next)) }
+                }
+            }
+            return open
+        }
     }
 
     // Pure classification so tests can simulate every outcome without a
@@ -322,85 +320,9 @@ enum TVNetworkDiagnostics {
     static func countLegacyAndroidTVServices(
         timeout: TimeInterval = 1.2
     ) async -> Int {
-        await withCheckedContinuation { continuation in
-            let queue = DispatchQueue(
-                label: "orbit.diagnostics.legacybonjour"
-            )
-            let browser = NWBrowser(
-                for: .bonjour(
-                    type: "_androidtvremote._tcp",
-                    domain: nil
-                ),
-                using: .tcp
-            )
-            let session = LegacyBonjourCountSession(
-                browser: browser,
-                continuation: continuation
-            )
-
-            browser.browseResultsChangedHandler = {
-                results,
-                _ in
-                session.update(count: results.count)
-            }
-
-            browser.stateUpdateHandler = { state in
-                switch state {
-                case .failed, .cancelled:
-                    session.finish()
-                default:
-                    break
-                }
-            }
-
-            browser.start(queue: queue)
-
-            queue.asyncAfter(deadline: .now() + timeout) {
-                session.finish()
-            }
-        }
-    }
-}
-
-private final class LegacyBonjourCountSession: @unchecked Sendable {
-    private let lock = NSLock()
-    private let browser: NWBrowser
-    private var continuation:
-        CheckedContinuation<Int, Never>?
-    private var count = 0
-    private var finished = false
-
-    init(
-        browser: NWBrowser,
-        continuation: CheckedContinuation<Int, Never>
-    ) {
-        self.browser = browser
-        self.continuation = continuation
-    }
-
-    func update(count: Int) {
-        lock.lock()
-        defer { lock.unlock() }
-
-        guard !finished else { return }
-        self.count = max(self.count, count)
-    }
-
-    func finish() {
-        lock.lock()
-
-        guard !finished else {
-            lock.unlock()
-            return
-        }
-
-        finished = true
-        let count = self.count
-        let continuation = self.continuation
-        self.continuation = nil
-        lock.unlock()
-
-        browser.cancel()
-        continuation?.resume(returning: count)
+        await LocalBonjourBrowse.endpoints(
+            serviceType: "_androidtvremote._tcp",
+            timeout: timeout
+        ).count
     }
 }
