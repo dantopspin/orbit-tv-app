@@ -10,6 +10,9 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 
     private let trustDelegate: LGLocalTrustDelegate
     private let eventEmitter = TVAdapterEventEmitter()
+    private(set) var liveState = TVLiveState()
+    private var liveSubscriptionTask: Task<Void, Never>?
+    private var activeSubscriptions: [String: LGStateSubscription] = [:]
 
     private var transport: JSONWebSocketTransport?
     private var connectionGeneration = 0
@@ -139,8 +142,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             )
 
             try checkConnection(generation)
-            await refreshDeviceMetadataIfAvailable(generation: generation)
-            try checkConnection(generation)
+            // Optional metadata and subscriptions must not delay the remote.
 
             let capabilities: Set<TVCapability> = [
                 .directionalNavigation,
@@ -159,6 +161,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 
             try await connectPointerSocket(generation: generation)
             try checkConnection(generation)
+            startLiveSubscriptions(generation: generation)
 
             return TVConnectionInfo(
                 state: .connected,
@@ -178,6 +181,10 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 
     func disconnect() async {
         connectionGeneration += 1
+        liveSubscriptionTask?.cancel()
+        liveSubscriptionTask = nil
+        activeSubscriptions.removeAll()
+        liveState = TVLiveState()
         pointerPingTask?.cancel()
         pointerPingTask = nil
 
@@ -227,6 +234,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     }
 
     func apps() async throws -> [TVApp] {
+        if let apps = liveState.apps { return apps }
         let payload = try await request(
             uri:
                 "ssap://com.webos.applicationManager/listLaunchPoints"
@@ -257,6 +265,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     }
 
     func inputs() async throws -> [TVInput] {
+        if let inputs = liveState.inputs { return inputs }
         let payload = try await request(
             uri:
                 "ssap://tv/getExternalInputList"
@@ -401,41 +410,9 @@ final class LGWebOSAdapter: NSObject, TVControlling {
                 let connectedDeviceID =
                     device.id
 
-                transport.onEvent = {
-                    [weak eventEmitter] data in
-
-                    guard let root = try? JSONSerialization.jsonObject(
-                        with: data
-                    ) as? [String: Any],
-                    root["type"] as? String == "error" else {
-                        return
-                    }
-
-                    let message =
-                        (root["error"] as? String) ??
-                        "LG TV rejected a request."
-                    let lowered =
-                        message.lowercased()
-
-                    guard lowered.contains("401") ||
-                            lowered.contains("403") ||
-                            lowered.contains(
-                                "unauthorized"
-                            ) else {
-                        return
-                    }
-
-                    PairingCredentialStore.remove(
-                        platform: .lgWebOS,
-                        deviceID: connectedDeviceID
-                    )
-
-                    eventEmitter?.yield(
-                        .pairingRevoked(
-                            message:
-                                "Your LG TV removed Orbit. Tap Reconnect, then choose Allow on the TV."
-                        )
-                    )
+                transport.onEvent = { [weak self, weak transport] data in
+                    guard let self, let transport, self.transport === transport else { return }
+                    self.routeLiveEvent(data, connectedDeviceID: connectedDeviceID)
                 }
 
                 return
@@ -592,6 +569,64 @@ final class LGWebOSAdapter: NSObject, TVControlling {
                 if let error { gate.fail(error) } else { gate.succeed(()) }
             }
         }
+    }
+
+    private func startLiveSubscriptions(generation: Int) {
+        liveSubscriptionTask?.cancel()
+        liveSubscriptionTask = Task { @MainActor [weak self] in
+            guard let self, let transport = self.transport else { return }
+            for subscription in LGStateSubscription.allCases {
+                guard !Task.isCancelled, self.connectionGeneration == generation,
+                      self.transport === transport else { return }
+                self.requestCounter += 1
+                let id = "orbit_live_\(self.requestCounter)"
+                self.activeSubscriptions[id] = subscription
+                do {
+                    try await transport.sendJSONObject([
+                        "type": "subscribe", "id": id, "uri": subscription.rawValue
+                    ], timeout: 2)
+                } catch {
+                    guard self.connectionGeneration == generation else { return }
+                    self.activeSubscriptions.removeValue(forKey: id)
+                    if Task.isCancelled { return }
+                }
+            }
+            guard self.connectionGeneration == generation, !Task.isCancelled else { return }
+            await self.refreshDeviceMetadataIfAvailable(generation: generation)
+        }
+    }
+
+    private func routeLiveEvent(_ data: Data, connectedDeviceID: String) {
+        guard let root = try? decode(data) else { return }
+        let id = root["id"] as? String
+        if let id, id.hasPrefix("orbit_live_") {
+            guard let subscription = activeSubscriptions[id] else { return }
+            let payload = root["payload"] as? [String: Any] ?? [:]
+            if root["type"] as? String == "error" || payload["returnValue"] as? Bool == false {
+                // A denied optional subscription is not revoked pairing.
+                activeSubscriptions.removeValue(forKey: id)
+                // If support disappears mid-session, do not retain stale
+                // app/input caches or audio data as if still subscribed.
+                if LGStateReducer.clear(subscription, state: &liveState) {
+                    eventEmitter.yield(.liveStateChanged(liveState))
+                }
+                return
+            }
+            guard LGStateReducer.apply(subscription, payload: payload, to: &liveState) else { return }
+            eventEmitter.yield(.liveStateChanged(liveState))
+            return
+        }
+
+        // Only a registration-level authorization failure is evidence that
+        // the client key is invalid. Uncorrelated request errors are not.
+        guard id == "register_0", root["type"] as? String == "error",
+              let message = root["error"] as? String else { return }
+        let lowered = message.lowercased()
+        guard lowered.contains("401") || lowered.contains("403") || lowered.contains("unauthorized") else { return }
+        liveSubscriptionTask?.cancel()
+        activeSubscriptions.removeAll()
+        PairingCredentialStore.remove(platform: .lgWebOS, deviceID: connectedDeviceID)
+        eventEmitter.yield(.pairingRevoked(message: "Your LG TV removed Orbit. Tap Reconnect, then choose Allow on the TV."))
     }
 
     private func refreshDeviceMetadataIfAvailable(generation: Int) async {
@@ -871,5 +906,78 @@ private final class LGLocalTrustDelegate:
         }
 
         return false
+    }
+}
+
+
+// Each subscription has its own request ID for the lifetime of one socket.
+// Protocol endpoints cross-checked against aiowebostv; independently implemented.
+enum LGStateSubscription: String, CaseIterable {
+    case power = "ssap://com.webos.service.tvpower/power/getPowerState"
+    case volume = "ssap://audio/getVolume"
+    case mute = "ssap://audio/getStatus"
+    case foreground = "ssap://com.webos.applicationManager/getForegroundAppInfo"
+    case soundOutput = "ssap://com.webos.service.apiadapter/audio/getSoundOutput"
+    case apps = "ssap://com.webos.applicationManager/listLaunchPoints"
+    case inputs = "ssap://tv/getExternalInputList"
+}
+
+enum LGStateReducer {
+    static func clear(_ subscription: LGStateSubscription, state: inout TVLiveState) -> Bool {
+        let previous = state
+        switch subscription {
+        case .power: state.powerState = nil
+        // Volume and mute may be reported by two independent endpoints.
+        case .volume: state.volume = nil
+        case .mute: state.muted = nil
+        case .foreground: state.foregroundAppID = nil
+        case .soundOutput: state.soundOutput = nil
+        case .apps: state.apps = nil
+        case .inputs: state.inputs = nil
+        }
+        return state != previous
+    }
+
+    @discardableResult
+    static func apply(_ subscription: LGStateSubscription, payload: [String: Any], to state: inout TVLiveState) -> Bool {
+        let previous = state
+        guard payload["returnValue"] as? Bool != false else { return false }
+        switch subscription {
+        case .power:
+            switch (payload["state"] as? String)?.lowercased() {
+            case "active", "screen off": state.powerState = .connected
+            case "power off", "suspend", "active standby": state.powerState = .off
+            default: break
+            }
+        case .volume, .mute:
+            let status = payload["volumeStatus"] as? [String: Any] ?? payload
+            if let volume = status["volume"] as? Int, (0...100).contains(volume) {
+                state.volume = volume
+            }
+            if let muted = (status["muteStatus"] ?? status["muted"] ?? status["mute"]) as? Bool {
+                state.muted = muted
+            }
+        case .foreground:
+            if let appID = payload["appId"] as? String { state.foregroundAppID = appID }
+        case .soundOutput:
+            if let output = payload["soundOutput"] as? String { state.soundOutput = output }
+        case .apps:
+            if payload["change"] != nil || payload["changed"] != nil {
+                state.apps = nil
+            } else if let items = payload["launchPoints"] as? [[String: Any]] {
+                state.apps = items.compactMap { item in
+                    guard let id = item["id"] as? String, !id.isEmpty else { return nil }
+                    return TVApp(id: id, name: item["title"] as? String ?? id)
+                }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            }
+        case .inputs:
+            if let items = payload["devices"] as? [[String: Any]] {
+                state.inputs = items.compactMap { item in
+                    guard let id = item["id"] as? String, !id.isEmpty else { return nil }
+                    return TVInput(id: id, name: item["label"] as? String ?? id)
+                }
+            }
+        }
+        return state != previous
     }
 }

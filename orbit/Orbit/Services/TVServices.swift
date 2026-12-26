@@ -593,7 +593,7 @@ final class TVAdapterEventEmitter {
         continuation?.finish()
 
         let pair = AsyncStream<TVAdapterEvent>.makeStream(
-            bufferingPolicy: .bufferingNewest(1)
+            bufferingPolicy: .bufferingNewest(32)
         )
         continuation = pair.continuation
 
@@ -1970,6 +1970,30 @@ final class RemoteFavoritesStore {
     }
 }
 
+// Tracks attempted native presses for one transport session. Insert before
+// sending: a timed-out write could still have reached the television.
+struct NativePressLedger {
+    private(set) var commands: Set<RemoteCommand> = []
+
+    mutating func begin(_ command: RemoteCommand) -> Bool {
+        commands.insert(command).inserted
+    }
+
+    func contains(_ command: RemoteCommand) -> Bool {
+        commands.contains(command)
+    }
+
+    mutating func released(_ command: RemoteCommand) {
+        commands.remove(command)
+    }
+
+    mutating func drain() -> Set<RemoteCommand> {
+        let held = commands
+        commands.removeAll()
+        return held
+    }
+}
+
 @MainActor
 final class RemoteCommandQueue {
     private var tail: Task<Void, Never>?
@@ -2145,6 +2169,7 @@ enum TVReachabilityProbe {
 final class AppModel {
     var connectionState: TVConnectionState = .connecting
     var currentCapabilities: Set<TVCapability> = []
+    private(set) var liveTVState = TVLiveState()
     var pairingRequirement: TVPairingRequirement = .none
     var lastControlError: String?
 
@@ -2229,6 +2254,7 @@ final class AppModel {
     @ObservationIgnored private var pendingFreeVerification:
         (freeDeviceID: String, candidateDeviceID: String)?
     @ObservationIgnored private let commandQueue = RemoteCommandQueue()
+    @ObservationIgnored private var nativeHoldGestures: [UUID: RemoteCommand] = [:]
     @ObservationIgnored private var sessionEpoch = 0
     @ObservationIgnored private var selectionRequest = 0
     @ObservationIgnored private var pairingAttempt: UUID?
@@ -2238,6 +2264,8 @@ final class AppModel {
         sessionEpoch += 1
         pairingAttempt = nil
         commandQueue.cancel()
+        nativeHoldGestures.removeAll()
+        liveTVState = TVLiveState()
         lastFailedCommand = nil
     }
 
@@ -3598,6 +3626,59 @@ final class AppModel {
         }
     }
 
+    var supportsNativeRemoteHold: Bool {
+        guard connectionState == .connected, !requiresPairing else { return false }
+        switch currentDevice?.platform {
+        case .samsung, .androidTV: return true
+        default: return false
+        }
+    }
+
+    func nativeHold(_ command: RemoteCommand, token: UUID, pressed: Bool) {
+        if pressed {
+            guard isForeground, supportsNativeRemoteHold, let adapter,
+                  !nativeHoldGestures.values.contains(command),
+                  nativeHoldGestures[token] == nil else { return }
+            let epoch = sessionEpoch
+            nativeHoldGestures[token] = command
+            commandQueue.enqueue(command: command, coalescing: false) { [weak self, adapter] in
+                guard let self, self.ownsSession(adapter, epoch: epoch),
+                      self.nativeHoldGestures[token] == command else { return }
+                do {
+                    try await adapter.beginPress(command)
+                } catch {
+                    guard self.ownsSession(adapter, epoch: epoch) else { return }
+                    // A write might have reached the TV even if it failed locally.
+                    try? await adapter.endPress(command)
+                    self.nativeHoldGestures.removeValue(forKey: token)
+                    self.applyControlError(error)
+                }
+            }
+            Haptics.shared.tap()
+        } else {
+            guard nativeHoldGestures.removeValue(forKey: token) == command,
+                  let adapter else { return }
+            let epoch = sessionEpoch
+            commandQueue.enqueue(command: command, coalescing: false) { [weak self, adapter] in
+                guard let self, self.ownsSession(adapter, epoch: epoch) else { return }
+                // Release isn't gated by connectionState, because the TV
+                // could have received Press immediately before a drop.
+                do {
+                    try await adapter.endPress(command)
+                } catch {
+                    guard self.ownsSession(adapter, epoch: epoch) else { return }
+                    self.applyControlError(error)
+                }
+            }
+        }
+    }
+
+    func releaseAllNativeHolds() {
+        for (token, command) in Array(nativeHoldGestures) {
+            nativeHold(command, token: token, pressed: false)
+        }
+    }
+
     func send(
         _ command: RemoteCommand,
         isRepeat: Bool = false
@@ -3644,7 +3725,7 @@ final class AppModel {
 
                 self.lastControlError = nil
                 self.lastFailedCommand = nil
-                self.connectionState = .connected
+                self.connectionState = self.liveTVState.powerState ?? .connected
             } catch is CancellationError {
                 return
             } catch {
@@ -3841,6 +3922,10 @@ final class AppModel {
         eventTask?.cancel()
 
         let stream = adapter.events
+        if let lg = adapter as? LGWebOSAdapter {
+            liveTVState = lg.liveState
+            if let powerState = lg.liveState.powerState { connectionState = powerState }
+        }
 
         eventTask = Task { @MainActor [weak self, adapter] in
             for await event in stream {
@@ -3867,6 +3952,8 @@ final class AppModel {
     ) {
         switch event {
         case .disconnected(let message):
+            releaseAllNativeHolds()
+            liveTVState = TVLiveState()
             connectionState = .unavailable
             lastControlError =
                 userFacingMessage(from: message)
@@ -3877,6 +3964,12 @@ final class AppModel {
 
         case .powerStateChanged(let state):
             connectionState = state
+
+        case .liveStateChanged(let state):
+            // An optional state update must not resurrect a dead session.
+            guard connectionState == .connected || connectionState == .off else { return }
+            liveTVState = state
+            if let powerState = state.powerState { connectionState = powerState }
 
         case .pairingRevoked(let message):
             reconnectTask?.cancel()
@@ -4111,6 +4204,8 @@ final class AppModel {
 
         if let controlError = error as? TVControlError {
             if controlError.affectsConnectionState {
+                releaseAllNativeHolds()
+                liveTVState = TVLiveState()
                 connectionState = .unavailable
 
                 if let adapter,
@@ -4124,6 +4219,8 @@ final class AppModel {
             return
         }
 
+        releaseAllNativeHolds()
+        liveTVState = TVLiveState()
         connectionState = .unavailable
 
         if let adapter,

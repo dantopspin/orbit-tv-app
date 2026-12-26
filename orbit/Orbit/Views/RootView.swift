@@ -35,7 +35,7 @@ struct RootView: View {
             case .background:
                 appModel.appDidEnterBackground()
             case .inactive:
-                break
+                appModel.releaseAllNativeHolds()
             @unknown default:
                 break
             }

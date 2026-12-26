@@ -16,6 +16,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
 
     private var transport: JSONWebSocketTransport?
     private var connectionGeneration = 0
+    private var pressed = NativePressLedger()
     private var metadata: SamsungTVMetadata?
 
     var events: AsyncStream<TVAdapterEvent> {
@@ -200,8 +201,20 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
 
     func disconnect() async {
         connectionGeneration += 1
-        transport?.disconnect()
+        let oldTransport = transport
         transport = nil
+        let held = pressed.drain()
+        if let oldTransport {
+            oldTransport.onEvent = nil
+            oldTransport.onUnexpectedClose = nil
+            // Detach first, then best-effort release on that exact socket.
+            // A dead socket cannot deliver Release; never replay it to a new TV.
+            for command in held {
+                guard let key = try? key(for: command) else { continue }
+                try? await oldTransport.sendJSONObject(keyMessage(key, command: "Release"), timeout: 0.25)
+            }
+            oldTransport.disconnect()
+        }
     }
 
     func send(_ command: RemoteCommand) async throws {
@@ -212,17 +225,18 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     }
 
     func beginPress(_ command: RemoteCommand) async throws {
-        try await sendKey(
-            try key(for: command),
-            command: "Press"
-        )
+        guard let transport else { throw TVControlError.unreachable }
+        let key = try key(for: command)
+        guard pressed.begin(command) else { return }
+        try await transport.sendJSONObject(keyMessage(key, command: "Press"), timeout: 2)
     }
 
     func endPress(_ command: RemoteCommand) async throws {
-        try await sendKey(
-            try key(for: command),
-            command: "Release"
-        )
+        guard pressed.contains(command) else { return }
+        guard let transport else { throw TVControlError.unreachable }
+        let key = try key(for: command)
+        try await transport.sendJSONObject(keyMessage(key, command: "Release"), timeout: 1)
+        if self.transport === transport { pressed.released(command) }
     }
 
     func send(text: String) async throws {
@@ -395,7 +409,11 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         _ key: String,
         command: String
     ) async throws {
-        try await sendJSON([
+        try await sendJSON(keyMessage(key, command: command))
+    }
+
+    private func keyMessage(_ key: String, command: String) -> [String: Any] {
+        [
             "method": "ms.remote.control",
             "params": [
                 "Cmd": command,
@@ -403,7 +421,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
                 "Option": "false",
                 "TypeOfRemote": "SendRemoteKey"
             ]
-        ])
+        ]
     }
 
     private func sendJSON(
