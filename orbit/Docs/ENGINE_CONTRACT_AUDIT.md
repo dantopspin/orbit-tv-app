@@ -66,3 +66,51 @@ Sony REST authorization behavior varies by model; public reads may be denied.
   remote service disconnect, public REST behavior; validate PIN challenge lifecycle
   separately before implementing credential exchange.
 - Do not advertise Debug-only vendors or Sony REST enhancement as production support.
+
+## Follow-up: WebSocket fixture matrix
+
+The shared Samsung/LG JSON WebSocket transport has an injectable channel with
+a production URLSession implementation. No app runtime dependencies have been
+added. Synthetic tests exercise out-of-order correlated responses, push events,
+pre-handler buffered events, completed/cancelled duplicate replies, write
+callback loss, explicit disconnect during pending writes and event waits,
+and unexpected send errors. This is shared-transport coverage, not an end-to-end
+simulation of Samsung authorization, LG registration or Android TV TLS.
+
+All JSON writes now have a default 3-second callback deadline (explicit tighter
+pairing/release deadlines remain in force). Write failure closes the channel,
+cancels pending callbacks and reports a single unexpected-close event. Pending
+request write tasks are tracked and cancelled with their request. A bounded
+recent-ID tombstone list drops duplicate late replies; IDs are monotonic in the
+LG adapter. No queued frame can be recalled after the OS has accepted it.
+
+AppModel obtains adapter event streams before starting connect or pairing, so
+early disconnects are buffered until session ownership has been established.
+User selection and forget share the disconnect barrier. Text-input transport
+failure uses the same retirement path as remote-key transport failure.
+
+LG's pointer socket must target the exact selected host on its expected port
+(secure 3001 or legacy pointer-only 3000). Host switches, userinfo, fragments,
+unexpected protocols and ports are rejected. Pointer sends use a 3-second
+deadline. This deliberately excludes unusual firmware returning alternate
+hosts/ports; validate both pointer variants on hardware before broadening.
+The plaintext pointer variant is existing behavior, not an authenticated
+transport for pairing credentials.
+
+### Physical performance verification (not yet measured)
+
+Collect local-only elapsed times on a signed iPhone with Samsung, LG and Android
+TV hardware. Use monotonic clock measurements and Instruments; do not log TV
+names/IPs, credentials or typed content. Record p50/p95 across at least 30 warm
+key presses, 10 cold/reconnect attempts and a 20-minute idle session per model.
+
+- Tap to adapter write completion, and separately visible TV reaction.
+- Foreground/network return to connected; DHCP recovery of the same ID.
+- Idle CPU, memory, network requests, wakeups and battery impact.
+- No stale key burst after a device switch or a reconnect.
+- No reconnect work while offline or backgrounded (except teardown).
+
+Proposed engineering budgets: a warm command must not wait behind a stuck
+write beyond the configured timeout; compare actual median and p95 against the
+prior shipped version before setting a public latency claim. A synthetic write
+callback is not evidence of visible remote latency or battery consumption.

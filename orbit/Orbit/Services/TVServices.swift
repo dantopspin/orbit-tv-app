@@ -2737,7 +2737,7 @@ final class AppModel {
         currentCapabilities = []
         pairingRequirement = .none
         lastControlError = nil
-        Task { await previousAdapter?.disconnect() }
+        if let previousAdapter { enqueueDisconnect(previousAdapter) }
     }
 
     /// Restores the pairing record the last forget cleared — the
@@ -3091,10 +3091,13 @@ final class AppModel {
         pairingRequirement = .none
         lastControlError = nil
 
-        Task { @MainActor [weak self, previousAdapter, replacement] in
-            await previousAdapter?.disconnect()
+        if let previousAdapter { enqueueDisconnect(previousAdapter) }
+        let barrier = backgroundDisconnect
+        let epoch = sessionEpoch
+        Task { @MainActor [weak self, replacement] in
+            await barrier?.value
 
-            guard let self,
+            guard let self, self.sessionEpoch == epoch,
                   self.adapter === replacement else {
                 return
             }
@@ -3419,6 +3422,9 @@ final class AppModel {
             do {
                 await disconnectBarrier?.value
                 guard let self, self.ownsSession(adapter, epoch: epoch) else { return }
+                // Subscribe before opening the socket: a disconnect between
+                // connect completion and final identity persistence must not vanish.
+                let events = adapter.events
                 let connection = try await adapter.connect()
 
                 guard self.ownsSession(adapter, epoch: epoch),
@@ -3453,7 +3459,8 @@ final class AppModel {
                 if case .none = connection.pairingRequirement {
                     self.startEventMonitoring(
                         adapter: adapter,
-                        deviceID: resolvedDevice.id
+                        deviceID: resolvedDevice.id,
+                        stream: events
                     )
                 }
             } catch is CancellationError {
@@ -3678,6 +3685,7 @@ final class AppModel {
         do {
             await backgroundDisconnect?.value
             guard ownsSession(adapter, epoch: epoch) else { return false }
+            let events = adapter.events
             try await adapter.pair(using: response)
             guard ownsSession(adapter, epoch: epoch), pairingAttempt == attempt else { return false }
 
@@ -3704,7 +3712,8 @@ final class AppModel {
 
             startEventMonitoring(
                 adapter: adapter,
-                deviceID: resolvedDevice.id
+                deviceID: resolvedDevice.id,
+                stream: events
             )
             return true
         } catch {
@@ -3872,23 +3881,30 @@ final class AppModel {
 
         let epoch = sessionEpoch
 
-        try await commandQueue.enqueueAndWait { [weak self, adapter] in
-            guard let self,
-                  self.ownsSession(adapter, epoch: epoch) else {
-                throw CancellationError()
+        do {
+            try await commandQueue.enqueueAndWait { [weak self, adapter] in
+                guard let self,
+                      self.ownsSession(adapter, epoch: epoch) else {
+                    throw CancellationError()
+                }
+
+                commandInFlightCount += 1
+                defer { commandInFlightCount -= 1 }
+
+                try await adapter.send(text: text)
+
+                guard self.ownsSession(adapter, epoch: epoch) else {
+                    throw CancellationError()
+                }
+
+                self.lastControlError = nil
+                self.connectionState = .connected
             }
-
-            commandInFlightCount += 1
-            defer { commandInFlightCount -= 1 }
-
-            try await adapter.send(text: text)
-
-            guard self.ownsSession(adapter, epoch: epoch) else {
-                throw CancellationError()
+        } catch {
+            if !(error is CancellationError), ownsSession(adapter, epoch: epoch) {
+                applyControlError(error)
             }
-
-            self.lastControlError = nil
-            self.connectionState = .connected
+            throw error
         }
     }
 
@@ -4037,12 +4053,12 @@ final class AppModel {
 
     private func startEventMonitoring(
         adapter: TVControlling,
-        deviceID: String
+        deviceID: String,
+        stream: AsyncStream<TVAdapterEvent>
     ) {
         eventTask?.cancel()
 
         let epoch = sessionEpoch
-        let stream = adapter.events
         if let addresses = adapter.device.macAddresses {
             deviceStore.updateVerifiedMACAddresses(deviceID: deviceID, platform: adapter.device.platform, addresses: addresses)
         }

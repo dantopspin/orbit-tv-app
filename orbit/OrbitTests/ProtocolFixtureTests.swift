@@ -445,3 +445,264 @@ final class SonySupplementFixtureTests: XCTestCase {
     }
 }
 #endif
+
+// A single in-process wire channel. No TCP, DNS, URLSession, or real TV.
+// The fixture deliberately permits a missing write callback to model the
+// failure mode of an interrupted network or a stalled vendor socket.
+@MainActor
+private final class ScriptedJSONChannel: JSONWebSocketChannel {
+    var completeWrites = true
+    var writeFailure: Error?
+    private(set) var sent: [URLSessionWebSocketTask.Message] = []
+    private(set) var cancelCount = 0
+    private(set) var receiveCount = 0
+    private var closed = false
+    private var inbound: [URLSessionWebSocketTask.Message] = []
+    private var waiter: CheckedContinuation<URLSessionWebSocketTask.Message, Error>?
+
+    func resume() {}
+    func cancel(with code: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+        cancelCount += 1
+        closed = true
+        let pending = waiter
+        waiter = nil
+        pending?.resume(throwing: CancellationError())
+    }
+
+    func receive() async throws -> URLSessionWebSocketTask.Message {
+        receiveCount += 1
+        if closed { throw CancellationError() }
+        if !inbound.isEmpty { return inbound.removeFirst() }
+        return try await withCheckedThrowingContinuation { waiter = $0 }
+    }
+
+    func send(_ message: URLSessionWebSocketTask.Message,
+              completionHandler: @escaping @Sendable (Error?) -> Void) {
+        sent.append(message)
+        if completeWrites { completionHandler(writeFailure) }
+    }
+
+    func sendPing(pongReceiveHandler: @escaping @Sendable (Error?) -> Void) {
+        pongReceiveHandler(nil)
+    }
+
+    func push(_ json: String) {
+        let message = URLSessionWebSocketTask.Message.string(json)
+        if let pending = waiter {
+            waiter = nil
+            pending.resume(returning: message)
+        } else {
+            inbound.append(message)
+        }
+    }
+
+    func waitForWrites(_ count: Int) async -> Bool {
+        for _ in 0..<500 {
+            if sent.count >= count { return true }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        return false
+    }
+
+    func waitForReads(_ count: Int) async -> Bool {
+        for _ in 0..<500 {
+            if receiveCount >= count { return true }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        return false
+    }
+}
+
+@MainActor
+final class JSONWebSocketContractTests: XCTestCase {
+    func testCorrelatedRepliesAndUnsolicitedEventsAreIndependent() async throws {
+        let channel = ScriptedJSONChannel()
+        let transport = JSONWebSocketTransport(channel: channel)
+        transport.start()
+        defer { transport.disconnect() }
+        var events: [Data] = []
+        transport.onEvent = { events.append($0) }
+        let first = Task { try await transport.requestJSONObject(["id": "a"], id: "a") }
+        let second = Task { try await transport.requestJSONObject(["id": "b"], id: "b") }
+        let wrote = await channel.waitForWrites(2)
+        XCTAssertTrue(wrote)
+        channel.push(#"{"id":"subscription","payload":{"volume":5}}"#)
+        channel.push(#"{"id":"b","payload":2}"#)
+        channel.push(#"{"id":"a","payload":1}"#)
+        let a = try await first.value
+        let b = try await second.value
+        XCTAssertEqual(String(decoding: a, as: UTF8.self), #"{"id":"a","payload":1}"#)
+        XCTAssertEqual(String(decoding: b, as: UTF8.self), #"{"id":"b","payload":2}"#)
+        XCTAssertEqual(events.count, 1)
+    }
+
+    func testBufferedEventIsDeliveredWhenHandlerInstalled() async {
+        let channel = ScriptedJSONChannel()
+        let transport = JSONWebSocketTransport(channel: channel)
+        transport.start()
+        defer { transport.disconnect() }
+        channel.push(#"{"event":"ms.channel.unauthorized"}"#)
+        let read = await channel.waitForReads(2)
+        XCTAssertTrue(read)
+        var events: [Data] = []
+        transport.onEvent = { events.append($0) }
+        XCTAssertEqual(events.count, 1)
+    }
+
+    func testDisconnectUnblocksStandaloneWriteAndPendingRequest() async {
+        let channel = ScriptedJSONChannel()
+        channel.completeWrites = false
+        let transport = JSONWebSocketTransport(channel: channel)
+        transport.start()
+        var closes = 0
+        transport.onUnexpectedClose = { _ in closes += 1 }
+        let write = Task { try await transport.sendJSONObject(["method": "key"], timeout: 30) }
+        let request = Task { try await transport.requestJSONObject(["id": "r"], id: "r", timeout: 30) }
+        let wrote = await channel.waitForWrites(2)
+        XCTAssertTrue(wrote)
+        transport.disconnect()
+        do {
+            try await write.value
+            XCTFail("Write survived disconnect")
+        } catch is CancellationError {} catch { XCTFail("Unexpected: \(error)") }
+        do {
+            _ = try await request.value
+            XCTFail("Request survived disconnect")
+        } catch is CancellationError {} catch { XCTFail("Unexpected: \(error)") }
+        XCTAssertEqual(closes, 0)
+        XCTAssertEqual(channel.cancelCount, 1)
+        transport.start()
+        XCTAssertEqual(channel.cancelCount, 1)
+    }
+
+    func testMissingWriteCallbackRetiresSocketExactlyOnce() async {
+        let channel = ScriptedJSONChannel()
+        channel.completeWrites = false
+        let transport = JSONWebSocketTransport(channel: channel)
+        transport.start()
+        defer { transport.disconnect() }
+        var closes = 0
+        transport.onUnexpectedClose = { _ in closes += 1 }
+        do {
+            try await transport.sendJSONObject(["method": "key"], timeout: 0.02)
+            XCTFail("Expected bounded write failure")
+        } catch TVControlError.unreachable {} catch { XCTFail("Unexpected: \(error)") }
+        XCTAssertEqual(closes, 1)
+        XCTAssertEqual(channel.cancelCount, 1)
+        do {
+            try await transport.sendJSONObject(["method": "next"])
+            XCTFail("Retired socket accepted a command")
+        } catch TVControlError.unreachable {} catch { XCTFail("Unexpected: \(error)") }
+        XCTAssertEqual(channel.sent.count, 1)
+    }
+
+    func testDisconnectUnblocksEventWaiter() async {
+        let channel = ScriptedJSONChannel()
+        let transport = JSONWebSocketTransport(channel: channel)
+        transport.start()
+        let waiter = Task { try await transport.nextEvent(timeout: 60) }
+        let read = await channel.waitForReads(1)
+        XCTAssertTrue(read)
+        transport.disconnect()
+        do {
+            _ = try await waiter.value
+            XCTFail("Event waiter survived disconnect")
+        } catch is CancellationError {} catch TVControlError.unreachable {} catch {
+            XCTFail("Unexpected: \(error)")
+        }
+    }
+
+    func testWriteFailureRetiresChannelAndFailsRequest() async {
+        let channel = ScriptedJSONChannel()
+        channel.writeFailure = URLError(.networkConnectionLost)
+        let transport = JSONWebSocketTransport(channel: channel)
+        transport.start()
+        defer { transport.disconnect() }
+        var closes = 0
+        transport.onUnexpectedClose = { _ in closes += 1 }
+        do {
+            _ = try await transport.requestJSONObject(["id": "r"], id: "r")
+            XCTFail("Write failure returned success")
+        } catch TVControlError.unreachable {} catch {
+            XCTFail("Unexpected: \(error)")
+        }
+        XCTAssertEqual(closes, 1)
+        XCTAssertEqual(channel.cancelCount, 1)
+    }
+
+    func testCancelledRequestDropsRepeatedLateReplies() async throws {
+        let channel = ScriptedJSONChannel()
+        let transport = JSONWebSocketTransport(channel: channel)
+        transport.start()
+        defer { transport.disconnect() }
+        var events: [Data] = []
+        transport.onEvent = { events.append($0) }
+        let request = Task { try await transport.requestJSONObject(["id": "r"], id: "r") }
+        let wrote = await channel.waitForWrites(1)
+        XCTAssertTrue(wrote)
+        request.cancel()
+        do {
+            _ = try await request.value
+            XCTFail("Cancellation returned a response")
+        } catch is CancellationError {} catch { XCTFail("Unexpected: \(error)") }
+        channel.push(#"{"id":"r","payload":1}"#)
+        channel.push(#"{"id":"r","payload":2}"#)
+        channel.push(#"{"id":"live","payload":3}"#)
+        let read = await channel.waitForReads(4)
+        XCTAssertTrue(read)
+        XCTAssertEqual(events.map { String(decoding: $0, as: UTF8.self) }, [#"{"id":"live","payload":3}"#])
+    }
+
+    func testDuplicateCompletedResponseDoesNotBecomeLiveEvent() async throws {
+        let channel = ScriptedJSONChannel()
+        let transport = JSONWebSocketTransport(channel: channel)
+        transport.start()
+        defer { transport.disconnect() }
+        var events: [Data] = []
+        transport.onEvent = { events.append($0) }
+        let request = Task { try await transport.requestJSONObject(["id": "r"], id: "r") }
+        let wrote = await channel.waitForWrites(1)
+        XCTAssertTrue(wrote)
+        channel.push(#"{"id":"r","payload":1}"#)
+        _ = try await request.value
+        channel.push(#"{"id":"r","payload":1}"#)
+        channel.push(#"{"id":"live","payload":5}"#)
+        let read = await channel.waitForReads(4)
+        XCTAssertTrue(read)
+        XCTAssertEqual(events.count, 1)
+    }
+
+    func testEarlyAdapterEventIsBufferedUntilIteratorStarts() async {
+        let emitter = TVAdapterEventEmitter()
+        let stream = emitter.stream
+        emitter.yield(.disconnected(message: nil))
+        emitter.finish()
+        var iterator = stream.makeAsyncIterator()
+        let event = await iterator.next()
+        XCTAssertEqual(event, .disconnected(message: nil))
+    }
+}
+
+@MainActor
+final class LGPointerEndpointContractTests: XCTestCase {
+    func testSameHostPointerEndpointsOnly() {
+        let host = "192.168.1.15"
+        XCTAssertNotNil(LGWebOSAdapter.validPointerURL("wss://192.168.1.15:3001/resources/socket", host: host))
+        XCTAssertNotNil(LGWebOSAdapter.validPointerURL("ws://192.168.1.15:3000/resources/socket", host: host))
+        for wrong in [
+            "wss://192.168.1.16:3001/resources/socket",
+            "wss://example.invalid:3001/resources/socket",
+            "https://192.168.1.15:3001/resources/socket",
+            "ws://192.168.1.15:8080/resources/socket",
+            "wss://user@192.168.1.15:3001/resources/socket",
+            "wss://192.168.1.15:3001/resources/socket#other"
+        ] {
+            XCTAssertNil(LGWebOSAdapter.validPointerURL(wrong, host: host), wrong)
+        }
+    }
+
+    func testIPv6PointerAuthorityNormalization() {
+        XCTAssertNotNil(LGWebOSAdapter.validPointerURL("wss://[2001:db8::1]:3001/resources/socket", host: "2001:db8::1"))
+        XCTAssertNil(LGWebOSAdapter.validPointerURL("wss://[2001:db8::2]:3001/resources/socket", host: "2001:db8::1"))
+    }
+}
