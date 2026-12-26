@@ -126,6 +126,26 @@ struct TVDevice: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+/// The previous native repository baseline decodes capabilities as a closed enum.
+/// New session-only flags must not enter the persisted capability array,
+/// otherwise a hotfix based on that baseline cannot decode any saved TV.
+/// Keep live capabilities intact in memory, and re-negotiate them on connect.
+enum SavedTVPersistence {
+    private static let baselineCapabilities: Set<TVCapability> = [
+        .directionalNavigation, .touchpad, .keyboard, .power, .volume,
+        .mute, .inputSelection, .appLaunching, .playback, .channels, .wakeOnLAN
+    ]
+
+    static func encode(_ devices: [TVDevice]) throws -> Data {
+        let compatible = devices.map { device in
+            var persisted = device
+            persisted.capabilities.formIntersection(baselineCapabilities)
+            return persisted
+        }
+        return try JSONEncoder().encode(compatible)
+    }
+}
+
 enum RemoteCommand: String, CaseIterable, Hashable, Sendable {
     case power
     case up

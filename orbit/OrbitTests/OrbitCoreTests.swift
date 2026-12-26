@@ -1534,3 +1534,50 @@ final class CrossPlatformReconnectContractTests: XCTestCase {
         }
     }
 }
+
+// Mirrors the closed capability enum present on the pre-stack native
+// baseline. Extra object keys (such as MAC addresses) are ignored by Codable.
+final class SavedTVRollbackContractTests: XCTestCase {
+    private enum PreviousCapability: String, Codable, Hashable {
+        case directionalNavigation, touchpad, keyboard, power, volume, mute
+        case inputSelection, appLaunching, playback, channels, wakeOnLAN
+    }
+
+    private struct PreviousDevice: Decodable {
+        let id: String
+        let name: String
+        let host: String
+        let platform: TVPlatform
+        let roomName: String?
+        let discoveryIDs: Set<String>?
+        let capabilities: Set<PreviousCapability>
+    }
+
+    func testBaselineDecoderRejectsRuntimeFlagsWithoutCompatibilityFilter() throws {
+        let device = TVDevice(id: "androidtv-device", name: "TV", platform: .androidTV,
+                              host: "192.168.1.20", capabilities: [.power, .nativePressRelease, .appShortcuts])
+        let incompatible = try JSONEncoder().encode([device])
+        XCTAssertThrowsError(try JSONDecoder().decode([PreviousDevice].self, from: incompatible))
+    }
+
+    func testSavedDevicesRemainReadableByBaselineWithoutLosingRuntimeCapabilities() throws {
+        let first = TVDevice(id: "androidtv-device", name: "Living room TV", platform: .androidTV,
+                             host: "192.168.1.20", roomName: "Living room", discoveryIDs: ["androidtv-alias"],
+                             capabilities: [.power, .directionalNavigation, .nativePressRelease, .appShortcuts],
+                             macAddresses: ["02:11:22:33:44:55"])
+        let second = TVDevice(id: "lg-device", name: "Bedroom TV", platform: .lgWebOS,
+                              host: "192.168.1.21", capabilities: [.keyboard, .volume])
+        let data = try SavedTVPersistence.encode([first, second])
+        let older = try JSONDecoder().decode([PreviousDevice].self, from: data)
+        XCTAssertEqual(older.map(\.id), [first.id, second.id])
+        XCTAssertEqual(older.first?.roomName, "Living room")
+        XCTAssertEqual(older.first?.discoveryIDs, ["androidtv-alias"])
+        XCTAssertEqual(older.first?.capabilities, [.power, .directionalNavigation])
+        XCTAssertEqual(older.last?.capabilities, [.keyboard, .volume])
+        let current = try JSONDecoder().decode([TVDevice].self, from: data)
+        XCTAssertEqual(current.first?.macAddresses, first.macAddresses)
+        XCTAssertEqual(current.first?.host, first.host)
+        XCTAssertTrue(first.capabilities.contains(.nativePressRelease))
+        XCTAssertTrue(first.capabilities.contains(.appShortcuts))
+    }
+}

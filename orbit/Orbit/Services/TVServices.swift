@@ -615,7 +615,7 @@ final class DeviceStore {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(devices) {
+        if let data = try? SavedTVPersistence.encode(devices) {
             UserDefaults.standard.set(data, forKey: AppSettings.Keys.savedDevices)
         }
         UserDefaults.standard.set(selectedDeviceID, forKey: AppSettings.Keys.selectedDeviceID)
