@@ -3203,6 +3203,8 @@ final class AppModel {
         }
 
         clearAutoConnectSuppression()
+        repairRequiredDeviceID = nil
+        lastRecovery.removeValue(forKey: device.id)
         deviceStore.select(device)
         refreshSelection()
         return true
@@ -3388,7 +3390,11 @@ final class AppModel {
                     case .permissionDenied:
                         self.repairRequiredDeviceID = deviceID
                         shouldRetry = false
-                    case .unsupported, .invalidResponse:
+                    case .invalidResponse:
+                        // A recycled address may answer with the wrong
+                        // protocol. Treat it as transient for a known TV.
+                        shouldRetry = self.expectedIdentity(for: device) != nil
+                    case .unsupported:
                         shouldRetry = false
                     }
                 } else {
@@ -3938,7 +3944,7 @@ final class AppModel {
     private func shouldSearchForEndpoint(error: Error, deviceID: String) -> Bool {
         if let error = error as? TVControlError {
             switch error {
-            case .transport, .unreachable, .permissionDenied: break
+            case .transport, .unreachable, .permissionDenied, .invalidResponse: break
             default: return false
             }
         }
