@@ -885,65 +885,8 @@ struct RemoteView: View {
         return Calendar.current.isDateInToday(end)
     }
 
-    var body: some View {
-        GeometryReader { proxy in
-            let isCompactHeight =
-                proxy.size.height < 720
-
-            let heightProgress = min(
-                max(
-                    (proxy.size.height - 720) / 220,
-                    0
-                ),
-                1
-            )
-
-            let dpadSize = min(
-                proxy.size.width *
-                    (0.58 + 0.04 * heightProgress),
-                isCompactHeight
-                ? 176
-                : 224 + 28 * heightProgress
-            )
-
-            let verticalSpacing: CGFloat =
-                isCompactHeight ? 8 : 12
-
-            let fillsAvailableHeight =
-                !dynamicTypeSize.isAccessibilitySize &&
-                appModel.connectionState == .connected
-
-            ScrollView(.vertical) {
-                VStack(spacing: 0) {
-                    header
-                        .overlay(alignment: .bottom) {
-                            RemoteCommandActivity()
-                                .offset(y: 5)
-                                .allowsHitTesting(false)
-                        }
-
-                    if showTrialBanner {
-                        trialBanner
-                            .padding(.top, 8)
-                            .offset(y: trialBannerInPosition ? 0 : -64)
-                            .opacity(trialBannerInPosition ? 1 : 0)
-                            .onAppear {
-                                guard !trialBannerInPosition, !reduceMotion else {
-                                    trialBannerInPosition = true
-                                    return
-                                }
-                                withAnimation(
-                                    .spring(response: 0.45, dampingFraction: 0.75)
-                                ) {
-                                    trialBannerInPosition = true
-                                }
-                            }
-                    }
-
-                    Spacer(
-                        minLength: verticalSpacing
-                    )
-
+    @ViewBuilder
+    private var connectionNotice: some View {
                 if let message = appModel.connectionMessage {
                     VStack(spacing: 10) {
                         if appModel.shouldShowTVApprovalHint {
@@ -1027,11 +970,10 @@ struct RemoteView: View {
                     }
                     .transition(.opacity)
                 }
+    }
 
-                Spacer(
-                    minLength: verticalSpacing
-                )
-
+    @ViewBuilder
+    private var powerAndInputControls: some View {
                 HStack {
                     if appModel.currentCapabilities.contains(.power) {
                         RoundRemoteButton(
@@ -1072,11 +1014,10 @@ struct RemoteView: View {
                         .foregroundStyle(.primary)
                     }
                 }
+    }
 
-                Spacer(
-                    minLength: verticalSpacing
-                )
-
+    @ViewBuilder
+    private var modePicker: some View {
                 if appModel.currentCapabilities.contains(.touchpad) {
                     Picker("Remote mode", selection: $mode) {
                         ForEach(RemoteControlMode.allCases, id: \.self) {
@@ -1097,11 +1038,9 @@ struct RemoteView: View {
                         appModel.customization.setDefaultMode(newValue)
                     }
                 }
+    }
 
-                Spacer(
-                    minLength: verticalSpacing
-                )
-
+    private func navigationPad(size dpadSize: CGFloat) -> some View {
                 Group {
                     if mode == .touchpad &&
                         appModel.currentCapabilities.contains(.touchpad) {
@@ -1121,18 +1060,16 @@ struct RemoteView: View {
                                     isRepeat: isRepeat
                                 )
                             },
-                            onHold: appModel.supportsNativeRemoteHold ? appModel.nativeHold : nil
+                            onHold: holdHandler
                         )
                     }
                 }
                 .frame(width: dpadSize, height: dpadSize)
                 .transition(.opacity)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: mode)
+    }
 
-                Spacer(
-                    minLength: verticalSpacing
-                )
-
+    private func secondaryControls(spacing verticalSpacing: CGFloat) -> some View {
                 VStack(
                     spacing: verticalSpacing
                 ) {
@@ -1178,7 +1115,7 @@ struct RemoteView: View {
                                 isRepeat: isRepeat
                             )
                         },
-                        onHold: appModel.supportsNativeRemoteHold ? appModel.nativeHold : nil,
+                        onHold: holdHandler,
                         volume: appModel.liveTVState.volume,
                         muted: appModel.liveTVState.muted
                     )
@@ -1240,6 +1177,97 @@ struct RemoteView: View {
                     .foregroundStyle(.primary)
                 }
                 }
+    }
+
+    private var holdHandler: ((RemoteCommand, UUID, Bool) -> Void)? {
+        guard appModel.supportsNativeRemoteHold else { return nil }
+        return { command, token, pressed in appModel.nativeHold(command, token: token, pressed: pressed) }
+    }
+
+    private var remoteViewport: some View {
+        GeometryReader { proxy in
+            let isCompactHeight =
+                proxy.size.height < 720
+
+            let heightProgress = min(
+                max(
+                    (proxy.size.height - 720) / 220,
+                    0
+                ),
+                1
+            )
+
+            let dpadSize = min(
+                proxy.size.width *
+                    (0.58 + 0.04 * heightProgress),
+                isCompactHeight
+                ? 176
+                : 224 + 28 * heightProgress
+            )
+
+            let verticalSpacing: CGFloat =
+                isCompactHeight ? 8 : 12
+
+            let fillsAvailableHeight =
+                !dynamicTypeSize.isAccessibilitySize &&
+                appModel.connectionState == .connected
+
+            ScrollView(.vertical) {
+                VStack(spacing: 0) {
+                    header
+                        .overlay(alignment: .bottom) {
+                            RemoteCommandActivity()
+                                .offset(y: 5)
+                                .allowsHitTesting(false)
+                        }
+
+                    if showTrialBanner {
+                        trialBanner
+                            .padding(.top, 8)
+                            .offset(y: trialBannerInPosition ? 0 : -64)
+                            .opacity(trialBannerInPosition ? 1 : 0)
+                            .onAppear {
+                                guard !trialBannerInPosition, !reduceMotion else {
+                                    trialBannerInPosition = true
+                                    return
+                                }
+                                withAnimation(
+                                    .spring(response: 0.45, dampingFraction: 0.75)
+                                ) {
+                                    trialBannerInPosition = true
+                                }
+                            }
+                    }
+
+                    Spacer(
+                        minLength: verticalSpacing
+                    )
+
+                    connectionNotice
+
+                Spacer(
+                    minLength: verticalSpacing
+                )
+
+                powerAndInputControls
+
+                Spacer(
+                    minLength: verticalSpacing
+                )
+
+                modePicker
+
+                Spacer(
+                    minLength: verticalSpacing
+                )
+
+                navigationPad(size: dpadSize)
+
+                Spacer(
+                    minLength: verticalSpacing
+                )
+
+                secondaryControls(spacing: verticalSpacing)
             }
                 .padding(.horizontal, 22)
                 .padding(.top, isCompactHeight ? 4 : 8)
@@ -1266,6 +1294,10 @@ struct RemoteView: View {
                 .basedOnSize
             )
         }
+    }
+
+    var body: some View {
+        remoteViewport
         .background(Color.orbitBackground.ignoresSafeArea())
         .overlay(alignment: .bottom) {
             if controlErrorToastText != nil {
@@ -1657,7 +1689,7 @@ struct TVPairingSheet: View {
                         let filtered = TVPairingCode.normalized(
                             newValue,
                             length: length ?? 6,
-                            decimalOnly: appModel.currentDevice?.platform == .fireTV
+                            decimalOnly: [.fireTV, .vizio].contains(appModel.currentDevice?.platform ?? .unknown)
                         )
 
                         if filtered != code {
@@ -1962,7 +1994,7 @@ struct AppsInputsView: View {
                                 "Make sure the TV is connected, then try again."
                         )
                     } else {
-                        if appModel.currentDevice?.platform == .androidTV {
+                        if appModel.currentCapabilities.contains(.appShortcuts) {
                             Text("Shortcuts open supported links on your TV. Installed apps and launch success can’t be checked.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
@@ -2117,7 +2149,7 @@ struct AppsInputsView: View {
                 }
             }
 
-            Section(appModel.currentDevice?.platform == .androidTV ? "App shortcuts" : (favoriteApps.isEmpty ? "Apps" : "All Apps")) {
+            Section(appModel.currentCapabilities.contains(.appShortcuts) ? "App shortcuts" : (favoriteApps.isEmpty ? "Apps" : "All Apps")) {
                 ForEach(apps) { app in
                     HStack(spacing: 12) {
                         Button(app.name) {

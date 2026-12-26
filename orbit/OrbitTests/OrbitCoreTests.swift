@@ -1414,3 +1414,81 @@ final class AndroidTVAppLinkTests: XCTestCase {
         XCTAssertTrue(observer.disconnected)
     }
 }
+
+#if DEBUG
+final class SmartCastProtocolTests: XCTestCase {
+    private func envelope(_ json: String, status: Int = 200) throws -> SmartCastEnvelope {
+        try SmartCastEnvelope(data: Data(json.utf8), statusCode: status)
+    }
+
+    func testMixedCaseTVIdentityIsStableAndAddressIndependent() throws {
+        let result = try envelope("""
+        {"STATUS":{"RESULT":"SUCCESS"},"ITEMS":[{"VALUE":{"SETTINGS_ROOT":"tv_settings","SYSTEM_INFO":{"SERIAL_NUMBER":"SyntheticABC123","MODEL_NAME":"Test TV"}}}]}
+        """).tvIdentity()
+        XCTAssertTrue(result.id.hasPrefix("vizio-"))
+        XCTAssertEqual(result.id.count, 70)
+        let same = try envelope("""
+        {"status":{"result":"success"},"items":[{"value":{"settings_root":"tv_settings","system_info":{"serial_number":"syntheticabc123"}}}]}
+        """).tvIdentity()
+        XCTAssertEqual(same.id, result.id)
+        let saved = TVDevice(id: result.id, name: result.name, platform: .vizio, host: "192.168.1.20")
+        XCTAssertEqual(TVReconnectIdentity.expectedID(for: saved), result.id)
+        XCTAssertNil(TVReconnectIdentity.expectedID(for: TVDevice(id: "vizio-192.168.1.20", name: "TV", platform: .vizio, host: "192.168.1.20")))
+    }
+
+    func testRejectsSoundbarAndMissingSerial() throws {
+        for root in ["audio_settings", "tv_settings"] {
+            XCTAssertThrowsError(try envelope("""
+            {"STATUS":{"RESULT":"SUCCESS"},"ITEMS":[{"VALUE":{"SETTINGS_ROOT":"\(root)","SYSTEM_INFO":{"MODEL_NAME":"Synthetic"}}}]}
+            """).tvIdentity())
+        }
+        XCTAssertThrowsError(try envelope("""
+        {"STATUS":{"RESULT":"SUCCESS"},"ITEMS":[{"VALUE":{"SETTINGS_ROOT":"audio_settings","SYSTEM_INFO":{"SERIAL_NUMBER":"synthetic123"}}}]}
+        """).tvIdentity())
+    }
+
+    func testAuthRejectedEvenUnderHTTP200() throws {
+        for code in [200, 403] {
+            XCTAssertThrowsError(try envelope(#"{"STATUS":{"RESULT":"REQUIRES_PAIRING"}}"#, status: code)) {
+                guard let error = $0 as? TVControlError, case .permissionDenied = error else { return XCTFail("Expected pairing error") }
+            }
+        }
+        XCTAssertThrowsError(try envelope(#"{"STATUS":{"RESULT":"UNKNOWN_FAILURE"}}"#))
+        XCTAssertThrowsError(try envelope(#"{"status":{"result":"success"},"STATUS":{"RESULT":"SUCCESS"}}"#))
+    }
+
+    func testPairingItemAndFourASCIIOnlyDigits() throws {
+        let challenge = try envelope(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"CHALLENGE_TYPE":1,"PAIRING_REQ_TOKEN":"123"}}"#).pairingChallenge()
+        XCTAssertEqual(challenge, SmartCastPairChallenge(kind: 1, token: 123))
+        XCTAssertTrue(SmartCastWire.validPIN("0123"))
+        XCTAssertFalse(SmartCastWire.validPIN("12345"))
+        XCTAssertFalse(SmartCastWire.validPIN("١٢٣٤"))
+        XCTAssertThrowsError(try envelope(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"CHALLENGE_TYPE":true,"PAIRING_REQ_TOKEN":1}}"#).pairingChallenge())
+    }
+
+    func testAuthTokenDoesNotAcceptHeaderInjection() throws {
+        XCTAssertThrowsError(try envelope(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"AUTH_TOKEN":"abc\nother"}}"#).authToken())
+        XCTAssertEqual(try envelope(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"AUTH_TOKEN":"fixture-token"}}"#).authToken(), "fixture-token")
+    }
+
+    func testPrivateCanonicalHostAndKeyMapping() throws {
+        XCTAssertTrue(SmartCastWire.validHost("192.168.1.7"))
+        XCTAssertTrue(SmartCastWire.validHost("10.0.0.7"))
+        for host in ["example.com", "127.0.0.1", "8.8.8.8", "192.168.001.7", "192.168.1.255", "192.168.1.7@8.8.8.8"] {
+            XCTAssertFalse(SmartCastWire.validHost(host))
+        }
+        let keys = try XCTUnwrap(SmartCastWire.key(.mute)["KEYLIST"] as? [[String: Any]])
+        XCTAssertEqual(keys.first?["CODESET"] as? Int, 5)
+        XCTAssertEqual(keys.first?["CODE"] as? Int, 4)
+        XCTAssertFalse(SmartCastWire.capabilities.contains(.appLaunching))
+        XCTAssertFalse(SmartCastWire.capabilities.contains(.nativePressRelease))
+    }
+
+    func testReleaseScopeRejectsUnimplementedPlatforms() {
+        XCTAssertFalse(TVPlatformAvailability.isEnabled(.vidaa))
+        XCTAssertFalse(TVPlatformAvailability.isEnabled(.philips))
+        XCTAssertFalse(TVPlatformAvailability.isEnabled(.unknown))
+        XCTAssertTrue(TVPlatformAvailability.isEnabled(.vizio))
+    }
+}
+#endif

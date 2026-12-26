@@ -38,6 +38,8 @@ enum TVCapability: String, Codable, Hashable, Sendable {
     case playback
     case channels
     case wakeOnLAN
+    case nativePressRelease
+    case appShortcuts
 }
 
 /// The TV that last reached a successful connection, persisted on the
@@ -285,13 +287,14 @@ enum TVReconnectIdentity {
         case .samsung: prefix = "samsung-"
         case .lgWebOS: prefix = "lg-"
         case .androidTV: prefix = "androidtv-"
+        case .vizio: prefix = "vizio-"
         default: return nil
         }
         guard device.id.hasPrefix(prefix) else { return nil }
         let suffix = String(device.id.dropFirst(prefix.count))
         guard !suffix.isEmpty, suffix.lowercased() != device.host.lowercased() else { return nil }
-        if device.platform == .androidTV {
-            guard suffix.count == 32,
+        if device.platform == .androidTV || device.platform == .vizio {
+            guard suffix.count == (device.platform == .vizio ? 64 : 32),
                   suffix.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
         } else {
             // Old manual candidates may still contain a previous IP.

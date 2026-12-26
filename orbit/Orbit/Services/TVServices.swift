@@ -447,6 +447,8 @@ final class DeviceStore {
             return 6466
         case .fireTV:
             return 8080
+        case .vizio:
+            return 7345
         default:
             return nil
         }
@@ -470,6 +472,10 @@ final class DeviceStore {
         platform: TVPlatform
     ) -> Bool {
         let lowered = id.lowercased()
+
+        if platform == .vizio {
+            return lowered.hasPrefix("vizio-") && lowered.dropFirst(6).count == 64 && lowered.dropFirst(6).utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+        }
 
         if platform == .androidTV {
             guard lowered.hasPrefix("androidtv-") else {
@@ -547,6 +553,8 @@ final class DeviceStore {
             prefix = "androidtv"
         case .fireTV:
             prefix = "firetv"
+        case .vizio:
+            prefix = "vizio"
         default:
             return false
         }
@@ -739,15 +747,15 @@ enum TVControlError: LocalizedError {
 enum TVPlatformAvailability {
     static func isEnabled(_ platform: TVPlatform) -> Bool {
         switch platform {
-        case .roku, .fireTV:
+        case .roku, .fireTV, .vizio:
             #if DEBUG
             return true
             #else
             return false
             #endif
 
-        default:
-            return true
+        case .samsung, .lgWebOS, .androidTV: return true
+        default: return false
         }
     }
 }
@@ -772,6 +780,12 @@ enum TVAdapterFactory {
             return LGWebOSAdapter(device: device, expectedIdentity: expectedIdentity)
         case .androidTV:
             return AndroidTVAdapter(device: device, expectedIdentity: expectedIdentity)
+        case .vizio:
+            #if DEBUG
+            return VizioSmartCastAdapter(device: device, expectedIdentity: expectedIdentity)
+            #else
+            return UnsupportedTVAdapter(device: device)
+            #endif
         case .fireTV:
             #if DEBUG
             return FireTVAdapter(device: device)
@@ -884,6 +898,8 @@ enum LastReachedTVStore {
             return [3001, 3000]
         case .androidTV:
             return [6466, 6467]
+        case .vizio:
+            return [7345, 9000]
         default:
             return []
         }
@@ -931,8 +947,9 @@ enum LastReachedTVStore {
 /// device is; nothing is guessed from names.
 private enum LastReachedTVProbe {
     static func run(record: LastReachedTVRecord?) async -> TVDevice? {
-        guard let record, let device = LastReachedTVStore.makeDevice(from: record),
-              await LastReachedTVStore.isReachable(record) else { return nil }
+        guard let record, let device = LastReachedTVStore.makeDevice(from: record) else { return nil }
+        // SmartCast previews come from verified Bonjour/manual discovery, not a port-only saved hint.
+        guard device.platform != .vizio, await LastReachedTVStore.isReachable(record) else { return nil }
         return device
     }
 
@@ -994,15 +1011,17 @@ final class DiscoveryService {
                 timeout: 5.0
             )
             async let bonjourTVs = TVBonjourScanner.scan(timeout: 5.0)
+            async let vizioTVs = VizioBonjourScanner.scan(timeout: 5.0)
             // The saved TV's address is probed alongside the scan, so it
             // costs the scan no waiting time.
             async let lastReached = LastReachedTVProbe.run(record: savedRecord)
 
-            let (ssdpResult, androidDevices, bonjourDevices, lastReachedDevice) =
+            let (ssdpResult, androidDevices, bonjourDevices, vizioDevices, lastReachedDevice) =
                 await (
                     ssdpScan,
                     androidTVs,
                     bonjourTVs,
+                    vizioTVs,
                     lastReached
                 )
             let responses = ssdpResult.responses
@@ -1060,7 +1079,7 @@ final class DiscoveryService {
             // Prefer protocol-verified identity over provisional SSDP
             // results at the same address. An address match is NOT an
             // identity alias and must never grant access to a saved slot.
-            for device in bonjourDevices {
+            for device in bonjourDevices + vizioDevices {
                 let duplicates = discovered.values.filter {
                     $0.platform == device.platform && $0.host == device.host
                 }.map(\.id)
@@ -1086,7 +1105,7 @@ final class DiscoveryService {
                 ) == .orderedAscending
             }
 
-            self.sawNetworkResponders = !ssdpResult.responses.isEmpty || !bonjourDevices.isEmpty || !androidDevices.isEmpty
+            self.sawNetworkResponders = !ssdpResult.responses.isEmpty || !bonjourDevices.isEmpty || !androidDevices.isEmpty || !vizioDevices.isEmpty
 
             self.automaticSearchLimited =
                 self.devices.isEmpty &&
@@ -1362,6 +1381,13 @@ final class DiscoveryService {
         }
 
         #if DEBUG
+        if let vizio = await VizioSmartCastAdapter.probe(host: trimmed) {
+            guard searchEpoch == epoch, !Task.isCancelled else { return nil }
+            devices.removeAll { $0.id == vizio.id }
+            devices.append(vizio)
+            return vizio
+        }
+        guard searchEpoch == epoch, !Task.isCancelled else { return nil }
         if TVPlatformAvailability.isEnabled(.roku) {
             let rokuCandidate = TVDevice(
                 id: "roku-\(trimmed)",
@@ -2847,6 +2873,8 @@ final class AppModel {
                     return "Enter the code shown on your TV."
                 }
                 return "Connecting to Google TV…"
+            case .vizio:
+                return requiresPairing ? "Enter the 4-digit code shown on your Vizio TV." : "Connecting to Vizio TV…"
             case .fireTV:
                 if requiresPairing {
                     return "Enter the 4-digit code shown on your Fire TV."
@@ -2924,6 +2952,10 @@ final class AppModel {
                 ).identify()
 
         #if DEBUG
+        case .vizio:
+            let probe = VizioSmartCastAdapter(device: device)
+            identified = try? await probe.identify()
+            await probe.disconnect()
         case .roku:
             identified =
                 try? await RokuAdapter(
@@ -3695,10 +3727,7 @@ final class AppModel {
 
     var supportsNativeRemoteHold: Bool {
         guard connectionState == .connected, !requiresPairing else { return false }
-        switch currentDevice?.platform {
-        case .samsung, .androidTV: return true
-        default: return false
-        }
+        return currentCapabilities.contains(.nativePressRelease)
     }
 
     func nativeHold(_ command: RemoteCommand, token: UUID, pressed: Bool) {

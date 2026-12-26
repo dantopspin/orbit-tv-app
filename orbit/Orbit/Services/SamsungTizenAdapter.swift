@@ -355,6 +355,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
                 aliases.isEmpty ? nil : aliases,
             capabilities: [
                 .directionalNavigation,
+                .nativePressRelease,
                 .touchpad,
                 .keyboard,
                 .power,
