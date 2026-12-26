@@ -128,3 +128,38 @@ Philips JointSpace v1 public endpoints warrant a separate hardware investigation
 ## Capability surface
 
 The existing Codable Set<TVCapability> is the registry, rather than introducing a parallel OptionSet. Native press/release and app-shortcut semantics have explicit capability flags; adapters report them and the remote consumes them without checking brand. Additional discrete power, volume setting, inputs and subscriptions should be exposed only when backed by implemented, validated commands.
+
+## Pairing and transport stabilization
+
+The LG registration attempt is correlated to its own request ID and has
+one monotonic deadline (eight seconds for a stored key; up to sixty seconds
+if the TV explicitly prompts). Unrelated response IDs do not complete
+pairing or revoke credentials. An explicit PIN-only request is reported as
+unsupported rather than silently treated as a prompt. Prompt rejection and
+timeout are recoverable user actions; a matched registration authorization
+failure with a stored token and no new prompt invalidates that token.
+Ordinary endpoint failures, including response envelopes with
+`returnValue: false`, do not count as success. Certificate and firmware
+behavior still need actual TV testing, including firmware that may differ in
+registration response IDs.
+
+Samsung metadata probes reject redirects, malformed JSON, missing or blank
+stable identity, non-Tizen responses and recycled-IP identity mismatch;
+cancellation is propagated separately from reachability errors.
+
+### Additional regional research boundaries
+
+Sony JSON-RPC uses `/sony/system` for power and `/sony/avContent` for sources
+and discrete input selection. A PSK may be sent as an HTTP header on some TV
+models. Do not send a stored PSK to a discovered IP based solely on the
+Android TV service hostname or Sony manufacturer name. A verified link from
+the existing Android server-key identity to the Sony API identity and
+explicit user authorization are required before enabling the optional
+controls. No new Sony TV record or PSK field is mounted yet.
+
+Legacy JointSpace v1 can expose clear serial/model data at `/1/system`, but
+some later v1 sets expose encrypted identity fields, and 1925 is also used
+by other TV platforms. Scope future experiments to confirmed Philips v1
+models with clear durable identity; do not decrypt vendor data using
+extracted keys or fall back to port-only identity. No Philips v6 or Titan
+MQTT implementation is included.

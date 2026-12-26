@@ -42,3 +42,26 @@ Settings → Support provides:
 - a privacy-safe diagnostic summary users can share.
 
 Do not ask users to post pairing codes, credentials, private network addresses, or typed remote content in public reports.
+
+## Reproducible CI and offline protocol fixtures
+
+The iOS Build workflow now runs a Linux static job first (history/secret scan,
+REA isolation and shell syntax, icon, plists, StoreKit JSON and scheme XML).
+The macOS build job depends on its success. Require **both** `static` and
+`build` checks in the repository branch rule; the latter may be skipped if
+static validation fails. The known-good toolchain from PR #10 is Xcode 16.4
+and iPhone 16 Pro / iOS 18.5. CI selects these explicitly and fails with a
+pin-update message rather than silently selecting another runtime. This is
+the simulator verification baseline, not an App Store SDK submission claim.
+Review and update the pin when the hosted runner removes it or when Apple's
+submission requirements change.
+
+The test target includes a Foundation URLProtocol fixture harness. It uses
+per-host fixtures, ephemeral sessions, request recording, synthetic delays
+and injected transport errors, rejects unmatched requests, and exercises
+the Samsung metadata adapter rather than only parsing dictionaries.
+LG registration fixtures exercise request-ID correlation, prompt/PIN
+distinction, denial and authorization classification. No mock server or
+test package is linked to the shipping app. These are offline tests, not
+evidence of real-TV certificate, pairing UI, standby, Wi-Fi or firmware
+compatibility. Keep the physical hardware matrix as a release gate.

@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		D18301C291434B388DEF1E70 /* ProtocolFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E18301C291434B388DEF1E70 /* ProtocolFixtureTests.swift */; };
 		D9421B8C91434B388DEF1E70 /* VizioSmartCastAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9421B8C91434B388DEF1E70 /* VizioSmartCastAdapter.swift */; };
 		1234567890ABCDEF12345678 /* SSDPDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 234567890ABCDEF123456789 /* SSDPDiscovery.swift */; };
 		1ABA15102CACF94F435B33D3 /* RokuAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C945E9F82201653704D54FAB /* RokuAdapter.swift */; };
@@ -46,6 +47,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		E18301C291434B388DEF1E70 /* ProtocolFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolFixtureTests.swift; sourceTree = "<group>"; };
 		E9421B8C91434B388DEF1E70 /* VizioSmartCastAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VizioSmartCastAdapter.swift; sourceTree = "<group>"; };
 		06AA1098890F0026E28E4781 /* MULTICAST.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = MULTICAST.md; sourceTree = "<group>"; };
 		234567890ABCDEF123456789 /* SSDPDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSDPDiscovery.swift; sourceTree = "<group>"; };
@@ -132,6 +134,7 @@
 			isa = PBXGroup;
 			children = (
 				7E5700020000000000000001 /* OrbitCoreTests.swift */,
+				E18301C291434B388DEF1E70 /* ProtocolFixtureTests.swift */,
 				7E5700E20000000000000001 /* PairingHistoryTests.swift */,
 				7E5700D20000000000000001 /* TVNetworkDiagnosticsTests.swift */,
 			);
@@ -320,6 +323,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				7E5700010000000000000001 /* OrbitCoreTests.swift in Sources */,
+				D18301C291434B388DEF1E70 /* ProtocolFixtureTests.swift in Sources */,
 				7E5700E10000000000000001 /* PairingHistoryTests.swift in Sources */,
 				7E5700D10000000000000001 /* TVNetworkDiagnosticsTests.swift in Sources */,
 			);

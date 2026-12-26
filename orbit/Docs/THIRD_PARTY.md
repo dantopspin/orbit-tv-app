@@ -83,3 +83,14 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Additional reliability references
+
+Reviewed MIT repository metadata: jareksedy/WebOSClient,
+Trugamr/bravia, DeniKucevic/sony-remote, danielperna84/ha-philipsjs,
+bedirhanyildirim/philips-titan-os-55pml9019-remote, KaneCheshire/Peasy,
+mgopsill/TestURLProtocol and alpozcan/iOSAgentSkills. Orbit uses an
+independent Foundation URLProtocol test harness and its existing transport,
+not bundled copies of these packages. Sony/Philips sources are reference
+material only; no vendor manifests, PSKs, keys or certificate material
+were imported.

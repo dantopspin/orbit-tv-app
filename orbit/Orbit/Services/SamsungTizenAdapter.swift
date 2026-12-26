@@ -39,7 +39,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         }
     }
 
-    init(device: TVDevice, expectedIdentity: String? = nil) {
+    init(device: TVDevice, expectedIdentity: String? = nil, restSession: URLSession? = nil) {
         self.device = device
         self.expectedIdentity = expectedIdentity
 
@@ -48,8 +48,10 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         configuration.timeoutIntervalForResource = 4.0
         configuration.waitsForConnectivity = false
 
-        self.restSession = URLSession(
-            configuration: configuration
+        self.restSession = restSession ?? URLSession(
+            configuration: configuration,
+            delegate: SamsungMetadataRedirectDelegate(),
+            delegateQueue: nil
         )
         self.trustDelegate = SamsungLocalTrustDelegate(
             host: device.host
@@ -60,7 +62,8 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         let metadata = try await fetchMetadata()
         guard metadata.stableID?.isEmpty == false else { throw TVControlError.invalidResponse }
         let identified = resolvedDevice(from: metadata)
-        guard TVReconnectIdentity.expectedID(for: identified) != nil else { throw TVControlError.invalidResponse }
+        guard TVReconnectIdentity.expectedID(for: identified) != nil,
+              expectedIdentity == nil || identified.id == expectedIdentity else { throw TVControlError.invalidResponse }
         return identified
     }
 
@@ -301,7 +304,8 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
                 from: url
             )
 
-            guard let http = response as? HTTPURLResponse else {
+            try Task.checkCancellation()
+            guard let http = response as? HTTPURLResponse, http.url == url, data.count <= 512_000 else {
                 throw TVControlError.invalidResponse
             }
 
@@ -319,7 +323,11 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         } catch let error as TVControlError {
             throw error
         } catch {
-            throw TVControlError.unreachable
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                throw CancellationError()
+            }
+            if error is URLError { throw TVControlError.unreachable }
+            throw TVControlError.invalidResponse
         }
     }
 
@@ -529,10 +537,9 @@ private struct SamsungTVMetadata {
             rawName?.removingPercentEncoding ??
             rawName
 
-        let stableID =
-            (device["id"] as? String) ??
-            (device["duid"] as? String) ??
-            (device["udn"] as? String)
+        let stableID = ["id", "duid", "udn"].compactMap { key in
+            (device[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.first { !$0.isEmpty && $0.count <= 256 }
 
         return SamsungTVMetadata(
             stableID: stableID,
@@ -541,6 +548,16 @@ private struct SamsungTVMetadata {
             powerState: device["PowerState"] as? String,
             macAddresses: TVMACAddress.normalized([device["wifiMac"] as? String].compactMap { $0 })
         )
+    }
+}
+
+// Metadata is a local unauthenticated identity probe, never a browser.
+private final class SamsungMetadataRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 

@@ -76,7 +76,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             "id": "orbit_hello",
             "type": "hello",
             "payload": [:]
-        ])
+        ], timeout: 5)
 
         let data = try await probe.nextEvent(
             timeout: 5
@@ -353,95 +353,62 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         try await transport.sendJSONObject(
             registrationMessage(
                 clientKey: credential?.clientKey
-            )
+            ), timeout: 5
         )
 
         var sawPrompt = false
+        // A noisy socket cannot extend pairing indefinitely. A prompt may
+        // extend a stored-key attempt once, but fresh pairing has one budget.
+        let started = ProcessInfo.processInfo.systemUptime
+        var deadline = started + (usedStoredClientKey ? 8 : 60)
 
-        for _ in 0..<8 {
+        while ProcessInfo.processInfo.systemUptime < deadline {
             let data: Data
-
             do {
                 data = try await transport.nextEvent(
-                    timeout: usedStoredClientKey && !sawPrompt ? 8 : 60
+                    timeout: max(0.01, deadline - ProcessInfo.processInfo.systemUptime)
                 )
             } catch {
                 if error is CancellationError || Task.isCancelled || self.transport !== transport {
                     throw CancellationError()
                 }
                 if sawPrompt {
-                    throw TVControlError.permissionDenied(
-                        "Check your LG TV and accept the Orbit pairing prompt."
-                    )
+                    throw TVControlError.permissionDenied("LG pairing timed out. Tap Reconnect and approve Orbit on the TV.")
                 }
-
                 throw error
             }
-
             try Task.checkCancellation()
             guard self.transport === transport else { throw CancellationError() }
-            let root = try decode(data)
 
-            if root["type"] as? String == "response",
-               let payload =
-                   root["payload"] as? [String: Any],
-               let pairingType =
-                   payload["pairingType"] as? String {
-                sawPrompt =
-                    pairingType.uppercased() ==
-                    "PROMPT"
+            switch LGRegistrationEvent.parse(try decode(data)) {
+            case .ignore:
                 continue
-            }
-
-            if root["type"] as? String == "registered",
-               let payload =
-                   root["payload"] as? [String: Any],
-               let clientKey =
-                   payload["client-key"] as? String,
-               !clientKey.isEmpty {
-                try? PairingCredentialStore.save(
-                    LGCredential(
-                        clientKey: clientKey
-                    ),
-                    platform: .lgWebOS,
-                    deviceID: device.id
+            case .prompt:
+                if !sawPrompt {
+                    sawPrompt = true
+                    if usedStoredClientKey { deadline = started + 60 }
+                }
+            case .pin:
+                // Do not mistake a PIN-only challenge for a successful prompt.
+                throw TVControlError.permissionDenied("This LG TV requests PIN pairing. Orbit currently supports on-TV approval prompts.")
+            case .registered(let clientKey):
+                try PairingCredentialStore.save(
+                    LGCredential(clientKey: clientKey), platform: .lgWebOS, deviceID: device.id
                 )
-
-                let connectedDeviceID =
-                    device.id
-
+                let connectedDeviceID = device.id
                 transport.onEvent = { [weak self, weak transport] data in
                     guard let self, let transport, self.transport === transport else { return }
                     self.routeLiveEvent(data, connectedDeviceID: connectedDeviceID)
                 }
-
                 return
-            }
-
-            if root["type"] as? String == "error" {
-                let message =
-                    (root["error"] as? String) ??
-                    "Pairing failed."
-                let lowered = message.lowercased()
-                let authorizationFailure =
-                    lowered.contains("401") ||
-                    lowered.contains("403") ||
-                    lowered.contains("unauthorized")
-
-                if authorizationFailure, usedStoredClientKey {
+            case .denied(let authorizationFailure):
+                if authorizationFailure, usedStoredClientKey, !sawPrompt {
                     PairingCredentialStore.remove(platform: .lgWebOS, deviceID: device.id)
-                    throw TVControlError.permissionDenied(
-                        "LG TV no longer recognizes Orbit. Tap Reconnect and accept the pairing prompt on your TV."
-                    )
+                    throw TVControlError.permissionDenied("LG TV no longer recognizes Orbit. Tap Reconnect and approve Orbit on the TV.")
                 }
-
-                if authorizationFailure ||
-                    sawPrompt {
-                    throw TVControlError.permissionDenied(
-                        "LG TV denied Orbit. Connect again and accept the pairing prompt on your TV."
-                    )
+                if authorizationFailure || sawPrompt {
+                    throw TVControlError.permissionDenied("LG TV declined the pairing request. Tap Reconnect to try again.")
                 }
-
                 throw TVControlError.invalidResponse
             }
         }
@@ -716,9 +683,11 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             )
         }
 
-        return (
-            response["payload"] as? [String: Any]
-        ) ?? [:]
+        let result = (response["payload"] as? [String: Any]) ?? [:]
+        if result["returnValue"] as? Bool == false {
+            throw TVControlError.rejected(status: nil, message: "LG TV rejected that request. Try again.")
+        }
+        return result
     }
 
     private func sendPointerButton(
@@ -920,6 +889,38 @@ private final class LGLocalTrustDelegate:
     }
 }
 
+
+// Correlate pairing responses to the registration request, not unrelated
+// subscription/pointer events on the same socket.
+enum LGRegistrationEvent: Equatable {
+    case ignore
+    case prompt
+    case pin
+    case registered(String)
+    case denied(authorizationFailure: Bool)
+
+    static func parse(_ root: [String: Any]) -> LGRegistrationEvent {
+        guard root["id"] as? String == "register_0" else { return .ignore }
+        let payload = root["payload"] as? [String: Any] ?? [:]
+        switch root["type"] as? String {
+        case "registered":
+            guard let key = payload["client-key"] as? String,
+                  !key.isEmpty, key.utf8.count <= 4096 else { return .denied(authorizationFailure: false) }
+            return .registered(key)
+        case "response":
+            if payload["returnValue"] as? Bool == false { return .denied(authorizationFailure: false) }
+            switch (payload["pairingType"] as? String)?.uppercased() {
+            case "PROMPT": return .prompt
+            case "PIN": return .pin
+            default: return .ignore
+            }
+        case "error":
+            let message = (root["error"] as? String ?? "").lowercased()
+            return .denied(authorizationFailure: message.contains("401") || message.contains("403") || message.contains("unauthorized"))
+        default: return .ignore
+        }
+    }
+}
 
 // Each subscription has its own request ID for the lifetime of one socket.
 // Protocol endpoints cross-checked against aiowebostv; independently implemented.
