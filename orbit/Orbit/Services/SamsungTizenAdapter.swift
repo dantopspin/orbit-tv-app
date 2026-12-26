@@ -12,6 +12,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
 
     private let restSession: URLSession
     private let trustDelegate: SamsungLocalTrustDelegate
+    private let makeTransport: @MainActor (URL, URLSessionConfiguration, URLSessionDelegate) -> JSONWebSocketTransport
     private let eventEmitter = TVAdapterEventEmitter()
 
     private var transport: JSONWebSocketTransport?
@@ -39,9 +40,13 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         }
     }
 
-    init(device: TVDevice, expectedIdentity: String? = nil, restSession: URLSession? = nil) {
+    init(device: TVDevice, expectedIdentity: String? = nil, restSession: URLSession? = nil,
+         makeTransport: (@MainActor (URL, URLSessionConfiguration, URLSessionDelegate) -> JSONWebSocketTransport)? = nil) {
         self.device = device
         self.expectedIdentity = expectedIdentity
+        self.makeTransport = makeTransport ?? { url, configuration, delegate in
+            JSONWebSocketTransport(url: url, configuration: configuration, delegate: delegate)
+        }
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 2.5
@@ -105,11 +110,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         configuration.timeoutIntervalForResource = 86_400
         configuration.waitsForConnectivity = false
 
-        let transport = JSONWebSocketTransport(
-            url: url,
-            configuration: configuration,
-            delegate: trustDelegate
-        )
+        let transport = makeTransport(url, configuration, trustDelegate)
         self.transport = transport
         var connected = false
         defer {
@@ -131,30 +132,20 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
 
         transport.start()
 
-        let data = try await transport.nextEvent(
-            timeout: storedCredential == nil ? 60 : 8
+        let envelope = try await SamsungWebSocketEnvelope.awaitHandshake(
+            transport: transport, timeout: storedCredential == nil ? 60 : 8
         )
         try Task.checkCancellation()
         guard connectionGeneration == generation, self.transport === transport else {
             throw CancellationError()
         }
-        let envelope = try parseEnvelope(data)
 
-        guard envelope.event == "ms.channel.connect" else {
-            transport.disconnect()
-            self.transport = nil
-
-            if envelope.event == "ms.channel.unauthorized" {
-                if expectedIdentity == device.id, storedCredential != nil {
-                    PairingCredentialStore.remove(platform: .samsung, deviceID: device.id)
-                }
-                throw TVControlError.permissionDenied(
-                    "Orbit was blocked on your Samsung TV. On the TV, open Settings → General (or General & Privacy) → External Device Manager → Device Connection Manager → Device List, remove Orbit, then tap Reconnect and choose Allow."
-                )
+        if envelope.event == "ms.channel.unauthorized" {
+            if expectedIdentity == device.id, storedCredential != nil {
+                PairingCredentialStore.remove(platform: .samsung, deviceID: device.id)
             }
-
             throw TVControlError.permissionDenied(
-                "Check your Samsung TV and allow Orbit to connect."
+                "Orbit was blocked on your Samsung TV. On the TV, open Settings → General (or General & Privacy) → External Device Manager → Device Connection Manager → Device List, remove Orbit, then tap Reconnect and choose Allow."
             )
         }
 
@@ -170,8 +161,10 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         let connectedDeviceID = device.id
 
         transport.onEvent = {
-            [weak eventEmitter] data in
+            [weak self, weak transport, weak eventEmitter] data in
 
+            guard let self, let transport, self.transport === transport,
+                  self.connectionGeneration == generation else { return }
             guard let root = try? JSONSerialization.jsonObject(
                 with: data
             ) as? [String: Any],
@@ -244,12 +237,14 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
 
     func send(text: String) async throws {
         guard !text.isEmpty else { return }
+        guard let transport else { throw TVControlError.unreachable }
+        let generation = connectionGeneration
 
         let encoded = Data(
             text.utf8
         ).base64EncodedString()
 
-        try await sendJSON([
+        try await transport.sendJSONObject([
             "method": "ms.remote.control",
             "params": [
                 "Cmd": encoded,
@@ -258,7 +253,9 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             ]
         ])
 
-        try await sendJSON([
+        try Task.checkCancellation()
+        guard self.transport === transport, connectionGeneration == generation else { throw CancellationError() }
+        try await transport.sendJSONObject([
             "method": "ms.remote.control",
             "params": [
                 "TypeOfRemote": "SendInputEnd"
@@ -446,25 +443,6 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         )
     }
 
-    private func parseEnvelope(
-        _ data: Data
-    ) throws -> SamsungWebSocketEnvelope {
-        guard let root = try JSONSerialization.jsonObject(
-            with: data
-        ) as? [String: Any] else {
-            throw TVControlError.invalidResponse
-        }
-
-        let event = root["event"] as? String
-        let eventData = root["data"] as? [String: Any]
-        let token = eventData?["token"] as? String
-
-        return SamsungWebSocketEnvelope(
-            event: event,
-            token: token
-        )
-    }
-
     private func key(
         for command: RemoteCommand
     ) throws -> String {
@@ -494,9 +472,29 @@ private struct SamsungCredential: Codable {
     let token: String
 }
 
-private struct SamsungWebSocketEnvelope {
-    let event: String?
+struct SamsungWebSocketEnvelope {
+    let event: String
     let token: String?
+
+    /// Only explicit channel authorization events end a handshake. Unrelated
+    /// vendor traffic cannot revoke credentials or extend the overall deadline.
+    @MainActor
+    static func awaitHandshake(transport: JSONWebSocketTransport, timeout: TimeInterval) async throws -> Self {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        while true {
+            try Task.checkCancellation()
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { throw TVControlError.unreachable }
+            let data = try await transport.nextEvent(timeout: remaining)
+            try Task.checkCancellation()
+            guard ProcessInfo.processInfo.systemUptime < deadline else { throw TVControlError.unreachable }
+            guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let event = root["event"] as? String else { continue }
+            guard event == "ms.channel.connect" || event == "ms.channel.unauthorized" else { continue }
+            let token = (root["data"] as? [String: Any])?["token"] as? String
+            return Self(event: event, token: token)
+        }
+    }
 }
 
 private struct SamsungTVMetadata {
