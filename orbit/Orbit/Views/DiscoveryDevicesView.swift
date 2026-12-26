@@ -17,6 +17,8 @@ struct DiscoveryView: View {
     @State private var reconnectingSaved = false
     @State private var reconnectError: String?
     @State private var reconnectTask: Task<Void, Never>?
+    @State private var selectionTask: Task<Void, Never>?
+    @State private var manualTask: Task<Void, Never>?
 
     init(showsCloseButton: Bool = false) {
         self.showsCloseButton = showsCloseButton
@@ -148,13 +150,15 @@ struct DiscoveryView: View {
 
                             selectingDeviceID = device.id
 
-                            Task {
+                            selectionTask = Task {
                                 let accepted =
                                     await appModel.prepareSelection(
                                         device
                                     )
 
+                                guard !Task.isCancelled else { return }
                                 selectingDeviceID = nil
+                                selectionTask = nil
 
                                 if accepted {
                                     dismiss()
@@ -325,7 +329,12 @@ struct DiscoveryView: View {
                 showStillLooking = true
             }
             .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .background {
+                    cancelDiscoveryWork()
+                    return
+                }
                 guard newPhase == .active,
+                      !showManualAddress,
                       appModel.discovery.devices.isEmpty,
                       !appModel.discovery.isSearching else {
                     return
@@ -333,6 +342,7 @@ struct DiscoveryView: View {
 
                 appModel.discovery.startScan()
             }
+            .onDisappear { cancelDiscoveryWork() }
             .onChange(of: appModel.currentDevice?.id) {
                 oldValue,
                 newValue in
@@ -350,6 +360,10 @@ struct DiscoveryView: View {
             }
             .sheet(isPresented: $showManualAddress) {
                 manualConnectionSheet
+                    .onDisappear {
+                        manualTask?.cancel()
+                        manualTask = nil
+                    }
             }
         }
     }
@@ -563,6 +577,16 @@ struct DiscoveryView: View {
         reconnectingSaved = false
     }
 
+    private func cancelDiscoveryWork() {
+        appModel.discovery.stopScan()
+        cancelReconnect()
+        selectionTask?.cancel()
+        selectionTask = nil
+        selectingDeviceID = nil
+        manualTask?.cancel()
+        manualTask = nil
+    }
+
     private var manualConnectionSheet: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -627,9 +651,9 @@ struct DiscoveryView: View {
                             }
 
                             Button("Try again") {
-                                Task {
-                                    await appModel.discovery
-                                        .retryDiagnostics()
+                                manualTask?.cancel()
+                                manualTask = Task {
+                                    await appModel.discovery.retryDiagnostics()
                                 }
                             }
                             .font(.subheadline.weight(.semibold))
@@ -677,15 +701,17 @@ struct DiscoveryView: View {
                 .background(Color.orbitBackground)
 
                 Button("Connect") {
-                    Task {
+                    manualTask?.cancel()
+                    manualTask = Task {
                         if let device =
                             await appModel.discovery
                                 .addManualTV(
                                     host: manualAddress
                                 ) {
-                            if await appModel.prepareSelection(
-                                device
-                            ) {
+                            guard !Task.isCancelled else { return }
+                            let accepted = await appModel.prepareSelection(device)
+                            guard !Task.isCancelled else { return }
+                            if accepted {
                                 showManualAddress = false
                                 dismiss()
                             } else {

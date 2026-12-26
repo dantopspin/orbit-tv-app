@@ -2675,6 +2675,10 @@ struct MoreMenuSheet: View {
             }
 
             for await (deviceID, reachable) in group {
+                guard !Task.isCancelled else {
+                    group.cancelAll()
+                    return
+                }
                 reachability[deviceID] = reachable
             }
         }
