@@ -248,7 +248,7 @@ struct OrbitPressStyle: ButtonStyle {
             )
             .opacity(isEnabled ? 1 : OrbitDesign.disabledOpacity)
             .animation(
-                reduceMotion ? nil : .easeOut(duration: OrbitDesign.pressDuration),
+                reduceMotion || configuration.isPressed ? nil : .easeOut(duration: OrbitDesign.pressDuration),
                 value: configuration.isPressed
             )
     }
@@ -273,8 +273,15 @@ struct OrbitPrimaryButtonStyle: ButtonStyle {
                 Capsule(style: .continuous)
                     .fill(Color.orbitAccent.opacity(configuration.isPressed && isEnabled ? 0.78 : 1))
             )
+            .scaleEffect(
+                configuration.isPressed && !reduceMotion && isEnabled
+                ? OrbitDesign.pressScale : 1
+            )
             .opacity(isEnabled ? 1 : OrbitDesign.disabledOpacity)
-            .animation(reduceMotion ? nil : .easeOut(duration: OrbitDesign.pressDuration), value: configuration.isPressed)
+            .animation(
+                reduceMotion || configuration.isPressed ? nil : .easeOut(duration: OrbitDesign.pressDuration),
+                value: configuration.isPressed
+            )
     }
 }
 
@@ -282,19 +289,19 @@ struct OrbitPrimaryButtonStyle: ButtonStyle {
 final class Haptics {
     static let shared = Haptics()
     private init() {}
+    private lazy var impactGenerator = UIImpactFeedbackGenerator(style: .light)
+    private lazy var selectionGenerator = UISelectionFeedbackGenerator()
 
     func tap() {
         guard UserDefaults.standard.object(forKey: AppSettings.Keys.hapticsEnabled) as? Bool ?? true else { return }
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.prepare()
-        generator.impactOccurred(intensity: 0.65)
+        impactGenerator.impactOccurred(intensity: 0.65)
+        impactGenerator.prepare()
     }
 
     func selection() {
         guard UserDefaults.standard.object(forKey: AppSettings.Keys.hapticsEnabled) as? Bool ?? true else { return }
-        let generator = UISelectionFeedbackGenerator()
-        generator.prepare()
-        generator.selectionChanged()
+        selectionGenerator.selectionChanged()
+        selectionGenerator.prepare()
     }
 }
 

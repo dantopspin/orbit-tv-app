@@ -87,6 +87,7 @@ private struct RepeatableRemoteButton<Label: View>: View {
     let action: (Bool) -> Void
     @ViewBuilder let label: () -> Label
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var repeatTask: Task<Void, Never>?
     @State private var didRepeat = false
     @State private var resetSuppressionTask: Task<Void, Never>?
@@ -110,13 +111,18 @@ private struct RepeatableRemoteButton<Label: View>: View {
                 endRepeating()
             }
         }
-        .onDisappear {
-            repeatTask?.cancel()
-            repeatTask = nil
-            resetSuppressionTask?.cancel()
-            resetSuppressionTask = nil
-            didRepeat = false
+        .onDisappear { stopRepeating() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { stopRepeating() }
         }
+    }
+
+    private func stopRepeating() {
+        repeatTask?.cancel()
+        repeatTask = nil
+        resetSuppressionTask?.cancel()
+        resetSuppressionTask = nil
+        didRepeat = false
     }
 
     private func beginRepeating() {
@@ -448,6 +454,30 @@ struct TouchpadView: View {
     }
 }
 
+private struct RemoteCommandActivity: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if appModel.commandInFlightCount > 0 {
+            Group {
+                if reduceMotion {
+                    Capsule()
+                        .fill(Color.orbitSeparator)
+                        .frame(height: 2)
+                } else {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(Color.primary.opacity(0.35))
+                        .scaleEffect(y: 0.6)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 private struct RemoteViewportHeightModifier: ViewModifier {
     let fillsAvailableHeight: Bool
     let availableHeight: CGFloat
@@ -535,14 +565,6 @@ struct RemoteView: View {
     /// Thin indeterminate bar shown while a command is in flight to
     /// the TV — quiet confirmation that a tap reached the request
     /// stage, without stealing attention from the controls.
-    private var commandFlightIndicator: some View {
-        ProgressView()
-            .progressViewStyle(.linear)
-            .tint(Color.primary.opacity(0.35))
-            .scaleEffect(y: 0.6)
-            .frame(maxWidth: .infinity)
-    }
-
     // MARK: Command error toast
 
     /// Brief, dismissible toast for failed remote commands. Covers the
@@ -634,6 +656,7 @@ struct RemoteView: View {
         }
 
         controlErrorToastTask?.cancel()
+        controlErrorToastDragOffset = 0
         controlErrorToastText = message
 
         UIAccessibility.post(
@@ -652,7 +675,9 @@ struct RemoteView: View {
 
     private func dismissControlErrorToast() {
         controlErrorToastTask?.cancel()
+        controlErrorToastTask = nil
         controlErrorToastText = nil
+        controlErrorToastDragOffset = 0
     }
 
     private func retryFailedCommand() {
@@ -841,16 +866,11 @@ struct RemoteView: View {
             ScrollView(.vertical) {
                 VStack(spacing: 0) {
                     header
-
-                    if appModel.commandInFlightCount > 0 {
-                        commandFlightIndicator
-                            .padding(.top, 6)
-                            .transition(
-                                reduceMotion
-                                ? .opacity
-                                : .opacity.combined(with: .move(edge: .top))
-                            )
-                    }
+                        .overlay(alignment: .bottom) {
+                            RemoteCommandActivity()
+                                .offset(y: 5)
+                                .allowsHitTesting(false)
+                        }
 
                     if showTrialBanner {
                         trialBanner
@@ -1016,6 +1036,7 @@ struct RemoteView: View {
                     .pickerStyle(.segmented)
                     .onChange(of: mode) { _, newValue in
                         guard appModel.purchases.isPremium else {
+                            guard newValue != .dpad else { return }
                             mode = .dpad
                             proFeatureHeadline = "Swipe with your touchpad"
                             showFeaturePro = true
@@ -1055,7 +1076,7 @@ struct RemoteView: View {
                 }
                 .frame(width: dpadSize, height: dpadSize)
                 .transition(.opacity)
-                .animation(.easeInOut(duration: 0.16), value: mode)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: mode)
 
                 Spacer(
                     minLength: verticalSpacing
@@ -1204,15 +1225,11 @@ struct RemoteView: View {
             }
         }
         .animation(
-            .spring(response: 0.35, dampingFraction: 0.85),
+            reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85),
             value: appModel.pendingForgetUndo
         )
         .animation(
-            .easeOut(duration: 0.18),
-            value: appModel.commandInFlightCount > 0
-        )
-        .animation(
-            .spring(response: 0.35, dampingFraction: 0.85),
+            reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85),
             value: controlErrorToastText != nil
         )
         .onChange(of: appModel.controlFailureCount) {
@@ -1302,6 +1319,13 @@ struct RemoteView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            dismissControlErrorToast()
+        }
+        .onChange(of: appModel.currentDevice?.id) { _, _ in
+            dismissControlErrorToast()
+        }
+        .onChange(of: appModel.purchases.isPremium) { _, premium in
+            if !premium { mode = .dpad }
         }
         .onChange(of: keepScreenAwake) { _, value in
             UIApplication.shared.isIdleTimerDisabled = value
@@ -1517,6 +1541,7 @@ struct TVPairingSheet: View {
 
     @State private var code = ""
     @State private var isSubmitting = false
+    @State private var submitTask: Task<Void, Never>?
     @State private var errorMessage: String?
     @FocusState private var codeFocused: Bool
 
@@ -1573,16 +1598,10 @@ struct TVPairingSheet: View {
                     )
                     .focused($codeFocused)
                     .onChange(of: code) { _, newValue in
-                        let filtered = String(
-                            newValue
-                                .uppercased()
-                                .filter {
-                                    $0.isNumber ||
-                                    ("A"..."F").contains(
-                                        String($0)
-                                    )
-                                }
-                                .prefix(length ?? 6)
+                        let filtered = TVPairingCode.normalized(
+                            newValue,
+                            length: length ?? 6,
+                            decimalOnly: appModel.currentDevice?.platform == .fireTV
                         )
 
                         if filtered != code {
@@ -1625,10 +1644,10 @@ struct TVPairingSheet: View {
                     placement: .cancellationAction
                 ) {
                     Button("Cancel") {
+                        submitTask?.cancel()
                         appModel.cancelPairing()
                         dismiss()
                     }
-                    .disabled(isSubmitting)
                 }
             }
             .task {
@@ -1636,12 +1655,14 @@ struct TVPairingSheet: View {
                     try? await Task.sleep(
                         nanoseconds: 250_000_000
                     )
+                    guard !Task.isCancelled else { return }
                     codeFocused = true
                 }
             }
         }
         .presentationDetents([.medium, .large])
         .interactiveDismissDisabled(isSubmitting)
+        .onDisappear { submitTask?.cancel() }
     }
 
     private var pairingMessage: String {
@@ -1684,6 +1705,7 @@ struct TVPairingSheet: View {
     }
 
     private func submit() {
+        guard !isSubmitting else { return }
         let response: TVPairingResponse
 
         switch appModel.pairingRequirement {
@@ -1701,12 +1723,14 @@ struct TVPairingSheet: View {
         isSubmitting = true
         errorMessage = nil
 
-        Task {
+        submitTask = Task {
             let success = await appModel.submitPairing(
                 response
             )
 
+            guard !Task.isCancelled else { return }
             isSubmitting = false
+            submitTask = nil
 
             if success {
                 Haptics.shared.selection()
@@ -1726,6 +1750,8 @@ struct KeyboardSheet: View {
 
     @State private var text = ""
     @State private var errorMessage: String?
+    @State private var sendTask: Task<Void, Never>?
+    @State private var isSending = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -1775,27 +1801,39 @@ struct KeyboardSheet: View {
                     Button("Send") {
                         send()
                     }
-                    .disabled(text.isEmpty)
+                    .disabled(text.isEmpty || isSending)
                 }
             }
             .task {
                 try? await Task.sleep(nanoseconds: 280_000_000)
+                guard !Task.isCancelled else { return }
                 focused = true
             }
         }
         .presentationDetents([.medium, .large])
+        .onDisappear { sendTask?.cancel() }
     }
 
     private func send() {
         let value = text
-        guard !value.isEmpty else { return }
+        guard !value.isEmpty, !isSending else { return }
+        isSending = true
+        errorMessage = nil
 
-        Task {
+        sendTask = Task {
+            defer {
+                isSending = false
+                sendTask = nil
+            }
             do {
                 try await appModel.send(text: value)
-                text = ""
+                guard !Task.isCancelled else { return }
+                if text == value { text = "" }
                 Haptics.shared.tap()
+            } catch is CancellationError {
+                return
             } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage =
                     "Couldn’t send that text. Make sure the TV is connected and a text field is open."
             }
@@ -1810,8 +1848,31 @@ struct AppsInputsView: View {
     @State private var selection: Int
     @State private var apps: [TVApp] = []
     @State private var inputs: [TVInput] = []
-    @State private var isLoading = true
+    @State private var completedRequest: CatalogRequest?
+    @State private var reloadRevision = 0
+    @State private var actionTask: Task<Void, Never>?
+    @State private var actionError: String?
     @State private var showPro = false
+
+    private struct CatalogRequest: Equatable {
+        let deviceID: String?
+        let state: TVConnectionState
+        let section: Int
+        let supported: Bool
+        let revision: Int
+    }
+
+    private var request: CatalogRequest {
+        CatalogRequest(
+            deviceID: currentDeviceID,
+            state: appModel.connectionState,
+            section: selection,
+            supported: appModel.currentCapabilities.contains(
+                selection == 0 ? .appLaunching : .inputSelection
+            ),
+            revision: reloadRevision
+        )
+    }
 
     init(initialSelection: Int = 0) {
         _selection = State(initialValue: initialSelection)
@@ -1827,11 +1888,18 @@ struct AppsInputsView: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 20)
 
-                if isLoading {
+                if let actionError {
+                    Text(actionError)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 20)
+                }
+
+                if completedRequest != request {
                     ProgressView()
                         .frame(maxHeight: .infinity)
                 } else if selection == 0 {
-                    if apps.isEmpty {
+                    if !request.supported || apps.isEmpty {
                         emptyState(
                             title: "No apps available",
                             message:
@@ -1841,7 +1909,7 @@ struct AppsInputsView: View {
                         appsList
                     }
                 } else {
-                    if inputs.isEmpty {
+                    if !request.supported || inputs.isEmpty {
                         emptyState(
                             title: "No inputs available",
                             message:
@@ -1865,14 +1933,22 @@ struct AppsInputsView: View {
                     }
                 }
             }
-            .task {
-                await reload()
+            .task(id: request) {
+                await reload(request)
+            }
+            .onChange(of: currentDeviceID) { _, _ in
+                actionTask?.cancel()
+                actionError = nil
+            }
+            .onChange(of: selection) { _, _ in
+                actionError = nil
             }
         }
         .sheet(isPresented: $showPro) {
             PremiumView()
         }
         .presentationDetents([.medium, .large])
+        .onDisappear { actionTask?.cancel() }
     }
 
     @ViewBuilder
@@ -1886,9 +1962,7 @@ struct AppsInputsView: View {
             Text(message)
         } actions: {
             Button("Try Again") {
-                Task {
-                    await reload()
-                }
+                reloadRevision += 1
             }
             .buttonStyle(.borderedProminent)
             .tint(Color.orbitAccent)
@@ -1897,15 +1971,43 @@ struct AppsInputsView: View {
     }
 
     @MainActor
-    private func reload() async {
-        isLoading = true
+    private func reload(_ captured: CatalogRequest) async {
+        guard captured.supported, captured.state == .connected else {
+            guard !Task.isCancelled, captured == request else { return }
+            apps = []
+            inputs = []
+            completedRequest = captured
+            return
+        }
 
-        async let loadedApps = appModel.apps()
-        async let loadedInputs = appModel.inputs()
+        if captured.section == 0 {
+            let loaded = await appModel.apps()
+            guard !Task.isCancelled, captured == request else { return }
+            apps = loaded
+        } else {
+            let loaded = await appModel.inputs()
+            guard !Task.isCancelled, captured == request else { return }
+            inputs = loaded
+        }
+        completedRequest = captured
+    }
 
-        apps = await loadedApps
-        inputs = await loadedInputs
-        isLoading = false
+    private func perform(_ operation: @escaping @MainActor () async -> Bool) {
+        guard actionTask == nil else { return }
+        let capturedDevice = currentDeviceID
+        actionError = nil
+        actionTask = Task {
+            defer { actionTask = nil }
+            let succeeded = await operation()
+            guard !Task.isCancelled, capturedDevice == currentDeviceID else { return }
+            if succeeded {
+                Haptics.shared.tap()
+                dismiss()
+            } else {
+                actionError = appModel.lastControlError ??
+                    "The TV didn’t respond. Check the connection and try again."
+            }
+        }
     }
 
     private var currentDeviceID: String? {
@@ -1942,14 +2044,8 @@ struct AppsInputsView: View {
                 Section("Favorites") {
                     ForEach(favoriteApps) { favorite in
                         Button {
-                            Task {
-                                await appModel.launch(
-                                    TVApp(
-                                        id: favorite.targetID,
-                                        name: favorite.name
-                                    )
-                                )
-                                dismiss()
+                            perform {
+                                await appModel.launch(TVApp(id: favorite.targetID, name: favorite.name))
                             }
                         } label: {
                             Label(favorite.name, systemImage: "star.fill")
@@ -1963,10 +2059,7 @@ struct AppsInputsView: View {
                 ForEach(apps) { app in
                     HStack(spacing: 12) {
                         Button(app.name) {
-                            Task {
-                                await appModel.launch(app)
-                                dismiss()
-                            }
+                            perform { await appModel.launch(app) }
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(.primary)
@@ -2022,6 +2115,7 @@ struct AppsInputsView: View {
             }
         }
         .listStyle(.plain)
+        .disabled(actionTask != nil)
         .scrollContentBackground(.hidden)
         .background(Color.orbitBackground)
     }
@@ -2032,14 +2126,8 @@ struct AppsInputsView: View {
                 Section("Favorites") {
                     ForEach(favoriteInputs) { favorite in
                         Button {
-                            Task {
-                                await appModel.select(
-                                    TVInput(
-                                        id: favorite.targetID,
-                                        name: favorite.name
-                                    )
-                                )
-                                dismiss()
+                            perform {
+                                await appModel.select(TVInput(id: favorite.targetID, name: favorite.name))
                             }
                         } label: {
                             Label(favorite.name, systemImage: "star.fill")
@@ -2053,10 +2141,7 @@ struct AppsInputsView: View {
                 ForEach(inputs) { input in
                     HStack(spacing: 12) {
                         Button(input.name) {
-                            Task {
-                                await appModel.select(input)
-                                dismiss()
-                            }
+                            perform { await appModel.select(input) }
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(.primary)
@@ -2112,6 +2197,7 @@ struct AppsInputsView: View {
             }
         }
         .listStyle(.plain)
+        .disabled(actionTask != nil)
         .scrollContentBackground(.hidden)
         .background(Color.orbitBackground)
     }
