@@ -418,6 +418,19 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         )
     }
 
+    // The paired TV can return either its secure or legacy pointer socket.
+    // Never follow URLs to a different device, port, or protocol.
+    static func validPointerURL(_ raw: String, host: String) -> URL? {
+        guard let components = URLComponents(string: raw),
+              let scheme = components.scheme?.lowercased(),
+              let target = components.host,
+              TVEndpointAddress.urlHost(target).lowercased() == TVEndpointAddress.urlHost(host).lowercased(),
+              components.user == nil, components.password == nil, components.fragment == nil,
+              (scheme == "wss" && components.port == 3001) ||
+                (scheme == "ws" && components.port == 3000) else { return nil }
+        return components.url
+    }
+
     private func connectPointerSocket(generation: Int) async throws {
         let payload = try await request(
             uri:
@@ -427,9 +440,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         try checkConnection(generation)
         guard let socketPath =
             payload["socketPath"] as? String,
-              let url = URL(
-                  string: socketPath
-              ) else {
+              let url = Self.validPointerURL(socketPath, host: device.host) else {
             throw TVControlError.invalidResponse
         }
 
@@ -701,9 +712,15 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             "type:button\nname:\(name)\n\n"
 
         do {
-            try await task.send(
-                .string(message)
-            )
+            let gate = AdapterCallbackGate<Void>()
+            try await gate.wait {
+                gate.fail(after: 3, with: TVControlError.unreachable)
+                task.send(.string(message)) { error in
+                    if let error { gate.fail(error) } else { gate.succeed(()) }
+                }
+            }
+            try Task.checkCancellation()
+            guard pointerTask === task else { throw CancellationError() }
         } catch {
             if Task.isCancelled || error is CancellationError { throw CancellationError() }
             if pointerTask === task {
