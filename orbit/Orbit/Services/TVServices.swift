@@ -3586,21 +3586,24 @@ final class AppModel {
     }
 
     func apps() async -> [TVApp] {
-        guard let adapter, isForeground, !requiresPairing else { return [] }
+        guard let adapter, isForeground, !requiresPairing,
+              connectionState == .connected, currentCapabilities.contains(.appLaunching) else { return [] }
         let epoch = sessionEpoch
         let result = (try? await adapter.apps()) ?? []
         return ownsSession(adapter, epoch: epoch) ? result : []
     }
 
     func inputs() async -> [TVInput] {
-        guard let adapter, isForeground, !requiresPairing else { return [] }
+        guard let adapter, isForeground, !requiresPairing,
+              connectionState == .connected, currentCapabilities.contains(.inputSelection) else { return [] }
         let epoch = sessionEpoch
         let result = (try? await adapter.inputs()) ?? []
         return ownsSession(adapter, epoch: epoch) ? result : []
     }
 
-    func launch(_ app: TVApp) async {
-        guard let adapter, isForeground, !requiresPairing, connectionState != .connecting else { return }
+    @discardableResult
+    func launch(_ app: TVApp) async -> Bool {
+        guard let adapter, isForeground, !requiresPairing, connectionState == .connected, currentCapabilities.contains(.appLaunching) else { return false }
         let epoch = sessionEpoch
 
         do {
@@ -3608,19 +3611,24 @@ final class AppModel {
                 guard let self, self.ownsSession(adapter, epoch: epoch) else { throw CancellationError() }
                 try await adapter.launch(app: app)
             }
-            guard ownsSession(adapter, epoch: epoch) else { return }
+            guard ownsSession(adapter, epoch: epoch) else { return false }
             lastControlError = nil
+            lastFailedCommand = nil
             connectionState = .connected
+            return true
         } catch is CancellationError {
-            return
+            return false
         } catch {
-            guard ownsSession(adapter, epoch: epoch) else { return }
+            guard ownsSession(adapter, epoch: epoch) else { return false }
+            lastFailedCommand = nil
             applyControlError(error)
+            return false
         }
     }
 
-    func select(_ input: TVInput) async {
-        guard let adapter, isForeground, !requiresPairing, connectionState != .connecting else { return }
+    @discardableResult
+    func select(_ input: TVInput) async -> Bool {
+        guard let adapter, isForeground, !requiresPairing, connectionState == .connected, currentCapabilities.contains(.inputSelection) else { return false }
         let epoch = sessionEpoch
 
         do {
@@ -3628,14 +3636,18 @@ final class AppModel {
                 guard let self, self.ownsSession(adapter, epoch: epoch) else { throw CancellationError() }
                 try await adapter.select(input: input)
             }
-            guard ownsSession(adapter, epoch: epoch) else { return }
+            guard ownsSession(adapter, epoch: epoch) else { return false }
             lastControlError = nil
+            lastFailedCommand = nil
             connectionState = .connected
+            return true
         } catch is CancellationError {
-            return
+            return false
         } catch {
-            guard ownsSession(adapter, epoch: epoch) else { return }
+            guard ownsSession(adapter, epoch: epoch) else { return false }
+            lastFailedCommand = nil
             applyControlError(error)
+            return false
         }
     }
 

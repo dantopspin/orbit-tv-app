@@ -1129,3 +1129,17 @@ final class WebSocketLifecycleTests: XCTestCase {
         }
     }
 }
+
+final class TVPairingCodeTests: XCTestCase {
+    func testAndroidPINOnlyAcceptsASCIIHexadecimal() {
+        XCTAssertEqual(TVPairingCode.normalized("a1b-٢Ｃﬀc2d3", length: 6), "A1BC2D")
+    }
+
+    func testFireTVPINOnlyAcceptsASCIIDigits() {
+        XCTAssertEqual(TVPairingCode.normalized("a12٣ 3b45", length: 4, decimalOnly: true), "1234")
+    }
+
+    func testNonPositiveLengthReturnsEmptyCode() {
+        XCTAssertEqual(TVPairingCode.normalized("ABC123", length: -1), "")
+    }
+}

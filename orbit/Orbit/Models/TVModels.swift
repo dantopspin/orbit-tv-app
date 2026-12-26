@@ -236,3 +236,18 @@ struct RemoteFavorite: Identifiable, Codable, Hashable, Sendable {
     let targetID: String
     let name: String
 }
+
+
+// Protocol PINs are ASCII on the wire, not arbitrary Unicode digits.
+enum TVPairingCode {
+    static func normalized(_ value: String, length: Int, decimalOnly: Bool = false) -> String {
+        let bytes: [UInt8] = value.utf8.compactMap { byte in
+            if (48...57).contains(byte) { return byte }
+            guard !decimalOnly else { return nil }
+            if (65...70).contains(byte) { return byte }
+            if (97...102).contains(byte) { return byte - 32 }
+            return nil
+        }
+        return String(decoding: bytes.prefix(max(0, length)), as: UTF8.self)
+    }
+}
