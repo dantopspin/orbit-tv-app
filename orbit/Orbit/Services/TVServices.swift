@@ -250,7 +250,8 @@ final class DeviceStore {
 
     @discardableResult
     func refreshKnownDevices(
-        from discoveredDevices: [TVDevice]
+        from discoveredDevices: [TVDevice],
+        protectedIDs: Set<String> = []
     ) -> Set<String> {
         var endpointChanges: Set<String> = []
         var didChange = false
@@ -263,6 +264,7 @@ final class DeviceStore {
             }
 
             let previous = devices[index]
+            guard !protectedIDs.contains(previous.id) else { continue }
             let merged = merge(
                 previous,
                 with: discovered
@@ -288,6 +290,19 @@ final class DeviceStore {
         }
 
         return endpointChanges
+    }
+
+    /// Only a freshly protocol-identified candidate can enter this path.
+    /// Do not merge names, aliases, capabilities, Free slot or selection.
+    @discardableResult
+    func updateVerifiedEndpoint(savedID: String, candidate: TVDevice) -> Bool {
+        guard let index = devices.firstIndex(where: { $0.id == savedID }),
+              TVReconnectIdentity.matches(expectedID: savedID, platform: devices[index].platform, candidate: candidate),
+              devices[index].host != candidate.host || devices[index].port != candidate.port else { return false }
+        devices[index].host = candidate.host
+        devices[index].port = candidate.port
+        persist()
+        return true
     }
 
     private func matchingIndex(
@@ -710,7 +725,7 @@ enum TVPlatformAvailability {
 
 @MainActor
 enum TVAdapterFactory {
-    static func makeAdapter(for device: TVDevice) -> TVControlling {
+    static func makeAdapter(for device: TVDevice, expectedIdentity: String? = nil) -> TVControlling {
         guard TVPlatformAvailability.isEnabled(device.platform) else {
             return UnsupportedTVAdapter(device: device)
         }
@@ -723,11 +738,11 @@ enum TVAdapterFactory {
             return UnsupportedTVAdapter(device: device)
             #endif
         case .samsung:
-            return SamsungTizenAdapter(device: device)
+            return SamsungTizenAdapter(device: device, expectedIdentity: expectedIdentity)
         case .lgWebOS:
-            return LGWebOSAdapter(device: device)
+            return LGWebOSAdapter(device: device, expectedIdentity: expectedIdentity)
         case .androidTV:
-            return AndroidTVAdapter(device: device)
+            return AndroidTVAdapter(device: device, expectedIdentity: expectedIdentity)
         case .fireTV:
             #if DEBUG
             return FireTVAdapter(device: device)
@@ -2202,6 +2217,9 @@ final class AppModel {
     @ObservationIgnored private let networkMonitorQueue =
         DispatchQueue(label: "Orbit.NetworkMonitor")
     @ObservationIgnored private var reconnectAttempt = 0
+    @ObservationIgnored private var networkAvailable: Bool?
+    @ObservationIgnored private var repairRequiredDeviceID: String?
+    @ObservationIgnored private var lastRecovery: [String: Date] = [:]
     @ObservationIgnored private var isForeground = true
     @ObservationIgnored private var connectingDeviceID: String?
     @ObservationIgnored private var entitlementTask: Task<Void, Never>?
@@ -2317,12 +2335,9 @@ final class AppModel {
         networkMonitor.pathUpdateHandler = {
             [weak self] path in
 
-            guard path.status == .satisfied else {
-                return
-            }
-
+            let available = path.status == .satisfied
             Task { @MainActor [weak self] in
-                self?.networkBecameAvailable()
+                self?.networkAvailabilityChanged(available)
             }
         }
         networkMonitor.start(queue: networkMonitorQueue)
@@ -2334,7 +2349,10 @@ final class AppModel {
 
             let movedDeviceIDs =
                 self.deviceStore.refreshKnownDevices(
-                    from: discoveredDevices
+                    from: discoveredDevices,
+                    protectedIDs: Set(self.pairedHistoryIDs).union(
+                        self.deviceStore.devices.filter { self.expectedIdentity(for: $0) != nil }.map(\.id)
+                    )
                 )
 
             guard let currentID =
@@ -2672,6 +2690,8 @@ final class AppModel {
     /// suppression.
     func connectFromUserAction() {
         clearAutoConnectSuppression()
+        repairRequiredDeviceID = nil
+        if let id = currentDevice?.id { lastRecovery.removeValue(forKey: id) }
         connect()
     }
 
@@ -2785,6 +2805,18 @@ final class AppModel {
         selectionRequest += 1
         let request = selectionRequest
         let epoch = sessionEpoch
+        if let saved = deviceStore.devices.first(where: {
+            expectedIdentity(for: $0) != nil && deviceStore.matchesStoredDevice(device, id: $0.id)
+        }), saved.host != device.host,
+           let expected = expectedIdentity(for: saved) {
+            let identified = await TVReconnectDiscovery.identify(candidate: device, expectedID: expected)
+            guard !Task.isCancelled, sessionEpoch == epoch, selectionRequest == request else { return false }
+            if let identified {
+                deviceStore.updateVerifiedEndpoint(savedID: saved.id, candidate: identified)
+            }
+            return select(deviceStore.devices.first(where: { $0.id == saved.id }) ?? saved)
+        }
+
         if purchases.isPremium {
             return select(device)
         }
@@ -2848,6 +2880,12 @@ final class AppModel {
                 return false
             }
 
+            if identified.id == freeID {
+                deviceStore.updateVerifiedEndpoint(savedID: freeID, candidate: identified)
+                if let saved = deviceStore.devices.first(where: { $0.id == freeID }) {
+                    return select(saved)
+                }
+            }
             return select(identified)
         }
 
@@ -2858,7 +2896,18 @@ final class AppModel {
     }
 
     @discardableResult
-    func select(_ device: TVDevice) -> Bool {
+    func select(_ candidate: TVDevice) -> Bool {
+        // A matching discovery alias is useful for selection, not proof
+        // that the candidate's endpoint belongs to a saved paired TV.
+        let device: TVDevice
+        if let saved = deviceStore.devices.first(where: {
+            expectedIdentity(for: $0) != nil &&
+                deviceStore.matchesStoredDevice(candidate, id: $0.id)
+        }) {
+            device = saved
+        } else {
+            device = candidate
+        }
         pendingFreeVerification = nil
         pendingProCandidate = nil
         reconnectAttempt = 0
@@ -2913,9 +2962,7 @@ final class AppModel {
         }
 
         let replacement =
-            TVAdapterFactory.makeAdapter(
-                for: selectedDevice
-            )
+            makeSessionAdapter(for: selectedDevice)
         adapter = replacement
         connectionState = .connecting
         currentCapabilities =
@@ -3161,8 +3208,32 @@ final class AppModel {
         return true
     }
 
+    private func expectedIdentity(for device: TVDevice) -> String? {
+        guard let identity = TVReconnectIdentity.expectedID(for: device) else { return nil }
+        if device.platform == .androidTV || pairedHistoryIDs.contains(device.id) {
+            return identity
+        }
+        switch device.platform {
+        case .samsung where SamsungTizenAdapter.hasStoredCredential(for: device): return identity
+        case .lgWebOS where LGWebOSAdapter.hasStoredCredential(for: device): return identity
+        default: return nil
+        }
+    }
+
+    private func makeSessionAdapter(for device: TVDevice) -> TVControlling {
+        TVAdapterFactory.makeAdapter(for: device, expectedIdentity: expectedIdentity(for: device))
+    }
+
     func connect() {
         guard isForeground, !autoConnectSuppressed, pairingAttempt == nil else { return }
+        if let id = currentDevice?.id, repairRequiredDeviceID == id { return }
+        guard networkAvailable != false else {
+            if currentDevice != nil {
+                connectionState = .unavailable
+                lastControlError = "Waiting for network. Orbit will reconnect when the network returns."
+            }
+            return
+        }
         guard purchases.entitlementsResolved else {
             entitlementTask?.cancel()
             entitlementTask = Task { @MainActor [weak self] in
@@ -3195,12 +3266,14 @@ final class AppModel {
         }
 
         connectTask?.cancel()
+        reconnectTask?.cancel()
+        reconnectTask = nil
         eventTask?.cancel()
         invalidateSession()
 
-        if adapter?.device.id != device.id {
+        if adapter?.device.id != device.id || expectedIdentity(for: device) != nil {
             let previousAdapter = adapter
-            let replacement = TVAdapterFactory.makeAdapter(for: device)
+            let replacement = makeSessionAdapter(for: device)
             adapter = replacement
 
             Task {
@@ -3278,6 +3351,21 @@ final class AppModel {
                     return
                 }
 
+                if let expected = self.expectedIdentity(for: device),
+                   self.deviceStore.devices.contains(where: { $0.id == deviceID }),
+                   self.networkAvailable != false,
+                   self.shouldSearchForEndpoint(error: error, deviceID: deviceID) {
+                    if let recovered = await TVReconnectDiscovery.find(saved: device, expectedID: expected),
+                       self.ownsSession(adapter, epoch: epoch),
+                       self.currentDevice?.id == deviceID,
+                       self.deviceStore.updateVerifiedEndpoint(savedID: deviceID, candidate: recovered) {
+                        self.refreshSelection()
+                        return
+                    }
+                    guard self.ownsSession(adapter, epoch: epoch),
+                          self.currentDevice?.id == deviceID else { return }
+                }
+
                 self.connectionState = .unavailable
                 self.currentCapabilities =
                     self.currentDevice?.capabilities ??
@@ -3297,9 +3385,10 @@ final class AppModel {
                     case .rejected(let status, _):
                         shouldRetry = status.map { $0 >= 500 } ?? false
 
-                    case .permissionDenied,
-                         .unsupported,
-                         .invalidResponse:
+                    case .permissionDenied:
+                        self.repairRequiredDeviceID = deviceID
+                        shouldRetry = false
+                    case .unsupported, .invalidResponse:
                         shouldRetry = false
                     }
                 } else {
@@ -3333,6 +3422,8 @@ final class AppModel {
 
         let shouldReconnect =
             !autoConnectSuppressed &&
+            networkAvailable != false &&
+            repairRequiredDeviceID != currentDevice?.id &&
             (wasBackgrounded ||
             connectionState == .connecting ||
             connectionState == .unavailable)
@@ -3400,7 +3491,9 @@ final class AppModel {
             return
         }
 
-        connectionState = .connecting
+        if networkAvailable != false, repairRequiredDeviceID != currentDevice?.id {
+            connectionState = .connecting
+        }
 
         let previous = backgroundDisconnect
         backgroundDisconnect = Task {
@@ -3710,12 +3803,15 @@ final class AppModel {
         invalidateSession()
 
         let previousAdapter = adapter
-        let replacement = currentDevice.map(TVAdapterFactory.makeAdapter)
+        let replacement = currentDevice.map { makeSessionAdapter(for: $0) }
         adapter = replacement
-        connectionState = autoConnectSuppressed ? .unavailable : .connecting
+        connectionState = autoConnectSuppressed || networkAvailable == false ||
+            (repairRequiredDeviceID != nil && repairRequiredDeviceID == currentDevice?.id) ? .unavailable : .connecting
         currentCapabilities = currentDevice?.capabilities ?? []
         pairingRequirement = .none
-        lastControlError = nil
+        if repairRequiredDeviceID == nil || repairRequiredDeviceID != currentDevice?.id {
+            lastControlError = nil
+        }
 
         Task { @MainActor [weak self, previousAdapter, replacement] in
             await previousAdapter?.disconnect()
@@ -3778,9 +3874,19 @@ final class AppModel {
 
         case .pairingRevoked(let message):
             reconnectTask?.cancel()
+            reconnectTask = nil
+            repairRequiredDeviceID = deviceID
+            eventTask?.cancel()
+            eventTask = nil
+            invalidateSession()
             connectionState = .unavailable
             lastControlError = message ??
                 "Your TV removed Orbit. Tap Reconnect and choose Allow on the TV."
+            let previous = backgroundDisconnect
+            backgroundDisconnect = Task {
+                await previous?.value
+                await adapter.disconnect()
+            }
         }
     }
 
@@ -3788,8 +3894,9 @@ final class AppModel {
         adapter: TVControlling,
         deviceID: String
     ) {
-        guard isForeground,
-              !requiresPairing else {
+        guard isForeground, networkAvailable != false,
+              repairRequiredDeviceID != deviceID,
+              !autoConnectSuppressed, !requiresPairing else {
             return
         }
 
@@ -3800,7 +3907,7 @@ final class AppModel {
             reconnectAttempt,
             delays.count - 1
         )
-        let delay = delays[index]
+        let delay = Double(delays[index]) * Double.random(in: 0.85...1.0)
         reconnectAttempt = min(
             reconnectAttempt + 1,
             delays.count - 1
@@ -3809,12 +3916,13 @@ final class AppModel {
         reconnectTask = Task { @MainActor [weak self, adapter] in
             try? await Task.sleep(
                 nanoseconds:
-                    delay * 1_000_000_000
+                    UInt64(delay * 1_000_000_000)
             )
 
             guard !Task.isCancelled,
                   let self,
-                  self.isForeground,
+                  self.isForeground, self.networkAvailable != false,
+                  self.repairRequiredDeviceID != deviceID,
                   self.adapter === adapter,
                   self.currentDevice?.id == deviceID,
                   !self.requiresPairing,
@@ -3827,11 +3935,55 @@ final class AppModel {
         }
     }
 
+    private func shouldSearchForEndpoint(error: Error, deviceID: String) -> Bool {
+        if let error = error as? TVControlError {
+            switch error {
+            case .transport, .unreachable, .permissionDenied: break
+            default: return false
+            }
+        }
+        let now = Date()
+        if let previous = lastRecovery[deviceID], now.timeIntervalSince(previous) < 30 { return false }
+        lastRecovery[deviceID] = now
+        return true
+    }
+
+    private func networkAvailabilityChanged(_ available: Bool) {
+        guard networkAvailable != available else { return }
+        networkAvailable = available
+        if available {
+            lastRecovery.removeAll()
+            networkBecameAvailable()
+            return
+        }
+        guard currentDevice != nil else { return }
+        connectTask?.cancel()
+        connectTask = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        eventTask?.cancel()
+        eventTask = nil
+        connectingDeviceID = nil
+        invalidateSession()
+        pairingRequirement = .none
+        connectionState = .unavailable
+        if !autoConnectSuppressed, repairRequiredDeviceID != currentDevice?.id {
+            lastControlError = "Waiting for network. Orbit will reconnect when the network returns."
+        }
+        let previous = backgroundDisconnect
+        let activeAdapter = adapter
+        backgroundDisconnect = Task {
+            await previous?.value
+            await activeAdapter?.disconnect()
+        }
+    }
+
     private func networkBecameAvailable() {
         guard isForeground,
               currentDevice != nil,
               connectionState == .unavailable,
               !requiresPairing,
+              repairRequiredDeviceID != currentDevice?.id,
               !autoConnectSuppressed else {
             return
         }

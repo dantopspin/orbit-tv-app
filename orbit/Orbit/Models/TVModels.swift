@@ -251,3 +251,46 @@ enum TVPairingCode {
         return String(decoding: bytes.prefix(max(0, length)), as: UTF8.self)
     }
 }
+
+
+// Reconnect only accepts the same canonical protocol identity, never an
+// address, Bonjour friendly name or discovery alias.
+enum TVReconnectIdentity {
+    static func expectedID(for device: TVDevice) -> String? {
+        let prefix: String
+        switch device.platform {
+        case .samsung: prefix = "samsung-"
+        case .lgWebOS: prefix = "lg-"
+        case .androidTV: prefix = "androidtv-"
+        default: return nil
+        }
+        guard device.id.hasPrefix(prefix) else { return nil }
+        let suffix = String(device.id.dropFirst(prefix.count))
+        guard !suffix.isEmpty, suffix.lowercased() != device.host.lowercased() else { return nil }
+        if device.platform == .androidTV {
+            guard suffix.count == 32,
+                  suffix.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        } else {
+            // Old manual candidates may still contain a previous IP.
+            if suffix.contains(":") && !suffix.hasPrefix("uuid:") { return nil }
+            if suffix.split(separator: ".").count == 4,
+               suffix.split(separator: ".").allSatisfy({ UInt8($0) != nil }) { return nil }
+        }
+        return device.id
+    }
+
+    static func matches(expectedID: String, platform: TVPlatform, candidate: TVDevice) -> Bool {
+        candidate.platform == platform && candidate.id == expectedID &&
+            self.expectedID(for: candidate) == expectedID
+    }
+}
+
+
+enum TVEndpointAddress {
+    /// RFC 3986 URL authority syntax; keep stored hosts unchanged.
+    /// Scoped literals are intentionally not advertised as supported.
+    static func urlHost(_ host: String) -> String {
+        if host.hasPrefix("["), host.hasSuffix("]") { return host }
+        return host.contains(":") ? "[\(host)]" : host
+    }
+}

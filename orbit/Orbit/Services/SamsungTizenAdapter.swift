@@ -4,6 +4,7 @@ import Security
 @MainActor
 final class SamsungTizenAdapter: NSObject, TVControlling {
     private(set) var device: TVDevice
+    private let expectedIdentity: String?
 
     private static let appName = "Orbit"
     private static let restPort = 8001
@@ -37,8 +38,9 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         }
     }
 
-    init(device: TVDevice) {
+    init(device: TVDevice, expectedIdentity: String? = nil) {
         self.device = device
+        self.expectedIdentity = expectedIdentity
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 2.5
@@ -55,7 +57,10 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
 
     func identify() async throws -> TVDevice {
         let metadata = try await fetchMetadata()
-        return resolvedDevice(from: metadata)
+        guard metadata.stableID?.isEmpty == false else { throw TVControlError.invalidResponse }
+        let identified = resolvedDevice(from: metadata)
+        guard TVReconnectIdentity.expectedID(for: identified) != nil else { throw TVControlError.invalidResponse }
+        return identified
     }
 
     func connect() async throws -> TVConnectionInfo {
@@ -68,34 +73,24 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         guard connectionGeneration == generation else { throw CancellationError() }
         self.metadata = metadata
 
-        let previousDeviceID = device.id
-        device = resolvedDevice(from: metadata)
+        let identified = resolvedDevice(from: metadata)
+        guard metadata.stableID?.isEmpty == false,
+              TVReconnectIdentity.expectedID(for: identified) != nil else {
+            throw TVControlError.transport("Samsung TV did not return a stable device identity.")
+        }
+        if let expectedIdentity {
+            guard let stableID = metadata.stableID, !stableID.isEmpty,
+                  identified.id == expectedIdentity else {
+                throw TVControlError.transport("The saved Samsung TV could not be verified at this address.")
+            }
+        }
+        device = identified
 
-        var storedCredential = try? PairingCredentialStore.load(
+        let storedCredential = try? PairingCredentialStore.load(
             SamsungCredential.self,
             platform: .samsung,
             deviceID: device.id
         )
-
-        if storedCredential == nil,
-           previousDeviceID != device.id,
-           let legacyCredential = try? PairingCredentialStore.load(
-               SamsungCredential.self,
-               platform: .samsung,
-               deviceID: previousDeviceID
-           ) {
-            storedCredential = legacyCredential
-
-            try? PairingCredentialStore.save(
-                legacyCredential,
-                platform: .samsung,
-                deviceID: device.id
-            )
-            PairingCredentialStore.remove(
-                platform: .samsung,
-                deviceID: previousDeviceID
-            )
-        }
 
         let url = try remoteURL(
             token: storedCredential?.token
@@ -133,7 +128,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         transport.start()
 
         let data = try await transport.nextEvent(
-            timeout: 60
+            timeout: storedCredential == nil ? 60 : 8
         )
         try Task.checkCancellation()
         guard connectionGeneration == generation, self.transport === transport else {
@@ -146,6 +141,9 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             self.transport = nil
 
             if envelope.event == "ms.channel.unauthorized" {
+                if expectedIdentity == device.id, storedCredential != nil {
+                    PairingCredentialStore.remove(platform: .samsung, deviceID: device.id)
+                }
                 throw TVControlError.permissionDenied(
                     "Orbit was blocked on your Samsung TV. On the TV, open Settings → General (or General & Privacy) → External Device Manager → Device Connection Manager → Device List, remove Orbit, then tap Reconnect and choose Allow."
                 )
@@ -279,7 +277,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     private func fetchMetadata() async throws -> SamsungTVMetadata {
         guard let url = URL(
             string:
-                "http://\(device.host):\(Self.restPort)/api/v2/"
+                "http://\(TVEndpointAddress.urlHost(device.host)):\(Self.restPort)/api/v2/"
         ) else {
             throw TVControlError.invalidResponse
         }
@@ -358,10 +356,10 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     private func remoteURL(
         token: String?
     ) throws -> URL {
-        var components = URLComponents()
-        components.scheme = "wss"
-        components.host = device.host
-        components.port = device.port ?? Self.securePort
+        guard var components = URLComponents(string:
+            "wss://\(TVEndpointAddress.urlHost(device.host)):\(device.port ?? Self.securePort)") else {
+            throw TVControlError.invalidResponse
+        }
         components.path =
             "/api/v2/channels/samsung.remote.control"
 

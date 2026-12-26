@@ -417,3 +417,64 @@ enum TVBonjourScanner {
         return identified
     }
 }
+
+
+/// A narrow, read-only scan for the current saved TV. The normal
+/// discovery UI and Free/Pro selection flow remain separate.
+enum TVReconnectDiscovery {
+    @MainActor
+    static func identify(candidate: TVDevice, expectedID: String) async -> TVDevice? {
+        guard !Task.isCancelled else { return nil }
+        let identified: TVDevice?
+        // Use an address-derived provisional input so the Samsung adapter
+        // cannot return a supplied canonical ID when metadata omits identity.
+        var probe = candidate
+        switch candidate.platform {
+        case .samsung:
+            probe.id = "samsung-\(candidate.host)"
+            identified = try? await SamsungTizenAdapter(device: probe).identify()
+        case .lgWebOS:
+            probe.id = "lg-\(candidate.host)"
+            identified = try? await LGWebOSAdapter(device: probe).identify()
+        case .androidTV:
+            probe.id = "androidtv-\(candidate.host)"
+            identified = try? await AndroidTVAdapter(device: probe).identifyForSelection()
+        default: return nil
+        }
+        guard let identified, !Task.isCancelled,
+              TVReconnectIdentity.matches(expectedID: expectedID, platform: candidate.platform, candidate: identified) else { return nil }
+        return identified
+    }
+
+    static func find(saved: TVDevice, expectedID: String) async -> TVDevice? {
+        guard !Task.isCancelled else { return nil }
+        switch saved.platform {
+        case .samsung, .lgWebOS:
+            let devices = await TVBonjourScanner.scan(timeout: 3)
+            return devices.first {
+                $0.host != saved.host &&
+                    TVReconnectIdentity.matches(expectedID: expectedID, platform: saved.platform, candidate: $0)
+            }
+        case .androidTV:
+            let devices = await AndroidTVBonjourScanner.scan(timeout: 3)
+            guard !Task.isCancelled else { return nil }
+            let candidates = devices.filter { $0.host != saved.host }.prefix(4)
+            return await withTaskGroup(of: TVDevice?.self) { group in
+                for candidate in candidates {
+                    group.addTask {
+                        await identify(candidate: candidate, expectedID: expectedID)
+                    }
+                }
+                for await candidate in group {
+                    if let candidate, !Task.isCancelled {
+                        group.cancelAll()
+                        return candidate
+                    }
+                }
+                return nil
+            }
+        default:
+            return nil
+        }
+    }
+}
