@@ -96,7 +96,8 @@ final class JSONWebSocketTransport {
     }
 
     func sendJSONObject(
-        _ object: [String: Any]
+        _ object: [String: Any],
+        timeout: TimeInterval? = nil
     ) async throws {
         try Task.checkCancellation()
         guard let webSocketTask else {
@@ -115,9 +116,17 @@ final class JSONWebSocketTransport {
         }
 
         do {
-            try await webSocketTask.send(
-                .string(string)
-            )
+            if let timeout {
+                let gate = AdapterCallbackGate<Void>()
+                try await gate.wait {
+                    gate.fail(after: timeout, with: TVControlError.unreachable)
+                    webSocketTask.send(.string(string)) { error in
+                        if let error { gate.fail(error) } else { gate.succeed(()) }
+                    }
+                }
+            } else {
+                try await webSocketTask.send(.string(string))
+            }
             try Task.checkCancellation()
             guard self.webSocketTask === webSocketTask else { throw CancellationError() }
         } catch {

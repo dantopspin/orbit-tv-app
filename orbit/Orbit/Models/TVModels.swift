@@ -154,7 +154,18 @@ struct TVInput: Identifiable, Hashable, Sendable {
     var name: String
 }
 
+struct TVLiveState: Equatable, Sendable {
+    var volume: Int?
+    var muted: Bool?
+    var foregroundAppID: String?
+    var soundOutput: String?
+    var powerState: TVConnectionState?
+    var apps: [TVApp]?
+    var inputs: [TVInput]?
+}
+
 enum TVAdapterEvent: Equatable, Sendable {
+    case liveStateChanged(TVLiveState)
     case disconnected(message: String?)
     case powerStateChanged(TVConnectionState)
     case pairingRevoked(message: String?)

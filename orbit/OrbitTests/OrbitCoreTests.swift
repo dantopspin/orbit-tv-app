@@ -1237,3 +1237,72 @@ final class TVEndpointAddressTests: XCTestCase {
         XCTAssertNotNil(URL(string: "wss://\(TVEndpointAddress.urlHost("2001:db8::1")):3001"))
     }
 }
+
+
+final class LGStateReducerTests: XCTestCase {
+    func testVolumeSupportsNestedAndLegacyPayloadsAndPreservesOtherFields() {
+        var state = TVLiveState()
+        XCTAssertTrue(LGStateReducer.apply(.volume, payload: ["volumeStatus": ["volume": 27, "muteStatus": true]], to: &state))
+        XCTAssertEqual(state.volume, 27)
+        XCTAssertEqual(state.muted, true)
+        XCTAssertTrue(LGStateReducer.apply(.volume, payload: ["volume": 42], to: &state))
+        XCTAssertEqual(state.volume, 42)
+        XCTAssertEqual(state.muted, true)
+        XCTAssertFalse(LGStateReducer.apply(.volume, payload: ["volume": 101], to: &state))
+        XCTAssertTrue(LGStateReducer.apply(.mute, payload: ["mute": false], to: &state))
+        XCTAssertEqual(state.muted, false)
+    }
+
+    func testOptionalPermissionFailureDoesNotApplyPayloadOrEraseUnrelatedState() {
+        var state = TVLiveState()
+        state.volume = 25
+        state.apps = [TVApp(id: "app", name: "App")]
+        XCTAssertFalse(LGStateReducer.apply(.apps, payload: ["returnValue": false, "launchPoints": []], to: &state))
+        XCTAssertEqual(state.apps?.count, 1)
+        XCTAssertTrue(LGStateReducer.clear(.apps, state: &state))
+        XCTAssertNil(state.apps)
+        XCTAssertEqual(state.volume, 25)
+    }
+
+    func testPowerAndForegroundUpdatesAreIndependent() {
+        var state = TVLiveState()
+        XCTAssertTrue(LGStateReducer.apply(.power, payload: ["state": "Active Standby"], to: &state))
+        XCTAssertEqual(state.powerState, .off)
+        XCTAssertTrue(LGStateReducer.apply(.foreground, payload: ["appId": "example.app"], to: &state))
+        XCTAssertEqual(state.foregroundAppID, "example.app")
+        XCTAssertEqual(state.powerState, .off)
+        XCTAssertFalse(LGStateReducer.apply(.power, payload: ["state": "Unknown"], to: &state))
+        XCTAssertTrue(LGStateReducer.apply(.power, payload: ["state": "Active"], to: &state))
+        XCTAssertEqual(state.powerState, .connected)
+    }
+
+    func testFullListAndPartialUpdateCacheInvalidation() {
+        var state = TVLiveState()
+        XCTAssertTrue(LGStateReducer.apply(.apps, payload: ["launchPoints": [["id": "a", "title": "A"]]], to: &state))
+        XCTAssertEqual(state.apps, [TVApp(id: "a", name: "A")])
+        XCTAssertTrue(LGStateReducer.apply(.apps, payload: ["change": "updated"], to: &state))
+        XCTAssertNil(state.apps)
+        XCTAssertTrue(LGStateReducer.apply(.inputs, payload: ["devices": [["id": "HDMI_1", "label": "HDMI 1"]]], to: &state))
+        XCTAssertEqual(state.inputs, [TVInput(id: "HDMI_1", name: "HDMI 1")])
+    }
+}
+
+final class NativePressLedgerTests: XCTestCase {
+    func testDuplicatePressAndReleaseTracking() {
+        var ledger = NativePressLedger()
+        XCTAssertTrue(ledger.begin(.up))
+        XCTAssertFalse(ledger.begin(.up))
+        XCTAssertTrue(ledger.contains(.up))
+        ledger.released(.up)
+        XCTAssertFalse(ledger.contains(.up))
+        XCTAssertTrue(ledger.begin(.up))
+    }
+
+    func testTeardownDrainsAttemptedPressesExactlyOnce() {
+        var ledger = NativePressLedger()
+        XCTAssertTrue(ledger.begin(.left))
+        XCTAssertTrue(ledger.begin(.volumeUp))
+        XCTAssertEqual(ledger.drain(), [.left, .volumeUp])
+        XCTAssertTrue(ledger.drain().isEmpty)
+    }
+}

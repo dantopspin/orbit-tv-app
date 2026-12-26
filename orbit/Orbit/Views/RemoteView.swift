@@ -3,6 +3,7 @@ import UIKit
 
 struct DPadView: View {
     let onCommand: (RemoteCommand, Bool) -> Void
+    var onHold: ((RemoteCommand, UUID, Bool) -> Void)? = nil
 
     var body: some View {
         GeometryReader { proxy in
@@ -21,13 +22,13 @@ struct DPadView: View {
                         height: size * 0.39
                     )
 
-                DirectionButton(systemName: "chevron.up", command: .up, onCommand: onCommand)
+                DirectionButton(systemName: "chevron.up", command: .up, onCommand: onCommand, onHold: onHold)
                     .offset(y: -radius)
-                DirectionButton(systemName: "chevron.down", command: .down, onCommand: onCommand)
+                DirectionButton(systemName: "chevron.down", command: .down, onCommand: onCommand, onHold: onHold)
                     .offset(y: radius)
-                DirectionButton(systemName: "chevron.left", command: .left, onCommand: onCommand)
+                DirectionButton(systemName: "chevron.left", command: .left, onCommand: onCommand, onHold: onHold)
                     .offset(x: -radius)
-                DirectionButton(systemName: "chevron.right", command: .right, onCommand: onCommand)
+                DirectionButton(systemName: "chevron.right", command: .right, onCommand: onCommand, onHold: onHold)
                     .offset(x: radius)
 
                 Button {
@@ -55,6 +56,7 @@ private struct DirectionButton: View {
     let systemName: String
     let command: RemoteCommand
     let onCommand: (RemoteCommand, Bool) -> Void
+    var onHold: ((RemoteCommand, UUID, Bool) -> Void)? = nil
 
     private var accessibilityName: String {
         switch command {
@@ -70,7 +72,8 @@ private struct DirectionButton: View {
         RepeatableRemoteButton(
             action: { isRepeat in
                 onCommand(command, isRepeat)
-            }
+            },
+            hold: onHold.map { handler in { token, pressed in handler(command, token, pressed) } }
         ) {
             Image(systemName: systemName)
                 .font(.system(size: 17, weight: .semibold))
@@ -85,16 +88,19 @@ private struct DirectionButton: View {
 
 private struct RepeatableRemoteButton<Label: View>: View {
     let action: (Bool) -> Void
+    var hold: ((UUID, Bool) -> Void)? = nil
     @ViewBuilder let label: () -> Label
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var repeatTask: Task<Void, Never>?
+    @State private var releaseHold: (() -> Void)?
     @State private var didRepeat = false
+    @State private var cancelledByDrag = false
     @State private var resetSuppressionTask: Task<Void, Never>?
 
     var body: some View {
         Button {
-            guard !didRepeat else { return }
+            guard !didRepeat, !cancelledByDrag else { return }
             action(false)
         } label: {
             label()
@@ -103,26 +109,55 @@ private struct RepeatableRemoteButton<Label: View>: View {
             minimumDuration: 0.34,
             maximumDistance: 44
         ) {
+            guard !cancelledByDrag else { return }
             resetSuppressionTask?.cancel()
             didRepeat = true
-            beginRepeating()
+            if let hold {
+                let token = UUID()
+                releaseHold = { hold(token, false) }
+                hold(token, true)
+            } else {
+                beginRepeating()
+            }
         } onPressingChanged: { isPressing in
             if !isPressing {
                 endRepeating()
             }
         }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 44)
+                .onChanged { _ in
+                    if didRepeat {
+                        cancelledByDrag = true
+                        releaseNativeHold()
+                        repeatTask?.cancel()
+                        repeatTask = nil
+                    }
+                }
+                .onEnded { _ in
+                    if cancelledByDrag { endRepeating() }
+                }
+        )
         .onDisappear { stopRepeating() }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { stopRepeating() }
         }
     }
 
+    private func releaseNativeHold() {
+        let release = releaseHold
+        releaseHold = nil
+        release?()
+    }
+
     private func stopRepeating() {
+        releaseNativeHold()
         repeatTask?.cancel()
         repeatTask = nil
         resetSuppressionTask?.cancel()
         resetSuppressionTask = nil
         didRepeat = false
+        cancelledByDrag = false
     }
 
     private func beginRepeating() {
@@ -146,10 +181,11 @@ private struct RepeatableRemoteButton<Label: View>: View {
     }
 
     private func endRepeating() {
+        releaseNativeHold()
         repeatTask?.cancel()
         repeatTask = nil
 
-        guard didRepeat else { return }
+        guard didRepeat || cancelledByDrag else { return }
 
         // Keep suppression alive through the Button release callback so a
         // long press does not generate an extra discrete tap on release.
@@ -160,6 +196,7 @@ private struct RepeatableRemoteButton<Label: View>: View {
             )
             guard !Task.isCancelled else { return }
             didRepeat = false
+            cancelledByDrag = false
         }
     }
 }
@@ -200,6 +237,9 @@ struct RoundRemoteButton: View {
 
 struct VolumePill: View {
     let onCommand: (RemoteCommand, Bool) -> Void
+    var onHold: ((RemoteCommand, UUID, Bool) -> Void)? = nil
+    var volume: Int? = nil
+    var muted: Bool? = nil
 
     var body: some View {
         HStack(spacing: 0) {
@@ -209,15 +249,17 @@ struct VolumePill: View {
                 repeats: true,
                 action: { isRepeat in
                     onCommand(.volumeDown, isRepeat)
-                }
+                },
+                hold: onHold.map { handler in { token, pressed in handler(.volumeDown, token, pressed) } }
             )
             SegmentButton(
-                systemName: "speaker.slash.fill",
-                accessibilityLabel: "Mute",
+                systemName: muted == false ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                accessibilityLabel: muted == true ? "Unmute" : "Mute",
                 repeats: false,
                 action: { _ in
                     onCommand(.mute, false)
-                }
+                },
+                value: volume.map { "\($0)%" }
             )
             SegmentButton(
                 systemName: "plus",
@@ -225,7 +267,8 @@ struct VolumePill: View {
                 repeats: true,
                 action: { isRepeat in
                     onCommand(.volumeUp, isRepeat)
-                }
+                },
+                hold: onHold.map { handler in { token, pressed in handler(.volumeUp, token, pressed) } }
             )
         }
         .frame(height: OrbitDesign.primaryButtonHeight)
@@ -280,12 +323,15 @@ private struct SegmentButton: View {
     let accessibilityLabel: String
     let repeats: Bool
     let action: (Bool) -> Void
+    var hold: ((UUID, Bool) -> Void)? = nil
+    var value: String? = nil
 
     var body: some View {
         Group {
             if repeats {
                 RepeatableRemoteButton(
-                    action: action
+                    action: action,
+                    hold: hold
                 ) {
                     segmentLabel
                 }
@@ -300,15 +346,19 @@ private struct SegmentButton: View {
         .buttonStyle(OrbitPressStyle(cornerRadius: 24))
         .foregroundStyle(.primary)
         .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(value ?? "")
     }
 
     private var segmentLabel: some View {
-        Image(systemName: systemName)
-            .font(.system(size: 17, weight: .semibold))
-            .frame(
-                maxWidth: .infinity,
-                maxHeight: .infinity
-            )
+        VStack(spacing: 2) {
+            Image(systemName: systemName)
+                .font(.system(size: 17, weight: .semibold))
+            if let value {
+                Text(value).font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -1070,7 +1120,8 @@ struct RemoteView: View {
                                     command,
                                     isRepeat: isRepeat
                                 )
-                            }
+                            },
+                            onHold: appModel.supportsNativeRemoteHold ? appModel.nativeHold : nil
                         )
                     }
                 }
@@ -1126,7 +1177,10 @@ struct RemoteView: View {
                                 command,
                                 isRepeat: isRepeat
                             )
-                        }
+                        },
+                        onHold: appModel.supportsNativeRemoteHold ? appModel.nativeHold : nil,
+                        volume: appModel.liveTVState.volume,
+                        muted: appModel.liveTVState.muted
                     )
                 }
 
@@ -1319,9 +1373,11 @@ struct RemoteView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            appModel.releaseAllNativeHolds()
             dismissControlErrorToast()
         }
         .onChange(of: appModel.currentDevice?.id) { _, _ in
+            appModel.releaseAllNativeHolds()
             dismissControlErrorToast()
         }
         .onChange(of: appModel.purchases.isPremium) { _, premium in

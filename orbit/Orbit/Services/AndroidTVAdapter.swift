@@ -22,6 +22,7 @@ final class AndroidTVAdapter: TVControlling {
     private var remoteManager: RemoteManager?
     private var pairingExpiryTask: Task<Void, Never>?
     private var remoteGeneration = 0
+    private var pressed = NativePressLedger()
     private var lifecycleGeneration = 0
     private var cancelPairingWait: (() -> Void)?
     private var cancelRemoteWait: (() -> Void)?
@@ -146,9 +147,23 @@ final class AndroidTVAdapter: TVControlling {
         pairingManager = nil
 
         remoteGeneration += 1
-        remoteManager?.stateChanged = nil
-        remoteManager?.disconnect()
+        let oldManager = remoteManager
         remoteManager = nil
+        oldManager?.stateChanged = nil
+        let held = pressed.drain()
+        if let oldManager {
+            for command in held {
+                if let key = try? key(for: command) {
+                    try? sendKeyFrame(KeyPress(key, .END_LONG), using: oldManager)
+                }
+            }
+            // The pinned package sends asynchronously without an ACK.
+            // Give queued releases a short opportunity to flush.
+            if !held.isEmpty {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+            }
+            oldManager.disconnect()
+        }
     }
 
     func pairingRequirement() async throws -> TVPairingRequirement {
@@ -339,42 +354,33 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     func send(_ command: RemoteCommand) async throws {
-        guard let manager = remoteManager else {
-            throw TVControlError.unreachable
-        }
-
-        manager.send(
-            KeyPress(
-                try key(for: command),
-                .SHORT
-            )
-        )
+        guard let manager = remoteManager else { throw TVControlError.unreachable }
+        try sendKeyFrame(KeyPress(try key(for: command), .SHORT), using: manager)
     }
 
     func beginPress(_ command: RemoteCommand) async throws {
-        guard let manager = remoteManager else {
-            throw TVControlError.unreachable
-        }
-
-        manager.send(
-            KeyPress(
-                try key(for: command),
-                .START_LONG
-            )
-        )
+        guard let manager = remoteManager else { throw TVControlError.unreachable }
+        let key = try key(for: command)
+        guard pressed.begin(command) else { return }
+        try sendKeyFrame(KeyPress(key, .START_LONG), using: manager)
     }
 
     func endPress(_ command: RemoteCommand) async throws {
-        guard let manager = remoteManager else {
-            throw TVControlError.unreachable
-        }
+        guard pressed.contains(command) else { return }
+        guard let manager = remoteManager else { throw TVControlError.unreachable }
+        try sendKeyFrame(KeyPress(try key(for: command), .END_LONG), using: manager)
+        pressed.released(command)
+    }
 
-        manager.send(
-            KeyPress(
-                try key(for: command),
-                .END_LONG
-            )
-        )
+    private func sendKeyFrame(_ press: KeyPress, using manager: RemoteManager) throws {
+        let payload = press.data
+        // A key message is much shorter than a one-byte varint limit.
+        // Submit prefix + payload in one write instead of the pinned
+        // package's two asynchronous writes, which could interleave.
+        guard payload.count < 128 else { throw TVControlError.invalidResponse }
+        var frame = Data([UInt8(payload.count)])
+        frame.append(payload)
+        manager.send(frame)
     }
 
     func send(text: String) async throws {

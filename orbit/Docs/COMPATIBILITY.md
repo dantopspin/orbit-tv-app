@@ -65,3 +65,26 @@ Orbit contains an experimental Fire TV interoperability adapter based on communi
 ## Out of 1.0 scope
 
 VIDAA, Vizio, Philips and Apple TV are not part of the 1.0 release scope.
+
+
+## Optional LG live state and native holds
+
+LG registers independent, optional SSAP subscriptions for power, volume,
+mute, foreground app, sound output, launch points and external inputs.
+The remote is available without these subscriptions; unsupported/denied
+subscriptions do not invalidate the client key. State is held only for the
+current connection. The volume control reflects observed volume and mute
+when available; app and input lists use a full subscribed snapshot or the
+existing explicit request. Firmware-specific response shapes require
+physical-TV validation.
+
+Samsung and Android TV D-pad/volume long presses use the native press/release
+protocol after the hold threshold. LG and other platforms retain the 120ms
+coalesced tap-repeat fallback. Gestures end on release, drag-off, disappearance,
+scene inactivity or session invalidation; adapter disconnect attempts to
+flush any outstanding releases on the old socket. Delivery cannot be
+guaranteed once the TV/network has disconnected. Android key frames are
+submitted as one length-prefixed write using the pinned package's public
+data-send method; the package does not acknowledge server delivery.
+
+No new multicast entitlement, wake packet or app-link launching is included.
