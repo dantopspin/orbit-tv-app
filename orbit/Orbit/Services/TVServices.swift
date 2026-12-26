@@ -3401,8 +3401,8 @@ final class AppModel {
             let replacement = makeSessionAdapter(for: device)
             adapter = replacement
 
-            Task {
-                await previousAdapter?.disconnect()
+            if let previousAdapter {
+                enqueueDisconnect(previousAdapter)
             }
         }
 
@@ -3730,9 +3730,7 @@ final class AppModel {
 
         if wasVerifyingFreeTV {
             pairingRequirement = .none
-            Task {
-                await activeAdapter?.disconnect()
-            }
+            if let activeAdapter { enqueueDisconnect(activeAdapter) }
             refreshSelection()
             return
         }
@@ -3742,9 +3740,7 @@ final class AppModel {
         lastControlError =
             "Pairing canceled. Reconnect when you’re ready."
 
-        Task {
-            await activeAdapter?.disconnect()
-        }
+        if let activeAdapter { enqueueDisconnect(activeAdapter) }
     }
 
     var supportsNativeRemoteHold: Bool {
@@ -3872,7 +3868,7 @@ final class AppModel {
     }
 
     func send(text: String) async throws {
-        guard let adapter, isForeground, !requiresPairing, connectionState != .connecting else { throw TVControlError.unreachable }
+        guard let adapter, isForeground, !requiresPairing, connectionState == .connected else { throw TVControlError.unreachable }
 
         let epoch = sessionEpoch
 
@@ -3981,9 +3977,11 @@ final class AppModel {
         favorites.removeAll(for: device.id)
         deviceStore.remove(device)
 
+        if let previousAdapter { enqueueDisconnect(previousAdapter) }
         let epoch = sessionEpoch
-        Task { @MainActor [weak self, previousAdapter] in
-            await previousAdapter?.disconnect()
+        let barrier = backgroundDisconnect
+        Task { @MainActor [weak self] in
+            await barrier?.value
 
             guard let self, self.sessionEpoch == epoch else { return }
 
@@ -4019,10 +4017,13 @@ final class AppModel {
             lastControlError = nil
         }
 
-        Task { @MainActor [weak self, previousAdapter, replacement] in
-            await previousAdapter?.disconnect()
+        if let previousAdapter { enqueueDisconnect(previousAdapter) }
+        let barrier = backgroundDisconnect
+        let epoch = sessionEpoch
+        Task { @MainActor [weak self, replacement] in
+            await barrier?.value
 
-            guard let self else { return }
+            guard let self, self.sessionEpoch == epoch else { return }
 
             if let replacement,
                self.adapter === replacement,
@@ -4040,6 +4041,7 @@ final class AppModel {
     ) {
         eventTask?.cancel()
 
+        let epoch = sessionEpoch
         let stream = adapter.events
         if let addresses = adapter.device.macAddresses {
             deviceStore.updateVerifiedMACAddresses(deviceID: deviceID, platform: adapter.device.platform, addresses: addresses)
@@ -4053,7 +4055,7 @@ final class AppModel {
             for await event in stream {
                 guard !Task.isCancelled,
                       let self,
-                      self.adapter === adapter,
+                      self.ownsSession(adapter, epoch: epoch),
                       self.currentDevice?.id == deviceID else {
                     return
                 }
@@ -4074,9 +4076,7 @@ final class AppModel {
     ) {
         switch event {
         case .disconnected(let message):
-            releaseAllNativeHolds()
-            liveTVState = TVLiveState()
-            connectionState = .unavailable
+            retireFailedSession(adapter)
             lastControlError =
                 userFacingMessage(from: message)
             scheduleReconnect(
@@ -4101,17 +4101,31 @@ final class AppModel {
             reconnectTask?.cancel()
             reconnectTask = nil
             repairRequiredDeviceID = deviceID
-            eventTask?.cancel()
-            eventTask = nil
-            invalidateSession()
-            connectionState = .unavailable
+            retireFailedSession(adapter)
             lastControlError = message ??
                 "Your TV removed Orbit. Tap Reconnect and choose Allow on the TV."
-            let previous = backgroundDisconnect
-            backgroundDisconnect = Task {
-                await previous?.value
-                await adapter.disconnect()
-            }
+        }
+    }
+
+    // Invalidate first, then tear down the old transport. Do not queue
+    // releases behind stale key presses: the adapters drain their own
+    // press ledgers on disconnect, even if the UI gesture has ended.
+    private func retireFailedSession(_ adapter: TVControlling) {
+        eventTask?.cancel()
+        eventTask = nil
+        connectTask?.cancel()
+        connectTask = nil
+        connectingDeviceID = nil
+        invalidateSession()
+        connectionState = .unavailable
+        enqueueDisconnect(adapter)
+    }
+
+    private func enqueueDisconnect(_ adapter: TVControlling) {
+        let previous = backgroundDisconnect
+        backgroundDisconnect = Task {
+            await previous?.value
+            await adapter.disconnect()
         }
     }
 
@@ -4334,42 +4348,23 @@ final class AppModel {
     }
 
     private func applyControlError(_ error: Error) {
-        OrbitDiagnostics.shared.recordConnectionFailure(
-            error
-        )
-
-        lastControlError =
-            userFacingMessage(for: error)
-
+        OrbitDiagnostics.shared.recordConnectionFailure(error)
+        let message = userFacingMessage(for: error)
+        lastControlError = message
         controlFailureCount += 1
 
-        if let controlError = error as? TVControlError {
-            if controlError.affectsConnectionState {
-                releaseAllNativeHolds()
-                liveTVState = TVLiveState()
-                connectionState = .unavailable
+        // Optional-command permission errors are not revocation; only the
+        // adapter's explicit pairingRevoked event may park the session.
+        if let controlError = error as? TVControlError,
+           !controlError.affectsConnectionState { return }
 
-                if let adapter,
-                   let deviceID = currentDevice?.id {
-                    scheduleReconnect(
-                        adapter: adapter,
-                        deviceID: deviceID
-                    )
-                }
-            }
-            return
-        }
-
-        releaseAllNativeHolds()
-        liveTVState = TVLiveState()
-        connectionState = .unavailable
-
-        if let adapter,
-           let deviceID = currentDevice?.id {
-            scheduleReconnect(
-                adapter: adapter,
-                deviceID: deviceID
-            )
+        if let adapter, let deviceID = currentDevice?.id {
+            retireFailedSession(adapter)
+            lastControlError = message
+            scheduleReconnect(adapter: adapter, deviceID: deviceID)
+        } else {
+            invalidateSession()
+            connectionState = .unavailable
         }
     }
 }

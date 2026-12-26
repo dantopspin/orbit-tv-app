@@ -364,3 +364,84 @@ final class PhilipsJointSpaceV1FixtureTests: XCTestCase {
     }
 }
 #endif
+
+#if DEBUG
+@MainActor
+final class SonySupplementFixtureTests: XCTestCase {
+    private func withClient(host: String, fixtures: [TVHTTPFixtureProtocol.Fixture],
+                            ownsSession: @escaping @MainActor () -> Bool = { true },
+                            run: (SonyBraviaSupplement) async throws -> Void) async throws {
+        TVHTTPFixtureProtocol.install(fixtures, host: host)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TVHTTPFixtureProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel(); TVHTTPFixtureProtocol.remove(host: host) }
+        let device = TVDevice(id: "androidtv-0123456789abcdef0123456789abcdef",
+                              name: "TV", platform: .androidTV, host: host)
+        let client = try XCTUnwrap(SonyBraviaSupplement(device: device, session: session, ownsAndroidSession: ownsSession))
+        defer { client.close() }
+        try await run(client)
+    }
+
+    func testPublicMetadataAndDynamicCodesWithoutCredentials() async throws {
+        let host = "192.168.77.21"
+        try await withClient(host: host, fixtures: [
+            .init(body: Data(#"{"id":1,"result":[{"model":"XR-55A80L","serial":"S1234567","macAddr":"02:11:22:33:44:55"}]}"#.utf8)),
+            .init(body: Data(#"{"id":2,"result":[{},[{"name":"Home","value":"AQID"}]]}"#.utf8))
+        ]) { client in
+            let identity = try await client.inspect()
+            XCTAssertEqual(identity.serial, "S1234567")
+            XCTAssertEqual(identity.macAddress, "02:11:22:33:44:55")
+            let codes = try await client.remoteCodes()
+            XCTAssertEqual(codes, ["Home": "AQID"])
+            let requests = TVHTTPFixtureProtocol.requests(host: host)
+            XCTAssertEqual(requests.count, 2)
+            XCTAssertTrue(requests.allSatisfy { $0.url?.path == "/sony/system" && $0.httpMethod == "POST" })
+            XCTAssertTrue(requests.allSatisfy { $0.value(forHTTPHeaderField: "X-Auth-PSK") == nil && $0.value(forHTTPHeaderField: "Authorization") == nil })
+        }
+    }
+
+    func testAuthRequiredIsNotSilentlyRetried() async throws {
+        let host = "192.168.77.22"
+        try await withClient(host: host, fixtures: [.init(status: 401)]) { client in
+            do {
+                _ = try await client.inspect()
+                XCTFail("Expected explicit authorization requirement")
+            } catch TVControlError.permissionDenied(_) {
+                XCTAssertEqual(TVHTTPFixtureProtocol.requests(host: host).count, 1)
+            } catch { XCTFail("Unexpected error: \(error)") }
+        }
+    }
+
+    func testMismatchedResponseIDFailsClosed() async throws {
+        let host = "192.168.77.23"
+        try await withClient(host: host, fixtures: [
+            .init(body: Data(#"{"id":99,"result":[{"model":"XR","serial":"S1234567"}]}"#.utf8))
+        ]) { client in
+            do {
+                _ = try await client.inspect()
+                XCTFail("Expected invalid response")
+            } catch TVControlError.invalidResponse {} catch { XCTFail("Unexpected error: \(error)") }
+        }
+    }
+
+    func testRetiredSessionNeverStartsProbe() async throws {
+        let host = "192.168.77.24"
+        try await withClient(host: host, fixtures: [], ownsSession: { false }) { client in
+            do {
+                _ = try await client.inspect()
+                XCTFail("Expected cancellation")
+            } catch is CancellationError {
+                XCTAssertTrue(TVHTTPFixtureProtocol.requests(host: host).isEmpty)
+            } catch { XCTFail("Unexpected error: \(error)") }
+        }
+    }
+
+    func testProvisionalIdentityAndPublicIPAreRejected() {
+        let provisional = TVDevice(id: "androidtv-LivingRoom", name: "TV", platform: .androidTV, host: "192.168.77.25")
+        XCTAssertNil(SonyBraviaSupplement(device: provisional, ownsAndroidSession: { true }))
+        let publicHost = TVDevice(id: "androidtv-0123456789abcdef0123456789abcdef", name: "TV", platform: .androidTV, host: "203.0.113.10")
+        XCTAssertNil(SonyBraviaSupplement(device: publicHost, ownsAndroidSession: { true }))
+    }
+}
+#endif

@@ -1027,6 +1027,26 @@ final class RemoteCommandQueueTests: XCTestCase {
         XCTAssertFalse(executed)
     }
 
+    func testDisconnectDropsQueuedKeysBehindInFlightCommand() async {
+        let queue = RemoteCommandQueue()
+        let started = AsyncGate()
+        let finish = AsyncGate()
+        var delivered: [RemoteCommand] = []
+        queue.enqueue(command: .up, coalescing: false) {
+            await started.open()
+            await finish.wait()
+        }
+        await started.wait()
+        queue.enqueue(command: .right, coalescing: false) { delivered.append(.right) }
+        queue.enqueue(command: .volumeUp, coalescing: true) { delivered.append(.volumeUp) }
+
+        queue.cancel()
+        queue.enqueue(command: .home, coalescing: false) { delivered.append(.home) }
+        await finish.open()
+        await queue.waitUntilIdle()
+        XCTAssertEqual(delivered, [.home])
+    }
+
     func testCancelPreventsQueuedGenerationFromRunning() async {
         let queue = RemoteCommandQueue()
         var delivered: [RemoteCommand] = []
@@ -1492,3 +1512,25 @@ final class SmartCastProtocolTests: XCTestCase {
     }
 }
 #endif
+
+final class CrossPlatformReconnectContractTests: XCTestCase {
+    func testOnlySameCanonicalPlatformIdentityMayHealEndpoint() {
+        let identities: [(TVPlatform, String, String)] = [
+            (.samsung, "samsung-uuid:living-room", "samsung-uuid:other-room"),
+            (.lgWebOS, "lg-uuid:living-room", "lg-uuid:other-room"),
+            (.androidTV, "androidtv-" + String(repeating: "a", count: 32), "androidtv-" + String(repeating: "b", count: 32)),
+            (.vizio, "vizio-" + String(repeating: "a", count: 64), "vizio-" + String(repeating: "b", count: 64)),
+            (.philips, "philips-" + String(repeating: "a", count: 64), "philips-" + String(repeating: "b", count: 64))
+        ]
+        for (platform, sameID, otherID) in identities {
+            let recovered = TVDevice(id: sameID, name: "TV", platform: platform, host: "192.168.1.42")
+            XCTAssertTrue(TVReconnectIdentity.matches(expectedID: sameID, platform: platform, candidate: recovered))
+            var impostor = recovered
+            impostor.id = otherID
+            XCTAssertFalse(TVReconnectIdentity.matches(expectedID: sameID, platform: platform, candidate: impostor))
+            impostor.id = sameID
+            impostor.platform = .unknown
+            XCTAssertFalse(TVReconnectIdentity.matches(expectedID: sameID, platform: platform, candidate: impostor))
+        }
+    }
+}

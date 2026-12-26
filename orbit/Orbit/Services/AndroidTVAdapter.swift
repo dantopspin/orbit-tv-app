@@ -685,6 +685,22 @@ final class AndroidTVAdapter: TVControlling {
         }
     }
 
+    #if DEBUG
+    /// Explicit research hook only; never used during discovery, pairing,
+    /// or automatic reconnect. No credential or device-store changes.
+    func makeSonySupplement() -> SonyBraviaSupplement? {
+        guard remoteManager != nil, let observer = appLinkObserver,
+              !observer.disconnected, observedServerIdentity() == device.id else { return nil }
+        let generation = remoteGeneration
+        let identity = device.id
+        return SonyBraviaSupplement(device: device) { [weak self, weak observer] in
+            guard let self, let observer, !observer.disconnected else { return false }
+            return self.remoteGeneration == generation && self.remoteManager != nil &&
+                self.device.id == identity && self.observedServerIdentity() == identity
+        }
+    }
+    #endif
+
     private func observedServerIdentity() -> String? {
         guard let key = serverKeyBox.get(),
               let keyData = SecKeyCopyExternalRepresentation(key, nil) as Data? else { return nil }
