@@ -21,9 +21,9 @@ enum TVServiceKind: String, Sendable, CaseIterable, Hashable {
     case rokuECP
     // Fire TV app-control port.
     case fireTV
-    // Vestel smart portal — the system inside many Daewoo, JVC,
-    // Telefunken, Hitachi and similar sets.
-    case vestelSmartPortal
+    // Ports 1925 and 1926. Philips TVs serve JointSpace here and other
+    // portal systems reuse them, so an answer never proves the maker.
+    case tvPortal
     // Android debug bridge — common on generic TV boxes, not a remote
     // protocol by itself.
     case androidADB
@@ -41,8 +41,8 @@ enum TVServiceKind: String, Sendable, CaseIterable, Hashable {
             return "Answered — this is the service Orbit uses to control a Samsung TV."
         case .lgWebOS:
             return "Answered — this is the service Orbit uses to control an LG TV."
-        case .vestelSmartPortal:
-            return "Answered — a Vestel-system TV (Daewoo, JVC, Telefunken…). Orbit can’t control these yet."
+        case .tvPortal:
+            return "Answered — some Philips and other smart TVs use this port. Orbit can’t control them this way yet."
         case .rokuECP:
             return "Answered — a Roku device. Orbit can’t control Roku yet."
         case .fireTV:
@@ -65,8 +65,8 @@ enum TVServiceKind: String, Sendable, CaseIterable, Hashable {
             return "Nothing answered. That usually means this isn’t a Samsung TV — or the TV is off, asleep, or on a different network."
         case .lgWebOS:
             return "Nothing answered. That usually means this isn’t an LG TV — or the TV is off, asleep, or on a different network."
-        case .vestelSmartPortal:
-            return "Nothing answered. Only Vestel-system TVs (Daewoo, JVC, Telefunken…) use this port."
+        case .tvPortal:
+            return "Nothing answered. Some Philips and other smart TVs use this port."
         case .rokuECP:
             return "Nothing answered. Only Roku devices use this port."
         case .fireTV:
@@ -92,8 +92,8 @@ enum TVServiceKind: String, Sendable, CaseIterable, Hashable {
             return "Roku ECP"
         case .fireTV:
             return "Fire TV app control"
-        case .vestelSmartPortal:
-            return "Vestel smart portal"
+        case .tvPortal:
+            return "Smart TV portal"
         case .androidADB:
             return "Android device (debug port)"
         }
@@ -128,8 +128,8 @@ enum TVNetworkDiagnostics {
         (8001, .samsungTizen),
         (3001, .lgWebOS),
         (3000, .lgWebOS),
-        (1925, .vestelSmartPortal),
-        (1926, .vestelSmartPortal),
+        (1925, .tvPortal),
+        (1926, .tvPortal),
         (8060, .rokuECP),
         (8080, .fireTV),
         (5555, .androidADB)
@@ -250,8 +250,8 @@ enum TVNetworkDiagnostics {
         }
         let hasSamsung = findings.contains { $0.kind == .samsungTizen }
         let hasLG = findings.contains { $0.kind == .lgWebOS }
-        let hasVestel = findings.contains {
-            $0.kind == .vestelSmartPortal
+        let hasPortal = findings.contains {
+            $0.kind == .tvPortal
         }
         let hasRoku = findings.contains { $0.kind == .rokuECP }
         let hasFireTV = findings.contains { $0.kind == .fireTV }
@@ -272,9 +272,9 @@ enum TVNetworkDiagnostics {
             headline =
                 "An LG webOS TV answered, but Orbit couldn’t complete pairing at that address. Make sure the TV is awake and accept any on-screen request."
             detail = nil
-        } else if hasVestel {
+        } else if hasPortal {
             headline =
-                "This TV answers on Vestel’s smart-TV portal. TVs on that system — many Daewoo, JVC, Telefunken and Hitachi models — can’t be controlled by Orbit yet."
+                "A smart TV answered at this address, but not with a remote service Orbit can use yet."
             detail =
                 "Orbit currently supports Samsung Tizen, LG webOS and Google TV / Android TV."
         } else if hasRoku {

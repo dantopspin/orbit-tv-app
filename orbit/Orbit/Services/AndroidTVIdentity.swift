@@ -63,16 +63,6 @@ enum AndroidTVIdentityProvider {
         return key
     }
 
-    static func importedIdentityItems(
-        identity: SecIdentity
-    ) -> CFArray {
-        [
-            [
-                kSecImportItemIdentity as String: identity
-            ] as [String: Any]
-        ] as CFArray
-    }
-
     private static func loadOrCreatePrivateKey() throws -> SecKey {
         if let existing = loadPrivateKey() {
             return existing

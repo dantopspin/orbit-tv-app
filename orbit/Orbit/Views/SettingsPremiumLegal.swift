@@ -1536,7 +1536,7 @@ private struct AcknowledgementsView: View {
                 .foregroundStyle(Color.orbitSecondary)
 
                 Text(
-                    "Orbit uses AndroidTVRemoteControl for Google / Android TV Remote Service v2 session and wire-protocol support. The package is pinned to a reviewed revision and distributed under the MIT License."
+                    "Orbit uses AndroidTVRemoteControl for Google / Android TV Remote Service v2 key codes and messages. The package is pinned to a reviewed revision and distributed under the MIT License."
                 )
                 .font(.body)
                 .foregroundStyle(Color.orbitSecondary)

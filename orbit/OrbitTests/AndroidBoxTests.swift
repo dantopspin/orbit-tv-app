@@ -1,0 +1,480 @@
+import CryptoKit
+import Network
+import Security
+import XCTest
+@testable import Orbit
+
+/// A pretend Android TV box on this Mac's loopback interface. It speaks the
+/// real protocol over real TLS, with the habits of generic firmware as switches.
+@MainActor
+final class FakeAndroidBox {
+    struct Habits {
+        /// Ends an unknown phone's connection instead of refusing its certificate.
+        var hangsUpOnStrangers = false
+        var namesItsMaker = true
+        var reportsPower = true
+        var reportsApp = true
+        var reportsVolume = true
+        /// Sends each pairing reply in one piece instead of length, then body.
+        var sendsWholeReplies = false
+        /// Android 9 and earlier. TLS 1.3 refuses a phone only after the
+        /// connection already looks open.
+        var usesOlderTLS = false
+        var isPaired = false
+        /// Accepts pairing codes on its pairing port.
+        var allowsPairing = true
+    }
+
+    var habits: Habits
+    private(set) var keysPressed = 0
+    private(set) var pongs = 0
+    private(set) var pairingsStarted = 0
+    private(set) var remoteConnections = 0
+    private(set) var remotePort: UInt16 = 0
+    private(set) var pairingPort: UInt16 = 0
+    private var listeners: [NWListener] = []
+    private var connections: [NWConnection] = []
+    private let identity: SecIdentity
+    private var phoneKey: SecKey?
+
+    init(_ habits: Habits = Habits()) throws {
+        self.habits = habits
+        identity = try AndroidTVIdentityProvider.loadOrCreateIdentity()
+    }
+
+    func start(remotePort: UInt16 = 0, pairingPort: UInt16 = 0) async throws {
+        self.remotePort = try await listen(on: remotePort, refusesStrangers: true) { [weak self] in self?.serveRemote($0) }
+        self.pairingPort = try await listen(on: pairingPort, refusesStrangers: false) { [weak self] in self?.servePairing($0) }
+    }
+
+    func stop() {
+        connections.forEach { $0.cancel() }
+        listeners.forEach { $0.cancel() }
+        connections = []
+        listeners = []
+    }
+
+    func dropConnections() {
+        connections.forEach { $0.cancel() }
+        connections = []
+    }
+
+    func ping(_ value: UInt8) {
+        connections.last.map { send([0x42, 0x02, 0x08, value], on: $0) }
+    }
+
+    /// The code the box shows: a check byte, then four digits of its choice.
+    var code: String {
+        String(format: "%02X1234", secret[0])
+    }
+
+    private var secret: [UInt8] {
+        // An independent copy of the calculation, for 2048-bit RSA keys.
+        guard let phoneKey, let boxKey = try? AndroidTVIdentityProvider.publicKey(from: identity) else { return [0] }
+        var input = Data()
+        for key in [phoneKey, boxKey] {
+            guard let data = SecKeyCopyExternalRepresentation(key, nil) as Data? else { return [0] }
+            input += data.subdata(in: 9..<265) + data.suffix(3)
+        }
+        return Array(SHA256.hash(data: input + Data([0x12, 0x34])))
+    }
+
+    private func listen(
+        on port: UInt16, refusesStrangers: Bool, serve: @escaping @MainActor @Sendable (NWConnection) -> Void
+    ) async throws -> UInt16 {
+        let tls = NWProtocolTLS.Options()
+        let options = tls.securityProtocolOptions
+        sec_protocol_options_set_local_identity(options, try XCTUnwrap(sec_identity_create(identity)))
+        sec_protocol_options_set_peer_authentication_required(options, true)
+        if habits.usesOlderTLS { sec_protocol_options_set_max_tls_protocol_version(options, .TLSv12) }
+        sec_protocol_options_set_verify_block(options, { [weak self] _, trust, complete in
+            MainActor.assumeIsolated {
+                self?.phoneKey = SecTrustCopyKey(sec_trust_copy_ref(trust).takeRetainedValue())
+                guard let habits = self?.habits else { return complete(false) }
+                complete(!refusesStrangers || habits.isPaired || habits.hangsUpOnStrangers)
+            }
+        }, .main)
+
+        let parameters = NWParameters(tls: tls)
+        parameters.allowLocalEndpointReuse = true
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port) ?? .any)
+        let listener = try NWListener(using: parameters)
+        listeners.append(listener)
+        listener.newConnectionHandler = { [weak self] connection in
+            MainActor.assumeIsolated {
+                self?.connections.append(connection)
+                connection.stateUpdateHandler = { state in
+                    if case .ready = state { MainActor.assumeIsolated { serve(connection) } }
+                }
+                connection.start(queue: .main)
+            }
+        }
+        listener.start(queue: .main)
+        for _ in 0..<200 where (listener.port?.rawValue ?? 0) == 0 {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        return try XCTUnwrap(listener.port?.rawValue)
+    }
+
+    // MARK: The remote service
+
+    private func serveRemote(_ connection: NWConnection) {
+        remoteConnections += 1
+        guard habits.isPaired else {
+            connection.cancel()
+            return
+        }
+
+        var info = text(0x0a, "X96Q PRO")
+        if habits.namesItsMaker { info += text(0x12, "Maker") }
+        info += [0x18, 0x01] + text(0x22, "11") + text(0x2a, "com.google.android.tv.remote.service") + text(0x32, "5.0.396643028")
+        send(field([0x0a], [0x08, 0xee, 0x04] + field([0x12], info)), on: connection)
+
+        read(connection) { [weak self] message in
+            guard let self else { return }
+            switch message.first {
+            case 0x0a: send(field([0x12], []), on: connection)
+            case 0x12:
+                if habits.reportsPower { send([0xc2, 0x02, 0x02, 0x08, 0x01], on: connection) }
+                if habits.reportsApp {
+                    send(field([0xa2, 0x01], field([0x0a], text(0x62, "com.google.launcher"))), on: connection)
+                }
+                if habits.reportsVolume {
+                    send(field([0x92, 0x03], [0x08, 0x02, 0x10, 0x02] + text(0x1a, "X96Q PRO")
+                        + [0x20, 0x02, 0x28, 0x00, 0x30, 0x64, 0x38, 0x0a, 0x40, 0x00]), on: connection)
+                }
+            case 0x4a: pongs += 1
+            case 0x52: keysPressed += 1
+            default: break
+            }
+        }
+    }
+
+    // MARK: The pairing service
+
+    private func servePairing(_ connection: NWConnection) {
+        guard habits.allowsPairing else {
+            connection.cancel()
+            return
+        }
+
+        pairingsStarted += 1
+        let ok: [UInt8] = [0x08, 0x02, 0x10, 0xc8, 0x01]
+        read(connection) { [weak self] message in
+            guard let self else { return }
+            @MainActor func reply(_ body: [UInt8]) {
+                guard !habits.sendsWholeReplies else { return send(body, on: connection, whole: true) }
+                // Certified TVs write the length first and the body a moment later.
+                connection.send(content: Data([UInt8(body.count)]), completion: .idempotent)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                    connection.send(content: Data(body), completion: .idempotent)
+                }
+            }
+
+            let body = Array(message.dropFirst(5))
+            if body.first == 0x52 {
+                reply(ok + [0x5a, 0x00])
+            } else if body.starts(with: [0xa2, 0x01]) {
+                reply(ok + field([0xa2, 0x01], field([0x12], [0x08, 0x03, 0x10, 0x06]) + [0x18, 0x02]))
+            } else if body.starts(with: [0xf2, 0x01]) {
+                reply(ok + [0xfa, 0x01, 0x00])
+            } else if body.starts(with: [0xc2, 0x02]) {
+                if Array(body.suffix(32)) == secret {
+                    habits.isPaired = true
+                    // The secret's reply always arrived in one piece.
+                    send(ok + field([0xca, 0x02], field([0x0a], secret)), on: connection, whole: true)
+                } else {
+                    reply([0x08, 0x02, 0x10, 0x92, 0x03])
+                }
+            }
+        }
+    }
+
+    // MARK: Messages
+
+    private func field(_ tag: [UInt8], _ body: [UInt8]) -> [UInt8] { tag + [UInt8(body.count)] + body }
+    private func text(_ tag: UInt8, _ value: String) -> [UInt8] { field([tag], Array(value.utf8)) }
+
+    private func send(_ body: [UInt8], on connection: NWConnection, whole: Bool = false) {
+        let length = [UInt8(body.count)]
+        for piece in whole ? [length + body] : [length, body] {
+            connection.send(content: Data(piece), completion: .idempotent)
+        }
+    }
+
+    private func read(_ connection: NWConnection, handle: @escaping @MainActor @Sendable ([UInt8]) -> Void) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] length, _, _, _ in
+            MainActor.assumeIsolated {
+                guard let count = length?.first.map(Int.init), count > 0 else { return }
+                connection.receive(minimumIncompleteLength: count, maximumLength: count) { [weak self] body, _, _, _ in
+                    MainActor.assumeIsolated {
+                        guard let body else { return }
+                        handle(Array(body))
+                        self?.read(connection, handle: handle)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+final class AndroidBoxTests: XCTestCase {
+    private var box: FakeAndroidBox!
+    private var adapters: [AndroidTVAdapter] = []
+
+    override func tearDown() async throws {
+        for adapter in adapters {
+            PairingCredentialStore.remove(platform: .androidTV, deviceID: adapter.device.id)
+            await adapter.disconnect()
+        }
+        adapters = []
+        box?.stop()
+        box = nil
+    }
+
+    private func start(_ change: (inout FakeAndroidBox.Habits) -> Void = { _ in }) async throws {
+        var habits = FakeAndroidBox.Habits()
+        change(&habits)
+        box = try FakeAndroidBox(habits)
+        try await box.start()
+    }
+
+    private func makeAdapter(id: String = "box", expecting: String? = nil) -> AndroidTVAdapter {
+        let adapter = AndroidTVAdapter(
+            device: TVDevice(id: id, name: "Box", platform: .androidTV, host: "127.0.0.1"),
+            expectedIdentity: expecting,
+            ports: AndroidTVPorts(remote: box.remotePort, pairing: box.pairingPort)
+        )
+        adapters.append(adapter)
+        return adapter
+    }
+
+    private func eventually(_ what: String, _ condition: () -> Bool) async throws {
+        for _ in 0..<200 where !condition() { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(condition(), what)
+    }
+
+    private func isPaired(_ id: String) -> Bool {
+        (try? PairingCredentialStore.load([String: Double].self, platform: .androidTV, deviceID: id)) != nil
+    }
+
+    /// Goes from a phone the box has never seen to a working button.
+    private func pairAndPress() async throws {
+        let adapter = makeAdapter()
+        let info = try await adapter.connect()
+        guard case .pin = info.pairingRequirement else { return XCTFail("Expected a code, got \(info)") }
+        try await adapter.pair(using: .pin(box.code))
+        try await adapter.send(.up)
+        try await eventually("The box never saw the button") { box.keysPressed == 1 }
+        XCTAssertEqual(box.pairingsStarted, 1)
+    }
+
+    private func connectAndPress() async throws {
+        let info = try await makeAdapter().connect()
+        XCTAssertEqual(info.state, .connected)
+        try await adapters[0].send(.home)
+        try await eventually("The box never saw the button") { box.keysPressed == 1 }
+        XCTAssertEqual(box.pairingsStarted, 0)
+    }
+
+    // MARK: A phone the box doesn't know
+
+    func testNewPhoneIsRefusedLateAndGetsACode() async throws {
+        try await start()
+        try await pairAndPress()
+    }
+
+    func testNewPhoneIsRefusedDuringTheHandshakeAndGetsACode() async throws {
+        try await start { $0.usesOlderTLS = true }
+        try await pairAndPress()
+    }
+
+    func testBoxThatHangsUpOnStrangersGetsACode() async throws {
+        try await start { $0.hangsUpOnStrangers = true }
+        try await pairAndPress()
+    }
+
+    func testPairingRepliesMayArriveInOnePiece() async throws {
+        try await start { $0.sendsWholeReplies = true }
+        try await pairAndPress()
+    }
+
+    func testWrongCodeShowsANewOneThatWorks() async throws {
+        try await start()
+        let adapter = makeAdapter()
+        _ = try await adapter.connect()
+        let wrong = box.code.hasPrefix("00") ? "111234" : "001234"
+
+        do {
+            try await adapter.pair(using: .pin(wrong))
+            XCTFail("A wrong code was accepted")
+        } catch TVControlError.permissionDenied(let message) {
+            XCTAssertTrue(message.contains("new code"), message)
+        }
+
+        XCTAssertFalse(box.habits.isPaired)
+        try await adapter.pair(using: .pin(box.code))
+        try await adapter.send(.up)
+        try await eventually("The box never saw the button") { box.keysPressed == 1 }
+    }
+
+    func testNoPairingServiceFailsInsteadOfAskingForACode() async throws {
+        try await start { $0.hangsUpOnStrangers = true; $0.allowsPairing = false }
+        do {
+            let info = try await makeAdapter().connect()
+            XCTFail("Expected a failure, got \(info)")
+        } catch is TVControlError {}
+    }
+
+    // MARK: A phone the box knows
+
+    func testKnownPhoneConnectsWithoutACodeAndIsRemembered() async throws {
+        try await start { $0.isPaired = true }
+        try await connectAndPress()
+        XCTAssertTrue(isPaired(adapters[0].device.id))
+    }
+
+    func testBoxMayLeaveOutItsMaker() async throws {
+        try await start { $0.isPaired = true; $0.namesItsMaker = false }
+        try await connectAndPress()
+    }
+
+    func testBoxMayNotReportVolumeOrApp() async throws {
+        try await start { $0.isPaired = true; $0.reportsVolume = false; $0.reportsApp = false }
+        try await connectAndPress()
+    }
+
+    func testBoxMayNeverSayThatItStarted() async throws {
+        try await start {
+            $0.isPaired = true; $0.reportsPower = false; $0.reportsVolume = false; $0.reportsApp = false
+        }
+        try await connectAndPress()
+    }
+
+    func testConnectionAnswersPings() async throws {
+        try await start { $0.isPaired = true }
+        try await connectAndPress()
+        box.ping(7)
+        box.ping(66)
+        try await eventually("Orbit didn't answer") { box.pongs == 2 }
+    }
+
+    func testLostConnectionIsReported() async throws {
+        try await start { $0.isPaired = true }
+        try await connectAndPress()
+        let events = adapters[0].events
+        box.dropConnections()
+        for await event in events {
+            guard case .disconnected = event else { continue }
+            return
+        }
+        XCTFail("The loss was never reported")
+    }
+
+    // MARK: A saved TV
+
+    /// Saves the box the way the app does: by connecting to it once.
+    private func save() async throws -> String {
+        let adapter = makeAdapter()
+        _ = try await adapter.connect()
+        await adapter.disconnect()
+        return adapter.device.id
+    }
+
+    func testSavedBoxThatForgotOrbitAsksToPairAgain() async throws {
+        try await start { $0.isPaired = true }
+        let id = try await save()
+        box.habits.isPaired = false
+
+        do {
+            _ = try await makeAdapter(id: id, expecting: id).connect()
+            XCTFail("A box that forgot Orbit connected")
+        } catch TVControlError.permissionDenied {}
+        // Reconnecting by itself must not put a code on the TV.
+        XCTAssertEqual(box.pairingsStarted, 0)
+
+        let info = try await makeAdapter(id: id, expecting: id).connect()
+        guard case .pin = info.pairingRequirement else { return XCTFail("Expected a code") }
+    }
+
+    func testSavedBoxThatHangsUpOnceStaysPaired() async throws {
+        try await start { $0.isPaired = true; $0.hangsUpOnStrangers = true }
+        let id = try await save()
+        box.habits.isPaired = false
+        let adapter = makeAdapter(id: id, expecting: id)
+        async let connection = adapter.connect()
+        try await eventually("Orbit never tried") { box.remoteConnections == 2 }
+        box.habits.isPaired = true
+
+        let info = try await connection
+        XCTAssertEqual(info.state, .connected)
+        XCTAssertTrue(isPaired(id))
+        XCTAssertEqual(box.pairingsStarted, 0)
+    }
+
+    func testADifferentBoxAtASavedAddressIsNeverPaired() async throws {
+        try await start()
+        let other = "androidtv-" + String(repeating: "0", count: 32)
+        do {
+            _ = try await makeAdapter(id: other, expecting: other).connect()
+            XCTFail("A different box was accepted")
+        } catch TVControlError.transport {}
+        XCTAssertEqual(box.pairingsStarted, 0)
+    }
+}
+
+final class AndroidTVWireTests: XCTestCase {
+    func testMessagesSurviveAnySplitOrJoin() throws {
+        let first = [UInt8](repeating: 1, count: 200)
+        let second: [UInt8] = [8, 2]
+        let stream = AndroidTVAppLinkCodec.frame(Data(first)) + AndroidTVAppLinkCodec.frame(Data(second))
+
+        var joined = AndroidTVFrameReader()
+        XCTAssertEqual(joined.append(stream), [first, second])
+
+        var split = AndroidTVFrameReader()
+        var messages: [[UInt8]] = []
+        for byte in stream { messages += try XCTUnwrap(split.append(Data([byte]))) }
+        XCTAssertEqual(messages, [first, second])
+    }
+
+    func testImpossibleLengthEndsTheStream() {
+        var reader = AndroidTVFrameReader()
+        XCTAssertNil(reader.append(Data([0xff, 0xff, 0xff, 0x7f])))
+        var endless = AndroidTVFrameReader()
+        XCTAssertNil(endless.append(Data([0xff, 0xff, 0xff, 0xff, 0xff])))
+    }
+
+    @MainActor
+    func testIntroductionIsUnchanged() {
+        // Exactly what earlier versions of Orbit sent, without the length.
+        XCTAssertEqual(
+            AndroidTVRemoteSession.introduction(package: "a.b", build: "7"),
+            [0x0a, 35, 0x08, 0xee, 0x04, 0x12, 30,
+             0x0a, 6] + Array("iPhone".utf8) + [0x12, 5] + Array("Orbit".utf8)
+                + [0x18, 1, 0x22, 1] + Array("7".utf8) + [0x2a, 3] + Array("a.b".utf8)
+                + [0x32, 3] + Array("1.0".utf8)
+        )
+    }
+
+    func testPairingCodeUsesThePhoneThenTheTV() throws {
+        func key() throws -> (SecKey, Data) {
+            let secret = try XCTUnwrap(SecKeyCreateRandomKey([
+                kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048
+            ] as CFDictionary, nil))
+            let key = try XCTUnwrap(SecKeyCopyPublicKey(secret))
+            let data = try XCTUnwrap(SecKeyCopyExternalRepresentation(key, nil) as Data?)
+            return (key, data.subdata(in: 9..<265) + data.suffix(3))
+        }
+        let (phone, phoneNumbers) = try key()
+        let (tv, tvNumbers) = try key()
+        let expected = Array(SHA256.hash(data: phoneNumbers + tvNumbers + Data([0xab, 0xcd])))
+        let code = String(format: "%02XABCD", expected[0])
+
+        XCTAssertEqual(try AndroidTVPairingCode.secret(code: code, phone: phone, tv: tv), expected)
+        for wrong in [String(format: "%02XABCD", expected[0] ^ 1), "12345", "ZZABCD", ""] {
+            XCTAssertThrowsError(try AndroidTVPairingCode.secret(code: wrong, phone: phone, tv: tv))
+        }
+    }
+}

@@ -20,21 +20,17 @@ final class TVNetworkDiagnosticsTests: XCTestCase {
         )
     }
 
-    func testVestelPortalProducesUnsupportedHeadline() {
+    func testPortalPortIsUnsupportedAndNamesNoMaker() {
         let report = classify(
             openPorts: [1925],
-            openKinds: [.vestelSmartPortal]
+            openKinds: [.tvPortal]
         )
 
         XCTAssertEqual(report.openFindings.count, 1)
-        XCTAssertTrue(
-            report.headline.contains("Vestel"),
-            "Expected Vestel in headline, got: \(report.headline)"
-        )
-        XCTAssertTrue(
-            report.headline.contains("Daewoo"),
-            "Expected Daewoo naming in headline"
-        )
+        // Different makers use this port, so the answer proves none of them.
+        for maker in ["Vestel", "Daewoo", "JVC", "Philips"] {
+            XCTAssertFalse(report.headline.contains(maker), report.headline)
+        }
         XCTAssertNotNil(report.detail)
     }
 

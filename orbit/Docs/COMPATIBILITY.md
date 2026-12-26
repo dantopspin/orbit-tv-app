@@ -40,7 +40,10 @@ Needs hardware validation on multiple webOS versions.
 
 ## Google / Android TV
 
-Release candidate adapter uses the pinned AndroidTVRemoteControl package for Remote Service v2:
+Release candidate adapter for Remote Service v2, using the pinned AndroidTVRemoteControl package for key codes:
+- messages are framed and read by field number, so replies may be split, joined or leave out fields
+- volume, current-app and start reports are optional
+- an unpaired TV that refuses, hangs up or stays silent is offered pairing when its pairing service answers
 - persistent client certificate identity
 - bounded pairing and reconnect lifecycle
 - stable identity derived from the TV server key
