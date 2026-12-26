@@ -31,6 +31,8 @@
         <string>_lg-mrt._tcp</string>
         <string>_airplay._tcp</string>
         <string>_googlecast._tcp</string>
+        <!-- Experimental SmartCast browser is compiled out of Release. -->
+        <string>_viziocast._tcp</string>
         <!-- Legacy v1 Android TV remote protocol: diagnostics only, never paired. -->
         <string>_androidtvremote._tcp</string>
     </array>

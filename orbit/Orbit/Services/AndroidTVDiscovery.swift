@@ -419,6 +419,41 @@ enum TVBonjourScanner {
 }
 
 
+// Debug-only service browse; Release does not initiate SmartCast traffic.
+enum VizioBonjourScanner {
+    static func scan(timeout: TimeInterval) async -> [TVDevice] {
+        #if DEBUG
+        let endpoints = await LocalBonjourBrowse.endpoints(serviceType: "_viziocast._tcp", timeout: timeout)
+        guard !Task.isCancelled else { return [] }
+        let hosts = await withTaskGroup(of: String?.self) { group in
+            for endpoint in endpoints.prefix(6) {
+                group.addTask {
+                    await EndpointResolver.resolve(endpoint: endpoint, timeout: 1.5)?.host
+                }
+            }
+            var hosts = Set<String>()
+            for await host in group {
+                if let host, SmartCastWire.validHost(host) { hosts.insert(host) }
+            }
+            return hosts
+        }
+        guard !Task.isCancelled else { return [] }
+        return await withTaskGroup(of: TVDevice?.self) { group in
+            for host in hosts {
+                group.addTask { await VizioSmartCastAdapter.probe(host: host) }
+            }
+            var devices: [String: TVDevice] = [:]
+            for await device in group {
+                if let device, !Task.isCancelled { devices[device.id] = device }
+            }
+            return Array(devices.values)
+        }
+        #else
+        return []
+        #endif
+    }
+}
+
 /// A narrow, read-only scan for the current saved TV. The normal
 /// discovery UI and Free/Pro selection flow remain separate.
 enum TVReconnectDiscovery {
@@ -439,6 +474,13 @@ enum TVReconnectDiscovery {
         case .androidTV:
             probe.id = "androidtv-\(candidate.host)"
             identified = try? await AndroidTVAdapter(device: probe).identifyForSelection()
+        #if DEBUG
+        case .vizio:
+            probe.id = "vizio-\(candidate.host)"
+            let adapter = VizioSmartCastAdapter(device: probe, expectedIdentity: expectedID)
+            identified = try? await adapter.identify()
+            await adapter.disconnect()
+        #endif
         default: return nil
         }
         guard let identified, !Task.isCancelled,
@@ -455,6 +497,11 @@ enum TVReconnectDiscovery {
                 $0.host != saved.host &&
                     TVReconnectIdentity.matches(expectedID: expectedID, platform: saved.platform, candidate: $0)
             }
+        #if DEBUG
+        case .vizio:
+            let devices = await VizioBonjourScanner.scan(timeout: 3)
+            return devices.first { $0.host != saved.host && TVReconnectIdentity.matches(expectedID: expectedID, platform: .vizio, candidate: $0) }
+        #endif
         case .androidTV:
             let devices = await AndroidTVBonjourScanner.scan(timeout: 3)
             guard !Task.isCancelled else { return nil }

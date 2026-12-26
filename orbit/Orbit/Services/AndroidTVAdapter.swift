@@ -454,6 +454,8 @@ final class AndroidTVAdapter: TVControlling {
     private var capabilities: Set<TVCapability> {
         [
             .directionalNavigation,
+            .nativePressRelease,
+            .appShortcuts,
             .touchpad,
             .power,
             .volume,

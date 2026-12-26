@@ -112,3 +112,19 @@ remain required.
   candidates for documented protocol, licensing, pairing and real hardware
   review. Do not claim a brand is universally supported across OS variants.
 - Advertise TV operating systems rather than all models sold under a brand.
+
+## Regional expansion — experimental Vizio SmartCast
+
+A Debug-only Swift SmartCast adapter now accepts a manually supplied private IPv4 address or bounded _viziocast._tcp Bonjour candidates, checks HTTPS ports 7345 and 9000, and requires the actual TV settings namespace plus a durable serial identity. Open ports, Cast names and soundbar metadata alone do not qualify. It implements on-screen four-digit PIN authorization, installation-stable device ID, Keychain-scoped token and leaf-certificate fingerprint, and the essential keypress remote. Authentication failure is handled both at HTTP and SmartCast response-envelope level. A changed leaf certificate requires deliberate user intervention rather than sending the previous token. Initial trust is local trust-on-first-use with an on-TV pairing confirmation, not public PKI authentication. No app catalog, discrete inputs, standby state tracking, or hardware-verified automatic discovery is claimed yet. The Debug reconnect scan matches the canonical serial identity before changing an endpoint; token use still requires the saved certificate pin.
+
+Release builds exclude the adapter and cannot enable Vizio, Roku, Fire TV, VIDAA, Philips or unknown devices. Hardware validation on at least a recent and a legacy Vizio TV, TLS certificate behavior and platform policy review are required before release enablement.
+
+## Sony and Philips follow-up
+
+Sony Bravia HTTP JSON-RPC and Simple IP are candidate optional capabilities, not separate default TV identities. Verify that the secondary endpoint belongs to the same physical TV, obtain explicit user authorization for IP Control, and verify discrete inputs and power on real hardware before surfacing controls. Do not interrupt the existing Android TV v2 connection.
+
+Philips JointSpace v1 public endpoints warrant a separate hardware investigation; a responding 1925 port alone is not proof of Philips because other portal platforms reuse it. Do not embed extracted Philips application secrets to implement v6 pairing. Existing Android/Google TV compatibility continues to apply to supported models.
+
+## Capability surface
+
+The existing Codable Set<TVCapability> is the registry, rather than introducing a parallel OptionSet. Native press/release and app-shortcut semantics have explicit capability flags; adapters report them and the remote consumes them without checking brand. Additional discrete power, volume setting, inputs and subscriptions should be exposed only when backed by implemented, validated commands.
