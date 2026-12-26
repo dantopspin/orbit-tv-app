@@ -15,19 +15,21 @@ private final class TVHTTPFixtureProtocol: URLProtocol, @unchecked Sendable {
 
     private final class Registry: @unchecked Sendable {
         let lock = NSLock()
-        var routes: [String: Fixture] = [:]
+        var routes: [String: [Fixture]] = [:]
         var requests: [String: [URLRequest]] = [:]
 
-        func install(_ fixture: Fixture, for host: String) {
+        func install(_ fixtures: [Fixture], for host: String) {
             lock.lock(); defer { lock.unlock() }
-            routes[host] = fixture
+            routes[host] = fixtures
             requests[host] = []
         }
 
         func take(_ request: URLRequest) -> Fixture? {
             lock.lock(); defer { lock.unlock() }
-            guard let host = request.url?.host, let fixture = routes[host] else { return nil }
+            guard let host = request.url?.host, let queued = routes[host] else { return nil }
             requests[host, default: []].append(request)
+            guard let fixture = queued.first else { return nil }
+            routes[host] = Array(queued.dropFirst())
             return fixture
         }
 
@@ -48,8 +50,9 @@ private final class TVHTTPFixtureProtocol: URLProtocol, @unchecked Sendable {
     private var stopped = false
 
     static func install(_ fixture: Fixture, host: String) {
-        registry.install(fixture, for: host)
+        registry.install([fixture], for: host)
     }
+    static func install(_ fixtures: [Fixture], host: String) { registry.install(fixtures, for: host) }
     static func requests(host: String) -> [URLRequest] { registry.recorded(for: host) }
     static func remove(host: String) { registry.remove(host) }
 
@@ -235,3 +238,129 @@ final class LGRegistrationFixtureTests: XCTestCase {
         ]), .denied(authorizationFailure: true))
     }
 }
+
+#if DEBUG
+final class PhilipsJointSpaceV1FixtureTests: XCTestCase {
+    private func system(serial: String = "TESTSERIAL-A", version: Int? = nil) -> Data {
+        var json: [String: Any] = [
+            "serialnumber": serial, "model": "55PFL6007T/12",
+            "name": "Fixture Philips", "softwareversion": "synthetic-fw"
+        ]
+        if let version { json["api_version"] = ["Major": version] }
+        return try! JSONSerialization.data(withJSONObject: json)
+    }
+
+    private var sources: Data { Data(#"{"hdmi1":{"name":"HDMI 1"},"hdmi2":{"name":"HDMI 2"}}"#.utf8) }
+
+    @MainActor
+    private func withAdapter(
+        host: String, fixtures: [TVHTTPFixtureProtocol.Fixture],
+        expected: String? = nil,
+        run: (PhilipsJointSpaceV1Adapter) async throws -> Void
+    ) async rethrows {
+        TVHTTPFixtureProtocol.install(fixtures, host: host)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TVHTTPFixtureProtocol.self]
+        config.urlCache = nil
+        let session = URLSession(configuration: config)
+        defer {
+            session.invalidateAndCancel()
+            TVHTTPFixtureProtocol.remove(host: host)
+        }
+        let adapter = PhilipsJointSpaceV1Adapter(
+            device: TVDevice(id: expected ?? "philips-\(host)", name: "Fixture", platform: .philips, host: host, port: 1925),
+            expectedIdentity: expected, session: session)
+        try await run(adapter)
+    }
+
+    func testClearSerialIsCanonicalAcrossAddressesAndVersionOne() throws {
+        let identity = try JointSpaceV1Identity.parse(system())
+        let same = try JointSpaceV1Identity.parse(system(serial: "testserial-a", version: 1))
+        XCTAssertEqual(identity.id, same.id)
+        XCTAssertEqual(identity.id.count, 72)
+        XCTAssertEqual(TVReconnectIdentity.expectedID(for:
+            TVDevice(id: identity.id, name: identity.name, platform: .philips, host: "192.168.77.10")), identity.id)
+        XCTAssertNil(TVReconnectIdentity.expectedID(for:
+            TVDevice(id: "philips-192.168.77.10", name: "Fixture", platform: .philips, host: "192.168.77.10")))
+    }
+
+    func testV6EncryptedIdentityAndOtherPortalsAreRejected() throws {
+        XCTAssertThrowsError(try JointSpaceV1Identity.parse(system(version: 6)))
+        XCTAssertThrowsError(try JointSpaceV1Identity.parse(Data(#"{"serialnumber_encrypted":"synthetic","model_encrypted":"synthetic","softwareversion":"x"}"#.utf8)))
+        XCTAssertThrowsError(try JointSpaceV1Identity.parse(Data(#"{"serialnumber":"TESTSERIAL-A","model":"Vestel-TV","softwareversion":"x"}"#.utf8)))
+        XCTAssertThrowsError(try JointSpaceV1Identity.parse(system(serial: "00000000")))
+    }
+
+    func testWriteAcknowledgmentsDoNotAcceptPortalErrorPages() throws {
+        try JointSpaceV1Wire.validateAcknowledgement(Data("Ok".utf8))
+        try JointSpaceV1Wire.validateAcknowledgement(Data("{}".utf8))
+        XCTAssertThrowsError(try JointSpaceV1Wire.validateAcknowledgement(Data("<html>Login</html>".utf8)))
+        XCTAssertThrowsError(try JointSpaceV1Wire.validateAcknowledgement(Data(#"{"error":"not authorized"}"#.utf8)))
+        XCTAssertThrowsError(try JointSpaceV1Wire.validateAcknowledgement(Data()))
+    }
+
+    @MainActor
+    func testRealAdapterRechecksIdentityAndSendsOnlyPublicV1Key() async throws {
+        let host = "192.168.77.11"
+        try await withAdapter(host: host, fixtures: [
+            .init(body: system()), .init(body: sources), .init(body: system()), .init(body: Data("Ok".utf8))
+        ]) { adapter in
+            let connection = try await adapter.connect()
+            XCTAssertTrue(connection.capabilities.contains(.inputSelection))
+            XCTAssertFalse(connection.capabilities.contains(.appLaunching))
+            try await adapter.send(.up)
+            let requests = TVHTTPFixtureProtocol.requests(host: host)
+            XCTAssertEqual(requests.map { $0.url?.path }, ["/1/system", "/1/sources", "/1/system", "/1/input/key"])
+            XCTAssertEqual(requests.map { $0.httpMethod }, ["GET", "GET", "GET", "POST"])
+            XCTAssertTrue(requests.allSatisfy { $0.url?.scheme == "http" && $0.url?.port == 1925 && $0.value(forHTTPHeaderField: "Authorization") == nil })
+        }
+    }
+
+    @MainActor
+    func testRecycledAddressNeverReceivesMutation() async throws {
+        let host = "192.168.77.12"
+        try await withAdapter(host: host, fixtures: [
+            .init(body: system()), .init(body: sources), .init(body: system(serial: "TESTSERIAL-B"))
+        ]) { adapter in
+            _ = try await adapter.connect()
+            do { try await adapter.send(.power); XCTFail("Wrong TV should not receive a command") }
+            catch let error as TVControlError {
+                guard case .transport = error else { return XCTFail("Expected identity mismatch") }
+            }
+            let requests = TVHTTPFixtureProtocol.requests(host: host)
+            XCTAssertEqual(requests.count, 3)
+            XCTAssertTrue(requests.allSatisfy { $0.httpMethod == "GET" })
+        }
+    }
+
+    @MainActor
+    func testDeniedOptionalSourcesDoNotBlockEssentialRemote() async throws {
+        let host = "192.168.77.13"
+        try await withAdapter(host: host, fixtures: [
+            .init(body: system()), .init(status: 403)
+        ]) { adapter in
+            let connection = try await adapter.connect()
+            XCTAssertEqual(connection.state, .connected)
+            XCTAssertFalse(connection.capabilities.contains(.inputSelection))
+        }
+    }
+
+    @MainActor
+    func testOnlyAdvertisedSourceIDsCanBeSelected() async throws {
+        let host = "192.168.77.14"
+        try await withAdapter(host: host, fixtures: [
+            .init(body: system()), .init(body: sources), .init(body: system()), .init(body: sources)
+        ]) { adapter in
+            _ = try await adapter.connect()
+            do {
+                try await adapter.select(input: TVInput(id: "arbitrary", name: "Unknown"))
+                XCTFail("Unadvertised input was accepted")
+            } catch let error as TVControlError {
+                guard case .unsupported = error else { return XCTFail("Expected unsupported") }
+            }
+            XCTAssertEqual(TVHTTPFixtureProtocol.requests(host: host).count, 4)
+            XCTAssertFalse(TVHTTPFixtureProtocol.requests(host: host).contains { $0.httpMethod == "POST" })
+        }
+    }
+}
+#endif

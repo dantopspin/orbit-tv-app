@@ -105,16 +105,7 @@ enum SmartCastWire {
         pin.utf8.count == 4 && pin.utf8.allSatisfy { (48...57).contains($0) }
     }
 
-    static func validHost(_ host: String) -> Bool {
-        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4,
-              parts.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }),
-              let a = UInt8(parts[0]), let b = UInt8(parts[1]),
-              UInt8(parts[2]) != nil, let d = UInt8(parts[3]), d != 0, d != 255,
-              parts.allSatisfy({ String(UInt8($0) ?? 0) == String($0) })
-        else { return false }
-        return a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168)
-    }
+    static func validHost(_ host: String) -> Bool { TVEndpointAddress.isPrivateIPv4(host) }
 
     static func key(_ command: RemoteCommand) -> [String: Any] {
         let code: (Int, Int)

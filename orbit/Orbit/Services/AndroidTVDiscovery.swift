@@ -475,6 +475,11 @@ enum TVReconnectDiscovery {
             probe.id = "androidtv-\(candidate.host)"
             identified = try? await AndroidTVAdapter(device: probe).identifyForSelection()
         #if DEBUG
+        case .philips:
+            probe.id = "philips-\(candidate.host)"
+            let adapter = PhilipsJointSpaceV1Adapter(device: probe, expectedIdentity: expectedID)
+            identified = try? await adapter.identify()
+            await adapter.disconnect()
         case .vizio:
             probe.id = "vizio-\(candidate.host)"
             let adapter = VizioSmartCastAdapter(device: probe, expectedIdentity: expectedID)

@@ -288,13 +288,14 @@ enum TVReconnectIdentity {
         case .lgWebOS: prefix = "lg-"
         case .androidTV: prefix = "androidtv-"
         case .vizio: prefix = "vizio-"
+        case .philips: prefix = "philips-"
         default: return nil
         }
         guard device.id.hasPrefix(prefix) else { return nil }
         let suffix = String(device.id.dropFirst(prefix.count))
         guard !suffix.isEmpty, suffix.lowercased() != device.host.lowercased() else { return nil }
-        if device.platform == .androidTV || device.platform == .vizio {
-            guard suffix.count == (device.platform == .vizio ? 64 : 32),
+        if [.androidTV, .vizio, .philips].contains(device.platform) {
+            guard suffix.count == (device.platform == .androidTV ? 32 : 64),
                   suffix.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
         } else {
             // Old manual candidates may still contain a previous IP.
@@ -313,6 +314,18 @@ enum TVReconnectIdentity {
 
 
 enum TVEndpointAddress {
+    static func isPrivateIPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4,
+              parts.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              let a = UInt8(parts[0]), let b = UInt8(parts[1]),
+              UInt8(parts[2]) != nil, let d = UInt8(parts[3]), d != 0, d != 255,
+              parts.allSatisfy({ String(UInt8($0) ?? 0) == String($0) })
+        else { return false }
+        return a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168)
+    }
+
+
     /// RFC 3986 URL authority syntax; keep stored hosts unchanged.
     /// Scoped literals are intentionally not advertised as supported.
     static func urlHost(_ host: String) -> String {

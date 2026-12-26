@@ -1484,9 +1484,9 @@ final class SmartCastProtocolTests: XCTestCase {
         XCTAssertFalse(SmartCastWire.capabilities.contains(.nativePressRelease))
     }
 
-    func testReleaseScopeRejectsUnimplementedPlatforms() {
+    func testDebugScopeRejectsUnimplementedPlatforms() {
         XCTAssertFalse(TVPlatformAvailability.isEnabled(.vidaa))
-        XCTAssertFalse(TVPlatformAvailability.isEnabled(.philips))
+        XCTAssertTrue(TVPlatformAvailability.isEnabled(.philips))
         XCTAssertFalse(TVPlatformAvailability.isEnabled(.unknown))
         XCTAssertTrue(TVPlatformAvailability.isEnabled(.vizio))
     }
