@@ -65,3 +65,127 @@ Orbit contains an experimental Fire TV interoperability adapter based on communi
 ## Out of 1.0 scope
 
 VIDAA, Vizio, Philips and Apple TV are not part of the 1.0 release scope.
+
+
+## Optional LG live state and native holds
+
+LG registers independent, optional SSAP subscriptions for power, volume,
+mute, foreground app, sound output, launch points and external inputs.
+The remote is available without these subscriptions; unsupported/denied
+subscriptions do not invalidate the client key. State is held only for the
+current connection. The volume control reflects observed volume and mute
+when available; app and input lists use a full subscribed snapshot or the
+existing explicit request. Firmware-specific response shapes require
+physical-TV validation.
+
+Samsung and Android TV D-pad/volume long presses use the native press/release
+protocol after the hold threshold. LG and other platforms retain the 120ms
+coalesced tap-repeat fallback. Gestures end on release, drag-off, disappearance,
+scene inactivity or session invalidation; adapter disconnect attempts to
+flush any outstanding releases on the old socket. Delivery cannot be
+guaranteed once the TV/network has disconnected. Android key frames are
+submitted as one length-prefixed write using the pinned package's public
+data-send method; the package does not acknowledge server delivery.
+
+The subsequent app-link and wake work is described below and in MULTICAST.md.
+
+
+## Android TV app shortcuts
+
+Remote Service v2 supports an app-link request. Orbit uses the pinned
+AndroidTVRemoteControl package's DeepLink command for a fixed set of HTTPS
+shortcuts (YouTube, Netflix, Disney+, Prime Video). These are not an installed
+app inventory or a guarantee that a web link resolves to the expected app.
+A bounded, correlated remote-error observer can report explicit rejection;
+absence of an error is not proof of launch. Hardware and firmware validation
+remain required.
+
+## Regional expansion gates
+
+- Roku remains Debug-only. The [official ECP documentation](https://developer.roku.com/dev/docs/external-control-api)
+  explicitly restricts third-party mobile ECP commands, regardless of whether
+  a permissively licensed client library exists.
+- Fire TV remains experimental. No ADB/debugging workaround ships.
+- VIDAA is not shipped; extracted vendor certificates/keys are not suitable
+  for an independent App Store adapter. Seek documented third-party access.
+- Vizio SmartCast, Philips JointSpace, and Sony Simple IP Control are separate
+  candidates for documented protocol, licensing, pairing and real hardware
+  review. Do not claim a brand is universally supported across OS variants.
+- Advertise TV operating systems rather than all models sold under a brand.
+
+## Regional expansion — experimental Vizio SmartCast
+
+A Debug-only Swift SmartCast adapter now accepts a manually supplied private IPv4 address or bounded _viziocast._tcp Bonjour candidates, checks HTTPS ports 7345 and 9000, and requires the actual TV settings namespace plus a durable serial identity. Open ports, Cast names and soundbar metadata alone do not qualify. It implements on-screen four-digit PIN authorization, installation-stable device ID, Keychain-scoped token and leaf-certificate fingerprint, and the essential keypress remote. Authentication failure is handled both at HTTP and SmartCast response-envelope level. A changed leaf certificate requires deliberate user intervention rather than sending the previous token. Initial trust is local trust-on-first-use with an on-TV pairing confirmation, not public PKI authentication. No app catalog, discrete inputs, standby state tracking, or hardware-verified automatic discovery is claimed yet. The Debug reconnect scan matches the canonical serial identity before changing an endpoint; token use still requires the saved certificate pin.
+
+Release builds exclude the adapter and cannot enable Vizio, Roku, Fire TV, VIDAA, Philips or unknown devices. Hardware validation on at least a recent and a legacy Vizio TV, TLS certificate behavior and platform policy review are required before release enablement.
+
+## Sony and Philips follow-up
+
+Sony Bravia HTTP JSON-RPC and Simple IP are candidate optional capabilities, not separate default TV identities. Verify that the secondary endpoint belongs to the same physical TV, obtain explicit user authorization for IP Control, and verify discrete inputs and power on real hardware before surfacing controls. Do not interrupt the existing Android TV v2 connection.
+
+Philips JointSpace v1 public endpoints now have a Debug-only implementation and still require separate hardware validation; a responding 1925 port alone is not proof of Philips because other portal platforms reuse it. Do not embed extracted Philips application secrets to implement v6 pairing. Existing Android/Google TV compatibility continues to apply to supported models.
+
+## Capability surface
+
+The existing Codable Set<TVCapability> is the registry, rather than introducing a parallel OptionSet. Native press/release and app-shortcut semantics have explicit capability flags; adapters report them and the remote consumes them without checking brand. Additional discrete power, volume setting, inputs and subscriptions should be exposed only when backed by implemented, validated commands.
+
+## Pairing and transport stabilization
+
+The LG registration attempt is correlated to its own request ID and has
+one monotonic deadline (eight seconds for a stored key; up to sixty seconds
+if the TV explicitly prompts). Unrelated response IDs do not complete
+pairing or revoke credentials. An explicit PIN-only request is reported as
+unsupported rather than silently treated as a prompt. Prompt rejection and
+timeout are recoverable user actions; a matched registration authorization
+failure with a stored token and no new prompt invalidates that token.
+Ordinary endpoint failures, including response envelopes with
+`returnValue: false`, do not count as success. Certificate and firmware
+behavior still need actual TV testing, including firmware that may differ in
+registration response IDs.
+
+Samsung metadata probes reject redirects, malformed JSON, missing or blank
+stable identity, non-Tizen responses and recycled-IP identity mismatch;
+cancellation is propagated separately from reachability errors.
+
+### Additional regional research boundaries
+
+Sony JSON-RPC uses `/sony/system` for power and `/sony/avContent` for sources
+and discrete input selection. A PSK may be sent as an HTTP header on some TV
+models. Do not send a stored PSK to a discovered IP based solely on the
+Android TV service hostname or Sony manufacturer name. A verified link from
+the existing Android server-key identity to the Sony API identity and
+explicit user authorization are required before enabling the optional
+controls. No new Sony TV record or PSK field is mounted yet.
+
+Legacy JointSpace v1 can expose clear serial/model data at `/1/system`, but
+some later v1 sets expose encrypted identity fields, and 1925 is also used
+by other TV platforms. The Debug adapter is scoped to confirmed Philips v1
+models with clear durable identity; do not decrypt vendor data using
+extracted keys or fall back to port-only identity. No Philips v6 or Titan
+MQTT implementation is included.
+
+
+## Experimental Philips JointSpace v1
+
+Debug builds can probe a manually entered RFC1918 IPv4 address on TCP 1925
+using `GET /1/system`. Only a clear hardware serial, a narrowly recognized
+Philips retail model and a nonempty firmware version qualify. Reject
+port-only matches, missing/placeholder serials, encrypted-only metadata and
+explicit API versions other than v1. The serial is hashed into a canonical
+platform-specific ID. The adapter never sends credentials, follows redirects,
+or contacts v6/Titan endpoints.
+
+An ephemeral, reusable URLSession supports basic directional navigation,
+touchpad key simulation, power toggle, volume/mute and channels. Discrete
+source selection is exposed only when a valid source list was returned and
+the chosen source is listed again immediately before selection. App launching,
+text input, playback, live subscriptions, automatic discovery and background
+DHCP scanning are not supported by this adapter. It verifies the serial
+before each mutation, not just when connecting; this narrows recycled-IP
+risk but cannot cryptographically authenticate legacy plain HTTP or eliminate
+a race between two requests. It is Debug-only and must not be marketed as
+supported until tested on legacy Philips hardware and reviewed for release.
+
+Synthetic fixture tests exercise the actual HTTP path, optional source
+permission rejection, identity recheck, source allowlist and explicit legacy
+write acknowledgement. They do not simulate a physical TV.

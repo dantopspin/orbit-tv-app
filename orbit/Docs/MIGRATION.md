@@ -19,3 +19,36 @@ Before releasing, test an actual upgrade over the installed App Store version wi
 Source/reference integrity and shell syntax can be checked outside Xcode. Run the root iOS Build workflow and verify Debug build, unit tests and Release simulator build. Sign and archive in Xcode, then validate on physical hardware and TestFlight. Repository cleanup alone is not a production-readiness certification.
 
 The original supplied patch is archived under `patches/` and must not be applied again.
+
+### Native baseline rollback compatibility
+
+The RC adds session-derived native press/release and app-shortcut capabilities.
+Those flags are not part of the previous native repository's closed capability
+enum, so writing them into the existing saved-TV JSON array would make that
+older decoder reject the entire array. Persist only the established baseline
+capabilities; the current adapter rediscovers new flags on connection. Keep
+room labels, identity, aliases and optional MAC fields intact. Regression
+fixtures exercise the actual closed baseline capability set and verify that the
+new runtime flags remain available in memory.
+
+This is narrowly verified against the previous **native repository** schema,
+not the unknown App Store/Rork binary. A replacement hotfix may still need
+other compatibility work, and the physical upgrade test remains mandatory.
+
+### Unreadable saved-TV data guard
+
+Unknown capability strings in otherwise valid TV records are ignored by the
+current decoder, without granting any unsupported feature. Required identity
+fields and malformed capability types still fail decoding. If a native saved-TV
+record cannot be decoded at all, automatic initialization does not rewrite the
+blob, selection, or Free slot. An explicit replacement that reaches persistence
+backs up the original local value and original selection/Free-slot metadata in
+`orbit.savedDevicesRecovery` before writing; a different existing backup blocks
+that replacement from being written. The backup contains local TV metadata,
+not Keychain credentials, and is never included in diagnostics.
+
+This is a loss-prevention mechanism, not a migration or automatic recovery flow.
+Unrecoverable records with an existing backup conflict require recovery by a
+future explicit user-facing repair flow; new in-memory changes in that case
+are not persisted. Do not suggest deleting or reinstalling the app as a
+migration fix. The published app's storage schema still needs verification.

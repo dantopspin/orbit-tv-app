@@ -38,6 +38,8 @@ enum TVCapability: String, Codable, Hashable, Sendable {
     case playback
     case channels
     case wakeOnLAN
+    case nativePressRelease
+    case appShortcuts
 }
 
 /// The TV that last reached a successful connection, persisted on the
@@ -62,6 +64,13 @@ struct TVDevice: Identifiable, Codable, Hashable, Sendable {
     var discoveryID: String?
     var discoveryIDs: Set<String>?
     var capabilities: Set<TVCapability>
+    // Optional for backwards compatibility with existing saved devices.
+    var macAddresses: [String]?
+    var manualWakeMAC: String?
+
+    var wakeAddresses: [String] {
+        TVMACAddress.normalized((macAddresses ?? []) + [manualWakeMAC].compactMap { $0 }) ?? []
+    }
 
     init(
         id: String,
@@ -72,7 +81,9 @@ struct TVDevice: Identifiable, Codable, Hashable, Sendable {
         roomName: String? = nil,
         discoveryID: String? = nil,
         discoveryIDs: Set<String>? = nil,
-        capabilities: Set<TVCapability> = []
+        capabilities: Set<TVCapability> = [],
+        macAddresses: [String]? = nil,
+        manualWakeMAC: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -83,6 +94,32 @@ struct TVDevice: Identifiable, Codable, Hashable, Sendable {
         self.discoveryID = discoveryID
         self.discoveryIDs = discoveryIDs
         self.capabilities = capabilities
+        self.macAddresses = TVMACAddress.normalized(macAddresses ?? [])
+        self.manualWakeMAC = manualWakeMAC.flatMap { TVMACAddress.normalized([$0])?.first }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, platform, host, port, roomName, discoveryID, discoveryIDs
+        case capabilities, macAddresses, manualWakeMAC
+    }
+
+    // A capability introduced by a newer build must not make the entire
+    // saved-TV array unreadable. Unknown names are not treated as supported.
+    // Identity, platform and other required fields remain strictly decoded.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        platform = try container.decode(TVPlatform.self, forKey: .platform)
+        host = try container.decode(String.self, forKey: .host)
+        port = try container.decodeIfPresent(Int.self, forKey: .port)
+        roomName = try container.decodeIfPresent(String.self, forKey: .roomName)
+        discoveryID = try container.decodeIfPresent(String.self, forKey: .discoveryID)
+        discoveryIDs = try container.decodeIfPresent(Set<String>.self, forKey: .discoveryIDs)
+        let names = try container.decode([String].self, forKey: .capabilities)
+        capabilities = Set(names.compactMap(TVCapability.init(rawValue:)))
+        macAddresses = try container.decodeIfPresent([String].self, forKey: .macAddresses)
+        manualWakeMAC = try container.decodeIfPresent(String.self, forKey: .manualWakeMAC)
     }
 
     var discoveryAliases: Set<String> {
@@ -110,6 +147,26 @@ struct TVDevice: Identifiable, Codable, Hashable, Sendable {
         // New writes use the alias set. Keep the legacy field only for
         // decoding existing installs.
         discoveryID = nil
+    }
+}
+
+/// The previous native repository baseline decodes capabilities as a closed enum.
+/// New session-only flags must not enter the persisted capability array,
+/// otherwise a hotfix based on that baseline cannot decode any saved TV.
+/// Keep live capabilities intact in memory, and re-negotiate them on connect.
+enum SavedTVPersistence {
+    private static let baselineCapabilities: Set<TVCapability> = [
+        .directionalNavigation, .touchpad, .keyboard, .power, .volume,
+        .mute, .inputSelection, .appLaunching, .playback, .channels, .wakeOnLAN
+    ]
+
+    static func encode(_ devices: [TVDevice]) throws -> Data {
+        let compatible = devices.map { device in
+            var persisted = device
+            persisted.capabilities.formIntersection(baselineCapabilities)
+            return persisted
+        }
+        return try JSONEncoder().encode(compatible)
     }
 }
 
@@ -154,7 +211,19 @@ struct TVInput: Identifiable, Hashable, Sendable {
     var name: String
 }
 
+struct TVLiveState: Equatable, Sendable {
+    var volume: Int?
+    var muted: Bool?
+    var foregroundAppID: String?
+    var soundOutput: String?
+    var powerState: TVConnectionState?
+    var apps: [TVApp]?
+    var inputs: [TVInput]?
+}
+
 enum TVAdapterEvent: Equatable, Sendable {
+    case macAddressesChanged([String])
+    case liveStateChanged(TVLiveState)
     case disconnected(message: String?)
     case powerStateChanged(TVConnectionState)
     case pairingRevoked(message: String?)
@@ -235,4 +304,112 @@ struct RemoteFavorite: Identifiable, Codable, Hashable, Sendable {
     let kind: RemoteFavoriteKind
     let targetID: String
     let name: String
+}
+
+
+// Protocol PINs are ASCII on the wire, not arbitrary Unicode digits.
+enum TVPairingCode {
+    static func normalized(_ value: String, length: Int, decimalOnly: Bool = false) -> String {
+        let bytes: [UInt8] = value.utf8.compactMap { byte in
+            if (48...57).contains(byte) { return byte }
+            guard !decimalOnly else { return nil }
+            if (65...70).contains(byte) { return byte }
+            if (97...102).contains(byte) { return byte - 32 }
+            return nil
+        }
+        return String(decoding: bytes.prefix(max(0, length)), as: UTF8.self)
+    }
+}
+
+
+// Reconnect only accepts the same canonical protocol identity, never an
+// address, Bonjour friendly name or discovery alias.
+enum TVReconnectIdentity {
+    static func expectedID(for device: TVDevice) -> String? {
+        let prefix: String
+        switch device.platform {
+        case .samsung: prefix = "samsung-"
+        case .lgWebOS: prefix = "lg-"
+        case .androidTV: prefix = "androidtv-"
+        case .vizio: prefix = "vizio-"
+        case .philips: prefix = "philips-"
+        default: return nil
+        }
+        guard device.id.hasPrefix(prefix) else { return nil }
+        let suffix = String(device.id.dropFirst(prefix.count))
+        guard !suffix.isEmpty, suffix.lowercased() != device.host.lowercased() else { return nil }
+        if [.androidTV, .vizio, .philips].contains(device.platform) {
+            guard suffix.count == (device.platform == .androidTV ? 32 : 64),
+                  suffix.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        } else {
+            // Old manual candidates may still contain a previous IP.
+            if suffix.contains(":") && !suffix.hasPrefix("uuid:") { return nil }
+            if suffix.split(separator: ".").count == 4,
+               suffix.split(separator: ".").allSatisfy({ UInt8($0) != nil }) { return nil }
+        }
+        return device.id
+    }
+
+    static func matches(expectedID: String, platform: TVPlatform, candidate: TVDevice) -> Bool {
+        candidate.platform == platform && candidate.id == expectedID &&
+            self.expectedID(for: candidate) == expectedID
+    }
+}
+
+
+enum TVEndpointAddress {
+    static func isPrivateIPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4,
+              parts.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              let a = UInt8(parts[0]), let b = UInt8(parts[1]),
+              UInt8(parts[2]) != nil, let d = UInt8(parts[3]), d != 0, d != 255,
+              parts.allSatisfy({ String(UInt8($0) ?? 0) == String($0) })
+        else { return false }
+        return a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168)
+    }
+
+
+    /// RFC 3986 URL authority syntax; keep stored hosts unchanged.
+    /// Scoped literals are intentionally not advertised as supported.
+    static func urlHost(_ host: String) -> String {
+        if host.hasPrefix("["), host.hasSuffix("]") { return host }
+        return host.contains(":") ? "[\(host)]" : host
+    }
+}
+
+
+// Only six-byte unicast addresses may be used as wake targets.
+enum TVMACAddress {
+    static func bytes(_ raw: String) -> [UInt8]? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hex = trimmed.replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: "-", with: "")
+        guard hex.utf8.count == 12,
+              hex.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else { return nil }
+        let characters = Array(hex)
+        var result: [UInt8] = []
+        for offset in stride(from: 0, to: 12, by: 2) {
+            guard let byte = UInt8(String(characters[offset..<offset + 2]), radix: 16) else { return nil }
+            result.append(byte)
+        }
+        guard result[0] & 1 == 0, result.contains(where: { $0 != 0 }) else { return nil }
+        return result
+    }
+
+    static func normalized(_ raw: [String]) -> [String]? {
+        let values = Set(raw.compactMap { value in
+            bytes(value)?.map { String(format: "%02x", $0) }.joined(separator: ":")
+        }).sorted()
+        return values.isEmpty ? nil : Array(values.prefix(4))
+    }
+
+    static func lgConnectionAddresses(_ payload: [String: Any]) -> [String]? {
+        // Only the TV's own explicitly named interfaces, never arbitrary
+        // nested gateway/router/peer MAC addresses.
+        let addresses = ["wiredInfo", "wifiInfo"].compactMap {
+            (payload[$0] as? [String: Any])?["macAddress"] as? String
+        }
+        return normalized(addresses)
+    }
 }

@@ -4,13 +4,18 @@ import Security
 @MainActor
 final class LGWebOSAdapter: NSObject, TVControlling {
     private(set) var device: TVDevice
+    private let expectedIdentity: String?
 
     private static let securePort = 3001
 
     private let trustDelegate: LGLocalTrustDelegate
     private let eventEmitter = TVAdapterEventEmitter()
+    private(set) var liveState = TVLiveState()
+    private var liveSubscriptionTask: Task<Void, Never>?
+    private var activeSubscriptions: [String: LGStateSubscription] = [:]
 
     private var transport: JSONWebSocketTransport?
+    private var connectionGeneration = 0
     private var pointerSession: URLSession?
     private var pointerTask: URLSessionWebSocketTask?
     private var pointerReaderTask: Task<Void, Never>?
@@ -37,8 +42,9 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         }
     }
 
-    init(device: TVDevice) {
+    init(device: TVDevice, expectedIdentity: String? = nil) {
         self.device = device
+        self.expectedIdentity = expectedIdentity
         self.trustDelegate = LGLocalTrustDelegate(
             host: device.host
         )
@@ -47,7 +53,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     func identify() async throws -> TVDevice {
         guard let url = URL(
             string:
-                "wss://\(device.host):\(Self.securePort)"
+                "wss://\(TVEndpointAddress.urlHost(device.host)):\(Self.securePort)"
         ) else {
             throw TVControlError.invalidResponse
         }
@@ -70,7 +76,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             "id": "orbit_hello",
             "type": "hello",
             "payload": [:]
-        ])
+        ], timeout: 5)
 
         let data = try await probe.nextEvent(
             timeout: 5
@@ -120,61 +126,65 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 
     func connect() async throws -> TVConnectionInfo {
         await disconnect()
+        try Task.checkCancellation()
+        let generation = connectionGeneration
+        do {
+            let identified = try await identify()
+            try checkConnection(generation)
+            if let expectedIdentity, identified.id != expectedIdentity {
+                throw TVControlError.transport("The saved LG TV could not be verified at this address.")
+            }
+            device = identified
 
-        let previousID = device.id
-        let identified = try await identify()
-        device = identified
+            try await connect(
+                using: "wss",
+                port: Self.securePort
+            )
 
-        if previousID != identified.id,
-           let credential =
-                try? PairingCredentialStore.load(
-                    LGCredential.self,
-                    platform: .lgWebOS,
-                    deviceID: previousID
-                ) {
-            try? PairingCredentialStore.save(
-                credential,
-                platform: .lgWebOS,
-                deviceID: identified.id
+            try checkConnection(generation)
+            // Optional metadata and subscriptions must not delay the remote.
+
+            let capabilities: Set<TVCapability> = [
+                .directionalNavigation,
+                .touchpad,
+                .keyboard,
+                .power,
+                .volume,
+                .mute,
+                .inputSelection,
+                .appLaunching,
+                .playback,
+                .channels
+            ]
+
+            device.capabilities = capabilities
+
+            try await connectPointerSocket(generation: generation)
+            try checkConnection(generation)
+            startLiveSubscriptions(generation: generation)
+
+            return TVConnectionInfo(
+                state: .connected,
+                capabilities: capabilities,
+                pairingRequirement: .none
             )
-            PairingCredentialStore.remove(
-                platform: .lgWebOS,
-                deviceID: previousID
-            )
+        } catch {
+            if connectionGeneration == generation { await disconnect() }
+            throw error
         }
+    }
 
-        try await connect(
-            using: "wss",
-            port: Self.securePort
-        )
-
-        await refreshDeviceMetadataIfAvailable()
-
-        let capabilities: Set<TVCapability> = [
-            .directionalNavigation,
-            .touchpad,
-            .keyboard,
-            .power,
-            .volume,
-            .mute,
-            .inputSelection,
-            .appLaunching,
-            .playback,
-            .channels
-        ]
-
-        device.capabilities = capabilities
-
-        try await connectPointerSocket()
-
-        return TVConnectionInfo(
-            state: .connected,
-            capabilities: capabilities,
-            pairingRequirement: .none
-        )
+    private func checkConnection(_ generation: Int) throws {
+        try Task.checkCancellation()
+        guard connectionGeneration == generation else { throw CancellationError() }
     }
 
     func disconnect() async {
+        connectionGeneration += 1
+        liveSubscriptionTask?.cancel()
+        liveSubscriptionTask = nil
+        activeSubscriptions.removeAll()
+        liveState = TVLiveState()
         pointerPingTask?.cancel()
         pointerPingTask = nil
 
@@ -224,6 +234,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     }
 
     func apps() async throws -> [TVApp] {
+        if let apps = liveState.apps { return apps }
         let payload = try await request(
             uri:
                 "ssap://com.webos.applicationManager/listLaunchPoints"
@@ -254,6 +265,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     }
 
     func inputs() async throws -> [TVInput] {
+        if let inputs = liveState.inputs { return inputs }
         let payload = try await request(
             uri:
                 "ssap://tv/getExternalInputList"
@@ -298,7 +310,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     ) async throws {
         guard let url = URL(
             string:
-                "\(scheme)://\(device.host):\(port)"
+                "\(scheme)://\(TVEndpointAddress.urlHost(device.host)):\(port)"
         ) else {
             throw TVControlError.invalidResponse
         }
@@ -336,141 +348,67 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             platform: .lgWebOS,
             deviceID: device.id
         )
-        var usedStoredClientKey =
-            credential?.clientKey != nil
-        var retriedWithoutStoredKey = false
+        let usedStoredClientKey = credential?.clientKey != nil
 
         try await transport.sendJSONObject(
             registrationMessage(
                 clientKey: credential?.clientKey
-            )
+            ), timeout: 5
         )
 
         var sawPrompt = false
+        // A noisy socket cannot extend pairing indefinitely. A prompt may
+        // extend a stored-key attempt once, but fresh pairing has one budget.
+        let started = ProcessInfo.processInfo.systemUptime
+        var deadline = started + (usedStoredClientKey ? 8 : 60)
 
-        for _ in 0..<8 {
+        while ProcessInfo.processInfo.systemUptime < deadline {
             let data: Data
-
             do {
                 data = try await transport.nextEvent(
-                    timeout: 60
+                    timeout: max(0.01, deadline - ProcessInfo.processInfo.systemUptime)
                 )
             } catch {
-                if sawPrompt {
-                    throw TVControlError.permissionDenied(
-                        "Check your LG TV and accept the Orbit pairing prompt."
-                    )
+                if error is CancellationError || Task.isCancelled || self.transport !== transport {
+                    throw CancellationError()
                 }
-
+                if sawPrompt {
+                    throw TVControlError.permissionDenied("LG pairing timed out. Tap Reconnect and approve Orbit on the TV.")
+                }
                 throw error
             }
+            try Task.checkCancellation()
+            guard self.transport === transport else { throw CancellationError() }
 
-            let root = try decode(data)
-
-            if root["type"] as? String == "response",
-               let payload =
-                   root["payload"] as? [String: Any],
-               let pairingType =
-                   payload["pairingType"] as? String {
-                sawPrompt =
-                    pairingType.uppercased() ==
-                    "PROMPT"
+            switch LGRegistrationEvent.parse(try decode(data)) {
+            case .ignore:
                 continue
-            }
-
-            if root["type"] as? String == "registered",
-               let payload =
-                   root["payload"] as? [String: Any],
-               let clientKey =
-                   payload["client-key"] as? String,
-               !clientKey.isEmpty {
-                try? PairingCredentialStore.save(
-                    LGCredential(
-                        clientKey: clientKey
-                    ),
-                    platform: .lgWebOS,
-                    deviceID: device.id
+            case .prompt:
+                if !sawPrompt {
+                    sawPrompt = true
+                    if usedStoredClientKey { deadline = started + 60 }
+                }
+            case .pin:
+                // Do not mistake a PIN-only challenge for a successful prompt.
+                throw TVControlError.permissionDenied("This LG TV requests PIN pairing. Orbit currently supports on-TV approval prompts.")
+            case .registered(let clientKey):
+                try PairingCredentialStore.save(
+                    LGCredential(clientKey: clientKey), platform: .lgWebOS, deviceID: device.id
                 )
-
-                let connectedDeviceID =
-                    device.id
-
-                transport.onEvent = {
-                    [weak eventEmitter] data in
-
-                    guard let root = try? JSONSerialization.jsonObject(
-                        with: data
-                    ) as? [String: Any],
-                    root["type"] as? String == "error" else {
-                        return
-                    }
-
-                    let message =
-                        (root["error"] as? String) ??
-                        "LG TV rejected a request."
-                    let lowered =
-                        message.lowercased()
-
-                    guard lowered.contains("401") ||
-                            lowered.contains("403") ||
-                            lowered.contains(
-                                "unauthorized"
-                            ) else {
-                        return
-                    }
-
-                    PairingCredentialStore.remove(
-                        platform: .lgWebOS,
-                        deviceID: connectedDeviceID
-                    )
-
-                    eventEmitter?.yield(
-                        .pairingRevoked(
-                            message:
-                                "Your LG TV removed Orbit. Tap Reconnect, then choose Allow on the TV."
-                        )
-                    )
+                let connectedDeviceID = device.id
+                transport.onEvent = { [weak self, weak transport] data in
+                    guard let self, let transport, self.transport === transport else { return }
+                    self.routeLiveEvent(data, connectedDeviceID: connectedDeviceID)
                 }
-
                 return
-            }
-
-            if root["type"] as? String == "error" {
-                let message =
-                    (root["error"] as? String) ??
-                    "Pairing failed."
-                let lowered = message.lowercased()
-                let authorizationFailure =
-                    lowered.contains("401") ||
-                    lowered.contains("403") ||
-                    lowered.contains("unauthorized")
-
-                if authorizationFailure,
-                   usedStoredClientKey,
-                   !retriedWithoutStoredKey {
-                    PairingCredentialStore.remove(
-                        platform: .lgWebOS,
-                        deviceID: device.id
-                    )
-                    usedStoredClientKey = false
-                    retriedWithoutStoredKey = true
-                    sawPrompt = false
-
-                    try await transport.sendJSONObject(
-                        registrationMessage(
-                            clientKey: nil
-                        )
-                    )
-                    continue
+            case .denied(let authorizationFailure):
+                if authorizationFailure, usedStoredClientKey, !sawPrompt {
+                    PairingCredentialStore.remove(platform: .lgWebOS, deviceID: device.id)
+                    throw TVControlError.permissionDenied("LG TV no longer recognizes Orbit. Tap Reconnect and approve Orbit on the TV.")
                 }
-
-                if authorizationFailure ||
-                    sawPrompt {
-                    throw TVControlError.permissionDenied(
-                        "LG TV denied Orbit. Connect again and accept the pairing prompt on your TV."
-                    )
+                if authorizationFailure || sawPrompt {
+                    throw TVControlError.permissionDenied("LG TV declined the pairing request. Tap Reconnect to try again.")
                 }
-
                 throw TVControlError.invalidResponse
             }
         }
@@ -480,17 +418,29 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         )
     }
 
-    private func connectPointerSocket() async throws {
+    // The paired TV can return either its secure or legacy pointer socket.
+    // Never follow URLs to a different device, port, or protocol.
+    static func validPointerURL(_ raw: String, host: String) -> URL? {
+        guard let components = URLComponents(string: raw),
+              let scheme = components.scheme?.lowercased(),
+              let target = components.host,
+              TVEndpointAddress.urlHost(target).lowercased() == TVEndpointAddress.urlHost(host).lowercased(),
+              components.user == nil, components.password == nil, components.fragment == nil,
+              (scheme == "wss" && components.port == 3001) ||
+                (scheme == "ws" && components.port == 3000) else { return nil }
+        return components.url
+    }
+
+    private func connectPointerSocket(generation: Int) async throws {
         let payload = try await request(
             uri:
                 "ssap://com.webos.service.networkinput/getPointerInputSocket"
         )
 
+        try checkConnection(generation)
         guard let socketPath =
             payload["socketPath"] as? String,
-              let url = URL(
-                  string: socketPath
-              ) else {
+              let url = Self.validPointerURL(socketPath, host: device.host) else {
             throw TVControlError.invalidResponse
         }
 
@@ -590,25 +540,85 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     private func sendPing(
         on task: URLSessionWebSocketTask
     ) async throws {
-        try await withCheckedThrowingContinuation {
-            (
-                continuation:
-                    CheckedContinuation<Void, Error>
-            ) in
-
+        let gate = AdapterCallbackGate<Void>()
+        try await gate.wait {
+            gate.fail(after: 10, with: TVControlError.unreachable)
             task.sendPing { error in
-                if let error {
-                    continuation.resume(
-                        throwing: error
-                    )
-                } else {
-                    continuation.resume()
-                }
+                if let error { gate.fail(error) } else { gate.succeed(()) }
             }
         }
     }
 
-    private func refreshDeviceMetadataIfAvailable() async {
+    private func startLiveSubscriptions(generation: Int) {
+        liveSubscriptionTask?.cancel()
+        liveSubscriptionTask = Task { @MainActor [weak self] in
+            guard let self, let transport = self.transport else { return }
+            for subscription in LGStateSubscription.allCases {
+                guard !Task.isCancelled, self.connectionGeneration == generation,
+                      self.transport === transport else { return }
+                self.requestCounter += 1
+                let id = "orbit_live_\(self.requestCounter)"
+                self.activeSubscriptions[id] = subscription
+                do {
+                    try await transport.sendJSONObject([
+                        "type": "subscribe", "id": id, "uri": subscription.rawValue
+                    ], timeout: 2)
+                } catch {
+                    guard self.connectionGeneration == generation else { return }
+                    self.activeSubscriptions.removeValue(forKey: id)
+                    if Task.isCancelled { return }
+                }
+            }
+            guard self.connectionGeneration == generation, !Task.isCancelled else { return }
+            await self.refreshWakeAddressesIfAvailable(generation: generation)
+            guard self.connectionGeneration == generation, !Task.isCancelled else { return }
+            await self.refreshDeviceMetadataIfAvailable(generation: generation)
+        }
+    }
+
+    private func routeLiveEvent(_ data: Data, connectedDeviceID: String) {
+        guard let root = try? decode(data) else { return }
+        let id = root["id"] as? String
+        if let id, id.hasPrefix("orbit_live_") {
+            guard let subscription = activeSubscriptions[id] else { return }
+            let payload = root["payload"] as? [String: Any] ?? [:]
+            if root["type"] as? String == "error" || payload["returnValue"] as? Bool == false {
+                // A denied optional subscription is not revoked pairing.
+                activeSubscriptions.removeValue(forKey: id)
+                // If support disappears mid-session, do not retain stale
+                // app/input caches or audio data as if still subscribed.
+                if LGStateReducer.clear(subscription, state: &liveState) {
+                    eventEmitter.yield(.liveStateChanged(liveState))
+                }
+                return
+            }
+            guard LGStateReducer.apply(subscription, payload: payload, to: &liveState) else { return }
+            eventEmitter.yield(.liveStateChanged(liveState))
+            return
+        }
+
+        // Only a registration-level authorization failure is evidence that
+        // the client key is invalid. Uncorrelated request errors are not.
+        guard id == "register_0", root["type"] as? String == "error",
+              let message = root["error"] as? String else { return }
+        let lowered = message.lowercased()
+        guard lowered.contains("401") || lowered.contains("403") || lowered.contains("unauthorized") else { return }
+        liveSubscriptionTask?.cancel()
+        activeSubscriptions.removeAll()
+        PairingCredentialStore.remove(platform: .lgWebOS, deviceID: connectedDeviceID)
+        eventEmitter.yield(.pairingRevoked(message: "Your LG TV removed Orbit. Tap Reconnect, then choose Allow on the TV."))
+    }
+
+    private func refreshWakeAddressesIfAvailable(generation: Int) async {
+        guard let payload = try? await request(
+            uri: "ssap://com.webos.service.connectionmanager/getinfo"
+        ), connectionGeneration == generation, !Task.isCancelled,
+           let addresses = TVMACAddress.lgConnectionAddresses(payload) else { return }
+        device.macAddresses = addresses
+        eventEmitter.yield(.macAddressesChanged(addresses))
+    }
+
+    private func refreshDeviceMetadataIfAvailable(generation: Int) async {
         guard let payload = try? await request(
             uri:
                 "ssap://com.webos.service.update/getCurrentSWInformation"
@@ -616,6 +626,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             return
         }
 
+        guard connectionGeneration == generation, !Task.isCancelled else { return }
         if let modelName =
                 payload["model_name"] as? String,
            device.name == "LG TV",
@@ -650,6 +661,8 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             id: id,
             timeout: 8
         )
+        try Task.checkCancellation()
+        guard self.transport === transport else { throw CancellationError() }
         let response = try decode(data)
 
         if response["type"] as? String == "error" {
@@ -681,9 +694,11 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             )
         }
 
-        return (
-            response["payload"] as? [String: Any]
-        ) ?? [:]
+        let result = (response["payload"] as? [String: Any]) ?? [:]
+        if result["returnValue"] as? Bool == false {
+            throw TVControlError.rejected(status: nil, message: "LG TV rejected that request. Try again.")
+        }
+        return result
     }
 
     private func sendPointerButton(
@@ -697,10 +712,17 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             "type:button\nname:\(name)\n\n"
 
         do {
-            try await task.send(
-                .string(message)
-            )
+            let gate = AdapterCallbackGate<Void>()
+            try await gate.wait {
+                gate.fail(after: 3, with: TVControlError.unreachable)
+                task.send(.string(message)) { error in
+                    if let error { gate.fail(error) } else { gate.succeed(()) }
+                }
+            }
+            try Task.checkCancellation()
+            guard pointerTask === task else { throw CancellationError() }
         } catch {
+            if Task.isCancelled || error is CancellationError { throw CancellationError() }
             if pointerTask === task {
                 eventEmitter.yield(
                     .disconnected(
@@ -881,5 +903,110 @@ private final class LGLocalTrustDelegate:
         }
 
         return false
+    }
+}
+
+
+// Correlate pairing responses to the registration request, not unrelated
+// subscription/pointer events on the same socket.
+enum LGRegistrationEvent: Equatable {
+    case ignore
+    case prompt
+    case pin
+    case registered(String)
+    case denied(authorizationFailure: Bool)
+
+    static func parse(_ root: [String: Any]) -> LGRegistrationEvent {
+        guard root["id"] as? String == "register_0" else { return .ignore }
+        let payload = root["payload"] as? [String: Any] ?? [:]
+        switch root["type"] as? String {
+        case "registered":
+            guard let key = payload["client-key"] as? String,
+                  !key.isEmpty, key.utf8.count <= 4096 else { return .denied(authorizationFailure: false) }
+            return .registered(key)
+        case "response":
+            if payload["returnValue"] as? Bool == false { return .denied(authorizationFailure: false) }
+            switch (payload["pairingType"] as? String)?.uppercased() {
+            case "PROMPT": return .prompt
+            case "PIN": return .pin
+            default: return .ignore
+            }
+        case "error":
+            let message = (root["error"] as? String ?? "").lowercased()
+            return .denied(authorizationFailure: message.contains("401") || message.contains("403") || message.contains("unauthorized"))
+        default: return .ignore
+        }
+    }
+}
+
+// Each subscription has its own request ID for the lifetime of one socket.
+// Protocol endpoints cross-checked against aiowebostv; independently implemented.
+enum LGStateSubscription: String, CaseIterable {
+    case power = "ssap://com.webos.service.tvpower/power/getPowerState"
+    case volume = "ssap://audio/getVolume"
+    case mute = "ssap://audio/getStatus"
+    case foreground = "ssap://com.webos.applicationManager/getForegroundAppInfo"
+    case soundOutput = "ssap://com.webos.service.apiadapter/audio/getSoundOutput"
+    case apps = "ssap://com.webos.applicationManager/listLaunchPoints"
+    case inputs = "ssap://tv/getExternalInputList"
+}
+
+enum LGStateReducer {
+    static func clear(_ subscription: LGStateSubscription, state: inout TVLiveState) -> Bool {
+        let previous = state
+        switch subscription {
+        case .power: state.powerState = nil
+        // Volume and mute may be reported by two independent endpoints.
+        case .volume: state.volume = nil
+        case .mute: state.muted = nil
+        case .foreground: state.foregroundAppID = nil
+        case .soundOutput: state.soundOutput = nil
+        case .apps: state.apps = nil
+        case .inputs: state.inputs = nil
+        }
+        return state != previous
+    }
+
+    @discardableResult
+    static func apply(_ subscription: LGStateSubscription, payload: [String: Any], to state: inout TVLiveState) -> Bool {
+        let previous = state
+        guard payload["returnValue"] as? Bool != false else { return false }
+        switch subscription {
+        case .power:
+            switch (payload["state"] as? String)?.lowercased() {
+            case "active", "screen off": state.powerState = .connected
+            case "power off", "suspend", "active standby": state.powerState = .off
+            default: break
+            }
+        case .volume, .mute:
+            let status = payload["volumeStatus"] as? [String: Any] ?? payload
+            if let volume = status["volume"] as? Int, (0...100).contains(volume) {
+                state.volume = volume
+            }
+            if let muted = (status["muteStatus"] ?? status["muted"] ?? status["mute"]) as? Bool {
+                state.muted = muted
+            }
+        case .foreground:
+            if let appID = payload["appId"] as? String { state.foregroundAppID = appID }
+        case .soundOutput:
+            if let output = payload["soundOutput"] as? String { state.soundOutput = output }
+        case .apps:
+            if payload["change"] != nil || payload["changed"] != nil {
+                state.apps = nil
+            } else if let items = payload["launchPoints"] as? [[String: Any]] {
+                state.apps = items.compactMap { item in
+                    guard let id = item["id"] as? String, !id.isEmpty else { return nil }
+                    return TVApp(id: id, name: item["title"] as? String ?? id)
+                }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            }
+        case .inputs:
+            if let items = payload["devices"] as? [[String: Any]] {
+                state.inputs = items.compactMap { item in
+                    guard let id = item["id"] as? String, !id.isEmpty else { return nil }
+                    return TVInput(id: id, name: item["label"] as? String ?? id)
+                }
+            }
+        }
+        return state != previous
     }
 }

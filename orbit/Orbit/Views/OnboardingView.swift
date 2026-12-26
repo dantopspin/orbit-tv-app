@@ -50,7 +50,7 @@ struct OnboardingFlowView: View {
                     }
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .frame(minHeight: 44)
+                    .frame(minHeight: OrbitDesign.minimumTouchTarget)
                     .accessibilityHint(
                         "Finish setup later from Orbit."
                     )
@@ -215,7 +215,7 @@ private struct FeatureLine: View {
                 .background(
                     Circle()
                         .fill(
-                            Color.primary.opacity(0.045)
+                            Color.orbitSubtleSurface
                         )
                 )
                 .foregroundStyle(.primary)

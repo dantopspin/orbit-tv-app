@@ -16,3 +16,79 @@ Orbit uses this Swift package for Android / Google TV Remote Service v2 wire mes
 
 The upstream MIT license is available at:
 https://github.com/odyshewroman/AndroidTVRemoteControl/blob/main/LICENSE.md
+
+
+## Discovery protocol research
+
+The fixed Bonjour service types and manufacturer TXT-field strategy were
+reviewed against [Smart-TV-Remote-Control](https://github.com/mazen-salah/Smart-TV-Remote-Control)
+(MIT, copyright 2024 mazen-salah). Orbit implements its own Swift
+classification, bounded browsing, protocol identity probes and cancellation;
+no Dart code or Flutter dependency is incorporated.
+
+Other references considered: WebOSClient (MIT), aiowebostv (Apache-2.0),
+TVCommanderKit (MIT), tv-remote (MIT), androidtvremote2 (Apache-2.0),
+androidtv-remote (MIT), BonjourPico (Unlicense, not MIT).
+No source or binary dependencies from these projects were incorporated.
+
+
+Reconnect design references: Home Assistant Core (Apache-2.0),
+androidtvremote2 (Apache-2.0), PolyAI iOS SDK (Apache-2.0), and
+dev-tunnels-swift (MIT). Repository licenses were checked; Orbit retains its
+own Swift callbacks, session epoch, adapter boundary and reconnect policy.
+No third-party source or new dependencies are incorporated in this change.
+
+
+Live state and remote-key protocol references: aiowebostv (Apache-2.0),
+LgConnectWs (MIT), WebOSClient (MIT), androidtv-remote (MIT),
+androidtvremote2 (Apache-2.0), simple-wake-on-lan (MIT). Repository licenses
+were checked; the LG endpoint and Android key-direction behavior were
+cross-checked against upstream source. Orbit retains its independent Swift
+state reducer, request routing and adapter implementation. No new dependency,
+signed test manifest or GPL source is incorporated.
+
+
+App-link and wake research references: the existing pinned AndroidTVRemoteControl
+MIT package (public DeepLink and send APIs), androidtv-remote (MIT) RemoteError
+and field-90 protocol definitions, aiowebostv (Apache-2.0) connection-manager
+endpoint and interface fields, Awake (MIT), and BonjourPico (Unlicense). The
+framing observer, validated local address cache, and nonblocking BSD socket
+wake implementation are Orbit's Swift code. No vendor keys, additional
+dependency, or third-party proprietary code is incorporated.
+
+## SmartCast and regional protocol references
+
+Orbit's Debug-only SmartCast implementation uses protocol behavior and keycode mappings documented by [raman325/vizaio](https://github.com/raman325/vizaio) (MIT, Copyright (c) 2026 Raman Gupta). It is independently implemented with Foundation, CryptoKit, and Security, not a bundled Python client. License: https://github.com/raman325/vizaio/blob/main/LICENSE
+
+Reviewed possible future references: [Drafteed/pybravia](https://github.com/Drafteed/pybravia), [bitfocus/companion-module-sony-bravia-simpleip](https://github.com/bitfocus/companion-module-sony-bravia-simpleip), and [danielperna84/ha-philipsjs](https://github.com/danielperna84/ha-philipsjs) (MIT repository metadata). No Sony or Philips code or vendor secrets are imported.
+
+### vizaio MIT notice
+
+Copyright (c) 2026 Raman Gupta
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## Additional reliability references
+
+Reviewed MIT repository metadata: jareksedy/WebOSClient,
+Trugamr/bravia, DeniKucevic/sony-remote, danielperna84/ha-philipsjs,
+bedirhanyildirim/philips-titan-os-55pml9019-remote, KaneCheshire/Peasy,
+mgopsill/TestURLProtocol and alpozcan/iOSAgentSkills. Orbit uses an
+independent Foundation URLProtocol test harness and its existing transport,
+not bundled copies of these packages. Sony sources remain reference material only. The experimental Philips v1 adapter independently implements publicly documented system, input key and sources endpoints using Foundation; no vendor manifests, PSKs, keys or certificate material were imported.

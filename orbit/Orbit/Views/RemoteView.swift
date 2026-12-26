@@ -3,6 +3,7 @@ import UIKit
 
 struct DPadView: View {
     let onCommand: (RemoteCommand, Bool) -> Void
+    var onHold: ((RemoteCommand, UUID, Bool) -> Void)? = nil
 
     var body: some View {
         GeometryReader { proxy in
@@ -12,12 +13,7 @@ struct DPadView: View {
             ZStack {
                 Circle()
                     .fill(Color.orbitSurface)
-                                        .shadow(
-                        color: Color.black.opacity(0.08),
-                        radius: 14,
-                        x: 0,
-                        y: 6
-                    )
+                        .orbitShadow(.hero)
 
                 Circle()
                     .fill(Color.primary.opacity(0.035))
@@ -26,13 +22,13 @@ struct DPadView: View {
                         height: size * 0.39
                     )
 
-                DirectionButton(systemName: "chevron.up", command: .up, onCommand: onCommand)
+                DirectionButton(systemName: "chevron.up", command: .up, onCommand: onCommand, onHold: onHold)
                     .offset(y: -radius)
-                DirectionButton(systemName: "chevron.down", command: .down, onCommand: onCommand)
+                DirectionButton(systemName: "chevron.down", command: .down, onCommand: onCommand, onHold: onHold)
                     .offset(y: radius)
-                DirectionButton(systemName: "chevron.left", command: .left, onCommand: onCommand)
+                DirectionButton(systemName: "chevron.left", command: .left, onCommand: onCommand, onHold: onHold)
                     .offset(x: -radius)
-                DirectionButton(systemName: "chevron.right", command: .right, onCommand: onCommand)
+                DirectionButton(systemName: "chevron.right", command: .right, onCommand: onCommand, onHold: onHold)
                     .offset(x: radius)
 
                 Button {
@@ -46,12 +42,7 @@ struct DPadView: View {
                             Circle()
                                 .fill(Color.orbitSurfaceRaised)
                         )
-                                                .shadow(
-                            color: Color.black.opacity(0.08),
-                            radius: 6,
-                            x: 0,
-                            y: 3
-                        )
+                        .orbitShadow(.control)
                 }
                 .buttonStyle(OrbitPressStyle(cornerRadius: size))
                 .accessibilityLabel("OK")
@@ -65,6 +56,7 @@ private struct DirectionButton: View {
     let systemName: String
     let command: RemoteCommand
     let onCommand: (RemoteCommand, Bool) -> Void
+    var onHold: ((RemoteCommand, UUID, Bool) -> Void)? = nil
 
     private var accessibilityName: String {
         switch command {
@@ -80,7 +72,8 @@ private struct DirectionButton: View {
         RepeatableRemoteButton(
             action: { isRepeat in
                 onCommand(command, isRepeat)
-            }
+            },
+            hold: onHold.map { handler in { token, pressed in handler(command, token, pressed) } }
         ) {
             Image(systemName: systemName)
                 .font(.system(size: 17, weight: .semibold))
@@ -95,14 +88,19 @@ private struct DirectionButton: View {
 
 private struct RepeatableRemoteButton<Label: View>: View {
     let action: (Bool) -> Void
+    var hold: ((UUID, Bool) -> Void)? = nil
     @ViewBuilder let label: () -> Label
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var repeatTask: Task<Void, Never>?
+    @State private var releaseHold: (() -> Void)?
     @State private var didRepeat = false
+    @State private var cancelledByDrag = false
+    @State private var resetSuppressionTask: Task<Void, Never>?
 
     var body: some View {
         Button {
-            guard !didRepeat else { return }
+            guard !didRepeat, !cancelledByDrag else { return }
             action(false)
         } label: {
             label()
@@ -111,17 +109,55 @@ private struct RepeatableRemoteButton<Label: View>: View {
             minimumDuration: 0.34,
             maximumDistance: 44
         ) {
+            guard !cancelledByDrag else { return }
+            resetSuppressionTask?.cancel()
             didRepeat = true
-            beginRepeating()
+            if let hold {
+                let token = UUID()
+                releaseHold = { hold(token, false) }
+                hold(token, true)
+            } else {
+                beginRepeating()
+            }
         } onPressingChanged: { isPressing in
             if !isPressing {
                 endRepeating()
             }
         }
-        .onDisappear {
-            repeatTask?.cancel()
-            repeatTask = nil
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 44)
+                .onChanged { _ in
+                    if didRepeat {
+                        cancelledByDrag = true
+                        releaseNativeHold()
+                        repeatTask?.cancel()
+                        repeatTask = nil
+                    }
+                }
+                .onEnded { _ in
+                    if cancelledByDrag { endRepeating() }
+                }
+        )
+        .onDisappear { stopRepeating() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { stopRepeating() }
         }
+    }
+
+    private func releaseNativeHold() {
+        let release = releaseHold
+        releaseHold = nil
+        release?()
+    }
+
+    private func stopRepeating() {
+        releaseNativeHold()
+        repeatTask?.cancel()
+        repeatTask = nil
+        resetSuppressionTask?.cancel()
+        resetSuppressionTask = nil
+        didRepeat = false
+        cancelledByDrag = false
     }
 
     private func beginRepeating() {
@@ -145,18 +181,22 @@ private struct RepeatableRemoteButton<Label: View>: View {
     }
 
     private func endRepeating() {
+        releaseNativeHold()
         repeatTask?.cancel()
         repeatTask = nil
 
-        guard didRepeat else { return }
+        guard didRepeat || cancelledByDrag else { return }
 
         // Keep suppression alive through the Button release callback so a
         // long press does not generate an extra discrete tap on release.
-        Task { @MainActor in
+        resetSuppressionTask?.cancel()
+        resetSuppressionTask = Task { @MainActor in
             try? await Task.sleep(
                 nanoseconds: 80_000_000
             )
+            guard !Task.isCancelled else { return }
             didRepeat = false
+            cancelledByDrag = false
         }
     }
 }
@@ -178,7 +218,7 @@ struct RoundRemoteButton: View {
                         .font(.caption2)
                 }
             }
-            .foregroundStyle(destructivePower ? Color.white : Color.primary)
+            .foregroundStyle(destructivePower ? Color.orbitOnPower : Color.primary)
             .frame(width: 58, height: 58)
             .background(
                 Circle()
@@ -188,15 +228,7 @@ struct RoundRemoteButton: View {
                         : Color.orbitSurface
                     )
             )
-                        .shadow(
-                color:
-                    destructivePower
-                    ? Color.orbitPower.opacity(0.22)
-                    : Color.black.opacity(0.06),
-                radius: destructivePower ? 10 : 7,
-                x: 0,
-                y: destructivePower ? 4 : 3
-            )
+                        .orbitShadow(destructivePower ? .power : .control)
         }
         .buttonStyle(OrbitPressStyle(cornerRadius: 29))
         .accessibilityLabel(label ?? (destructivePower ? "Power" : "Remote control"))
@@ -205,6 +237,9 @@ struct RoundRemoteButton: View {
 
 struct VolumePill: View {
     let onCommand: (RemoteCommand, Bool) -> Void
+    var onHold: ((RemoteCommand, UUID, Bool) -> Void)? = nil
+    var volume: Int? = nil
+    var muted: Bool? = nil
 
     var body: some View {
         HStack(spacing: 0) {
@@ -214,15 +249,17 @@ struct VolumePill: View {
                 repeats: true,
                 action: { isRepeat in
                     onCommand(.volumeDown, isRepeat)
-                }
+                },
+                hold: onHold.map { handler in { token, pressed in handler(.volumeDown, token, pressed) } }
             )
             SegmentButton(
-                systemName: "speaker.slash.fill",
-                accessibilityLabel: "Mute",
+                systemName: muted == false ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                accessibilityLabel: muted == true ? "Unmute" : "Mute",
                 repeats: false,
                 action: { _ in
                     onCommand(.mute, false)
-                }
+                },
+                value: volume.map { "\($0)%" }
             )
             SegmentButton(
                 systemName: "plus",
@@ -230,10 +267,11 @@ struct VolumePill: View {
                 repeats: true,
                 action: { isRepeat in
                     onCommand(.volumeUp, isRepeat)
-                }
+                },
+                hold: onHold.map { handler in { token, pressed in handler(.volumeUp, token, pressed) } }
             )
         }
-        .frame(height: 54)
+        .frame(height: OrbitDesign.primaryButtonHeight)
         .background(
             Capsule()
                 .fill(Color.orbitSurface)
@@ -276,12 +314,7 @@ struct VolumePill: View {
             }
             .allowsHitTesting(false)
         }
-        .shadow(
-            color: Color.black.opacity(0.05),
-            radius: 7,
-            x: 0,
-            y: 3
-        )
+        .orbitShadow(.control)
     }
 }
 
@@ -290,12 +323,15 @@ private struct SegmentButton: View {
     let accessibilityLabel: String
     let repeats: Bool
     let action: (Bool) -> Void
+    var hold: ((UUID, Bool) -> Void)? = nil
+    var value: String? = nil
 
     var body: some View {
         Group {
             if repeats {
                 RepeatableRemoteButton(
-                    action: action
+                    action: action,
+                    hold: hold
                 ) {
                     segmentLabel
                 }
@@ -310,15 +346,19 @@ private struct SegmentButton: View {
         .buttonStyle(OrbitPressStyle(cornerRadius: 24))
         .foregroundStyle(.primary)
         .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(value ?? "")
     }
 
     private var segmentLabel: some View {
-        Image(systemName: systemName)
-            .font(.system(size: 17, weight: .semibold))
-            .frame(
-                maxWidth: .infinity,
-                maxHeight: .infinity
-            )
+        VStack(spacing: 2) {
+            Image(systemName: systemName)
+                .font(.system(size: 17, weight: .semibold))
+            if let value {
+                Text(value).font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -346,12 +386,7 @@ struct PlaybackRow: View {
                     Capsule()
                         .fill(Color.orbitSurface)
                 )
-                                .shadow(
-                    color: Color.black.opacity(0.05),
-                    radius: 6,
-                    x: 0,
-                    y: 3
-                )
+                        .orbitShadow(.control)
         }
         .buttonStyle(OrbitPressStyle(cornerRadius: 23))
         .foregroundStyle(.primary)
@@ -405,12 +440,7 @@ struct TouchpadView: View {
                 style: .continuous
             )
             .fill(Color.orbitSurface)
-                        .shadow(
-                color: Color.black.opacity(0.06),
-                radius: 12,
-                x: 0,
-                y: 5
-            )
+                        .orbitShadow(.floating)
 
             VStack(spacing: 10) {
                 touchTarget
@@ -431,7 +461,7 @@ struct TouchpadView: View {
         ZStack {
             Circle()
                 .fill(
-                    Color.primary.opacity(0.045)
+                    Color.orbitSubtleSurface
                 )
 
             Image(systemName: "hand.draw")
@@ -470,6 +500,30 @@ struct TouchpadView: View {
                 ? .down
                 : .up
             )
+        }
+    }
+}
+
+private struct RemoteCommandActivity: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if appModel.commandInFlightCount > 0 {
+            Group {
+                if reduceMotion {
+                    Capsule()
+                        .fill(Color.orbitSeparator)
+                        .frame(height: 2)
+                } else {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(Color.primary.opacity(0.35))
+                        .scaleEffect(y: 0.6)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityHidden(true)
         }
     }
 }
@@ -561,14 +615,6 @@ struct RemoteView: View {
     /// Thin indeterminate bar shown while a command is in flight to
     /// the TV — quiet confirmation that a tap reached the request
     /// stage, without stealing attention from the controls.
-    private var commandFlightIndicator: some View {
-        ProgressView()
-            .progressViewStyle(.linear)
-            .tint(Color.primary.opacity(0.35))
-            .scaleEffect(y: 0.6)
-            .frame(maxWidth: .infinity)
-    }
-
     // MARK: Command error toast
 
     /// Brief, dismissible toast for failed remote commands. Covers the
@@ -579,7 +625,7 @@ struct RemoteView: View {
         HStack(spacing: 12) {
             Image(systemName: "exclamationmark.circle.fill")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(Color.orbitWarning)
                 .frame(width: 30, height: 30)
                 .background(
                     Circle()
@@ -620,12 +666,7 @@ struct RemoteView: View {
             Capsule(style: .continuous)
                 .fill(Color.orbitSurfaceRaised)
         )
-        .shadow(
-            color: Color.black.opacity(0.08),
-            radius: 12,
-            x: 0,
-            y: 4
-        )
+        .orbitShadow(.floating)
         .transition(
             reduceMotion
             ? .opacity
@@ -665,6 +706,7 @@ struct RemoteView: View {
         }
 
         controlErrorToastTask?.cancel()
+        controlErrorToastDragOffset = 0
         controlErrorToastText = message
 
         UIAccessibility.post(
@@ -683,7 +725,9 @@ struct RemoteView: View {
 
     private func dismissControlErrorToast() {
         controlErrorToastTask?.cancel()
+        controlErrorToastTask = nil
         controlErrorToastText = nil
+        controlErrorToastDragOffset = 0
     }
 
     private func retryFailedCommand() {
@@ -730,12 +774,7 @@ struct RemoteView: View {
                 Capsule(style: .continuous)
                     .fill(Color.orbitSurfaceRaised)
             )
-                        .shadow(
-                color: Color.black.opacity(0.08),
-                radius: 12,
-                x: 0,
-                y: 4
-            )
+                        .orbitShadow(.floating)
             .transition(
                 reduceMotion
                 ? .opacity
@@ -750,11 +789,11 @@ struct RemoteView: View {
             HStack(spacing: 10) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(Color.orbitSuccess)
                     .frame(width: 30, height: 30)
                     .background(
                         Circle()
-                            .fill(Color.green.opacity(0.12))
+                            .fill(Color.orbitSuccess.opacity(0.12))
                     )
 
                 Text(trialBannerTitle)
@@ -846,70 +885,8 @@ struct RemoteView: View {
         return Calendar.current.isDateInToday(end)
     }
 
-    var body: some View {
-        GeometryReader { proxy in
-            let isCompactHeight =
-                proxy.size.height < 720
-
-            let heightProgress = min(
-                max(
-                    (proxy.size.height - 720) / 220,
-                    0
-                ),
-                1
-            )
-
-            let dpadSize = min(
-                proxy.size.width *
-                    (0.58 + 0.04 * heightProgress),
-                isCompactHeight
-                ? 176
-                : 224 + 28 * heightProgress
-            )
-
-            let verticalSpacing: CGFloat =
-                isCompactHeight ? 8 : 12
-
-            let fillsAvailableHeight =
-                !dynamicTypeSize.isAccessibilitySize &&
-                appModel.connectionState == .connected
-
-            ScrollView(.vertical) {
-                VStack(spacing: 0) {
-                    header
-
-                    if appModel.commandInFlightCount > 0 {
-                        commandFlightIndicator
-                            .padding(.top, 6)
-                            .transition(
-                                reduceMotion
-                                ? .opacity
-                                : .opacity.combined(with: .move(edge: .top))
-                            )
-                    }
-
-                    if showTrialBanner {
-                        trialBanner
-                            .padding(.top, 8)
-                            .offset(y: trialBannerInPosition ? 0 : -64)
-                            .opacity(trialBannerInPosition ? 1 : 0)
-                            .onAppear {
-                                guard !trialBannerInPosition, !reduceMotion else {
-                                    trialBannerInPosition = true
-                                    return
-                                }
-                                withAnimation(
-                                    .spring(response: 0.45, dampingFraction: 0.75)
-                                ) {
-                                    trialBannerInPosition = true
-                                }
-                            }
-                    }
-
-                    Spacer(
-                        minLength: verticalSpacing
-                    )
-
+    @ViewBuilder
+    private var connectionNotice: some View {
                 if let message = appModel.connectionMessage {
                     VStack(spacing: 10) {
                         if appModel.shouldShowTVApprovalHint {
@@ -963,7 +940,7 @@ struct RemoteView: View {
                                     )
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .tint(.primary)
+                                .tint(Color.orbitAccent)
                                 .frame(
                                     maxWidth: .infinity,
                                     minHeight: 44
@@ -987,17 +964,16 @@ struct RemoteView: View {
                                 }
                                 .font(.subheadline.weight(.semibold))
                                 .buttonStyle(.plain)
-                                .frame(minHeight: 44)
+                                .frame(minHeight: OrbitDesign.minimumTouchTarget)
                             }
                         }
                     }
                     .transition(.opacity)
                 }
+    }
 
-                Spacer(
-                    minLength: verticalSpacing
-                )
-
+    @ViewBuilder
+    private var powerAndInputControls: some View {
                 HStack {
                     if appModel.currentCapabilities.contains(.power) {
                         RoundRemoteButton(
@@ -1032,22 +1008,16 @@ struct RemoteView: View {
                                     Capsule()
                                         .fill(Color.orbitSurface)
                                 )
-                                                                .shadow(
-                                    color: Color.black.opacity(0.05),
-                                    radius: 6,
-                                    x: 0,
-                                    y: 3
-                                )
+                        .orbitShadow(.control)
                         }
                         .buttonStyle(OrbitPressStyle(cornerRadius: 23))
                         .foregroundStyle(.primary)
                     }
                 }
+    }
 
-                Spacer(
-                    minLength: verticalSpacing
-                )
-
+    @ViewBuilder
+    private var modePicker: some View {
                 if appModel.currentCapabilities.contains(.touchpad) {
                     Picker("Remote mode", selection: $mode) {
                         ForEach(RemoteControlMode.allCases, id: \.self) {
@@ -1057,6 +1027,7 @@ struct RemoteView: View {
                     .pickerStyle(.segmented)
                     .onChange(of: mode) { _, newValue in
                         guard appModel.purchases.isPremium else {
+                            guard newValue != .dpad else { return }
                             mode = .dpad
                             proFeatureHeadline = "Swipe with your touchpad"
                             showFeaturePro = true
@@ -1067,11 +1038,9 @@ struct RemoteView: View {
                         appModel.customization.setDefaultMode(newValue)
                     }
                 }
+    }
 
-                Spacer(
-                    minLength: verticalSpacing
-                )
-
+    private func navigationPad(size dpadSize: CGFloat) -> some View {
                 Group {
                     if mode == .touchpad &&
                         appModel.currentCapabilities.contains(.touchpad) {
@@ -1090,18 +1059,17 @@ struct RemoteView: View {
                                     command,
                                     isRepeat: isRepeat
                                 )
-                            }
+                            },
+                            onHold: holdHandler
                         )
                     }
                 }
                 .frame(width: dpadSize, height: dpadSize)
                 .transition(.opacity)
-                .animation(.easeInOut(duration: 0.16), value: mode)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: mode)
+    }
 
-                Spacer(
-                    minLength: verticalSpacing
-                )
-
+    private func secondaryControls(spacing verticalSpacing: CGFloat) -> some View {
                 VStack(
                     spacing: verticalSpacing
                 ) {
@@ -1116,12 +1084,7 @@ struct RemoteView: View {
                                 Capsule()
                                     .fill(Color.orbitSurface)
                             )
-                                                        .shadow(
-                                color: Color.black.opacity(0.05),
-                                radius: 6,
-                                x: 0,
-                                y: 3
-                            )
+                        .orbitShadow(.control)
                     }
 
                     Button {
@@ -1134,12 +1097,7 @@ struct RemoteView: View {
                                 Capsule()
                                     .fill(Color.orbitSurface)
                             )
-                                                        .shadow(
-                                color: Color.black.opacity(0.05),
-                                radius: 6,
-                                x: 0,
-                                y: 3
-                            )
+                        .orbitShadow(.control)
                     }
                 }
                 .buttonStyle(OrbitPressStyle(cornerRadius: 23))
@@ -1156,7 +1114,10 @@ struct RemoteView: View {
                                 command,
                                 isRepeat: isRepeat
                             )
-                        }
+                        },
+                        onHold: holdHandler,
+                        volume: appModel.liveTVState.volume,
+                        muted: appModel.liveTVState.muted
                     )
                 }
 
@@ -1184,7 +1145,7 @@ struct RemoteView: View {
                             } label: {
                                 Label("Keyboard", systemImage: "keyboard")
                                     .frame(maxWidth: .infinity)
-                                    .frame(minHeight: 44)
+                                    .frame(minHeight: OrbitDesign.minimumTouchTarget)
                             }
                         }
 
@@ -1201,7 +1162,7 @@ struct RemoteView: View {
                             } label: {
                                 Label("Apps", systemImage: "square.grid.2x2")
                                     .frame(maxWidth: .infinity)
-                                    .frame(minHeight: 44)
+                                    .frame(minHeight: OrbitDesign.minimumTouchTarget)
                             }
                         }
                     }
@@ -1210,17 +1171,103 @@ struct RemoteView: View {
                         Capsule()
                             .fill(Color.orbitSurface)
                     )
-                                        .shadow(
-                        color: Color.black.opacity(0.05),
-                        radius: 6,
-                        x: 0,
-                        y: 3
-                    )
+                        .orbitShadow(.control)
                     .clipShape(Capsule())
-                    .buttonStyle(OrbitPressStyle(cornerRadius: 22))
+                    .buttonStyle(OrbitPressStyle())
                     .foregroundStyle(.primary)
                 }
                 }
+    }
+
+    private var holdHandler: ((RemoteCommand, UUID, Bool) -> Void)? {
+        guard appModel.supportsNativeRemoteHold else { return nil }
+        return { command, token, pressed in appModel.nativeHold(command, token: token, pressed: pressed) }
+    }
+
+    private var remoteViewport: some View {
+        GeometryReader { proxy in
+            let isCompactHeight =
+                proxy.size.height < 720
+
+            let heightProgress = min(
+                max(
+                    (proxy.size.height - 720) / 220,
+                    0
+                ),
+                1
+            )
+
+            let dpadSize = min(
+                proxy.size.width *
+                    (0.58 + 0.04 * heightProgress),
+                isCompactHeight
+                ? 176
+                : 224 + 28 * heightProgress
+            )
+
+            let verticalSpacing: CGFloat =
+                isCompactHeight ? 8 : 12
+
+            let fillsAvailableHeight =
+                !dynamicTypeSize.isAccessibilitySize &&
+                appModel.connectionState == .connected
+
+            ScrollView(.vertical) {
+                VStack(spacing: 0) {
+                    header
+                        .overlay(alignment: .bottom) {
+                            RemoteCommandActivity()
+                                .offset(y: 5)
+                                .allowsHitTesting(false)
+                        }
+
+                    if showTrialBanner {
+                        trialBanner
+                            .padding(.top, 8)
+                            .offset(y: trialBannerInPosition ? 0 : -64)
+                            .opacity(trialBannerInPosition ? 1 : 0)
+                            .onAppear {
+                                guard !trialBannerInPosition, !reduceMotion else {
+                                    trialBannerInPosition = true
+                                    return
+                                }
+                                withAnimation(
+                                    .spring(response: 0.45, dampingFraction: 0.75)
+                                ) {
+                                    trialBannerInPosition = true
+                                }
+                            }
+                    }
+
+                    Spacer(
+                        minLength: verticalSpacing
+                    )
+
+                    connectionNotice
+
+                Spacer(
+                    minLength: verticalSpacing
+                )
+
+                powerAndInputControls
+
+                Spacer(
+                    minLength: verticalSpacing
+                )
+
+                modePicker
+
+                Spacer(
+                    minLength: verticalSpacing
+                )
+
+                navigationPad(size: dpadSize)
+
+                Spacer(
+                    minLength: verticalSpacing
+                )
+
+                secondaryControls(spacing: verticalSpacing)
             }
                 .padding(.horizontal, 22)
                 .padding(.top, isCompactHeight ? 4 : 8)
@@ -1247,6 +1294,10 @@ struct RemoteView: View {
                 .basedOnSize
             )
         }
+    }
+
+    var body: some View {
+        remoteViewport
         .background(Color.orbitBackground.ignoresSafeArea())
         .overlay(alignment: .bottom) {
             if controlErrorToastText != nil {
@@ -1260,15 +1311,11 @@ struct RemoteView: View {
             }
         }
         .animation(
-            .spring(response: 0.35, dampingFraction: 0.85),
+            reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85),
             value: appModel.pendingForgetUndo
         )
         .animation(
-            .easeOut(duration: 0.18),
-            value: appModel.commandInFlightCount > 0
-        )
-        .animation(
-            .spring(response: 0.35, dampingFraction: 0.85),
+            reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85),
             value: controlErrorToastText != nil
         )
         .onChange(of: appModel.controlFailureCount) {
@@ -1358,6 +1405,15 @@ struct RemoteView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            appModel.releaseAllNativeHolds()
+            dismissControlErrorToast()
+        }
+        .onChange(of: appModel.currentDevice?.id) { _, _ in
+            appModel.releaseAllNativeHolds()
+            dismissControlErrorToast()
+        }
+        .onChange(of: appModel.purchases.isPremium) { _, premium in
+            if !premium { mode = .dpad }
         }
         .onChange(of: keepScreenAwake) { _, value in
             UIApplication.shared.isIdleTimerDisabled = value
@@ -1431,14 +1487,7 @@ struct RemoteView: View {
                             Circle()
                                 .fill(Color.orbitSurface)
                         )
-                                                .shadow(
-                            color: Color.black.opacity(
-                                0.05
-                            ),
-                            radius: 6,
-                            x: 0,
-                            y: 3
-                        )
+                        .orbitShadow(.control)
 
                     VStack(
                         alignment: .leading,
@@ -1486,7 +1535,7 @@ struct RemoteView: View {
                                         appModel
                                             .connectionState ==
                                             .connected
-                                        ? Color.green
+                                        ? Color.orbitSuccess
                                         : Color.secondary
                                             .opacity(0.35)
                                     )
@@ -1563,17 +1612,10 @@ struct RemoteView: View {
                         Circle()
                             .fill(Color.orbitSurface)
                     )
-                                        .shadow(
-                        color: Color.black.opacity(
-                            0.05
-                        ),
-                        radius: 6,
-                        x: 0,
-                        y: 3
-                    )
+                        .orbitShadow(.control)
             }
             .buttonStyle(
-                OrbitPressStyle(cornerRadius: 22)
+                OrbitPressStyle()
             )
             .foregroundStyle(.primary)
             .accessibilityLabel("Menu")
@@ -1587,6 +1629,7 @@ struct TVPairingSheet: View {
 
     @State private var code = ""
     @State private var isSubmitting = false
+    @State private var submitTask: Task<Void, Never>?
     @State private var errorMessage: String?
     @FocusState private var codeFocused: Bool
 
@@ -1601,12 +1644,7 @@ struct TVPairingSheet: View {
                             Circle()
                                 .fill(Color.orbitSurface)
                         )
-                                                .shadow(
-                            color: Color.black.opacity(0.06),
-                            radius: 10,
-                            x: 0,
-                            y: 4
-                        )
+                        .orbitShadow(.panel)
 
                     Text("Pair with your TV")
                         .font(.title2.bold())
@@ -1648,16 +1686,10 @@ struct TVPairingSheet: View {
                     )
                     .focused($codeFocused)
                     .onChange(of: code) { _, newValue in
-                        let filtered = String(
-                            newValue
-                                .uppercased()
-                                .filter {
-                                    $0.isNumber ||
-                                    ("A"..."F").contains(
-                                        String($0)
-                                    )
-                                }
-                                .prefix(length ?? 6)
+                        let filtered = TVPairingCode.normalized(
+                            newValue,
+                            length: length ?? 6,
+                            decimalOnly: [.fireTV, .vizio].contains(appModel.currentDevice?.platform ?? .unknown)
                         )
 
                         if filtered != code {
@@ -1700,10 +1732,10 @@ struct TVPairingSheet: View {
                     placement: .cancellationAction
                 ) {
                     Button("Cancel") {
+                        submitTask?.cancel()
                         appModel.cancelPairing()
                         dismiss()
                     }
-                    .disabled(isSubmitting)
                 }
             }
             .task {
@@ -1711,12 +1743,14 @@ struct TVPairingSheet: View {
                     try? await Task.sleep(
                         nanoseconds: 250_000_000
                     )
+                    guard !Task.isCancelled else { return }
                     codeFocused = true
                 }
             }
         }
         .presentationDetents([.medium, .large])
         .interactiveDismissDisabled(isSubmitting)
+        .onDisappear { submitTask?.cancel() }
     }
 
     private var pairingMessage: String {
@@ -1759,6 +1793,7 @@ struct TVPairingSheet: View {
     }
 
     private func submit() {
+        guard !isSubmitting else { return }
         let response: TVPairingResponse
 
         switch appModel.pairingRequirement {
@@ -1776,12 +1811,14 @@ struct TVPairingSheet: View {
         isSubmitting = true
         errorMessage = nil
 
-        Task {
+        submitTask = Task {
             let success = await appModel.submitPairing(
                 response
             )
 
+            guard !Task.isCancelled else { return }
             isSubmitting = false
+            submitTask = nil
 
             if success {
                 Haptics.shared.selection()
@@ -1801,6 +1838,8 @@ struct KeyboardSheet: View {
 
     @State private var text = ""
     @State private var errorMessage: String?
+    @State private var sendTask: Task<Void, Never>?
+    @State private var isSending = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -1850,27 +1889,39 @@ struct KeyboardSheet: View {
                     Button("Send") {
                         send()
                     }
-                    .disabled(text.isEmpty)
+                    .disabled(text.isEmpty || isSending)
                 }
             }
             .task {
                 try? await Task.sleep(nanoseconds: 280_000_000)
+                guard !Task.isCancelled else { return }
                 focused = true
             }
         }
         .presentationDetents([.medium, .large])
+        .onDisappear { sendTask?.cancel() }
     }
 
     private func send() {
         let value = text
-        guard !value.isEmpty else { return }
+        guard !value.isEmpty, !isSending else { return }
+        isSending = true
+        errorMessage = nil
 
-        Task {
+        sendTask = Task {
+            defer {
+                isSending = false
+                sendTask = nil
+            }
             do {
                 try await appModel.send(text: value)
-                text = ""
+                guard !Task.isCancelled else { return }
+                if text == value { text = "" }
                 Haptics.shared.tap()
+            } catch is CancellationError {
+                return
             } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage =
                     "Couldn’t send that text. Make sure the TV is connected and a text field is open."
             }
@@ -1885,8 +1936,31 @@ struct AppsInputsView: View {
     @State private var selection: Int
     @State private var apps: [TVApp] = []
     @State private var inputs: [TVInput] = []
-    @State private var isLoading = true
+    @State private var completedRequest: CatalogRequest?
+    @State private var reloadRevision = 0
+    @State private var actionTask: Task<Void, Never>?
+    @State private var actionError: String?
     @State private var showPro = false
+
+    private struct CatalogRequest: Equatable {
+        let deviceID: String?
+        let state: TVConnectionState
+        let section: Int
+        let supported: Bool
+        let revision: Int
+    }
+
+    private var request: CatalogRequest {
+        CatalogRequest(
+            deviceID: currentDeviceID,
+            state: appModel.connectionState,
+            section: selection,
+            supported: appModel.currentCapabilities.contains(
+                selection == 0 ? .appLaunching : .inputSelection
+            ),
+            revision: reloadRevision
+        )
+    }
 
     init(initialSelection: Int = 0) {
         _selection = State(initialValue: initialSelection)
@@ -1902,21 +1976,34 @@ struct AppsInputsView: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 20)
 
-                if isLoading {
+                if let actionError {
+                    Text(actionError)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 20)
+                }
+
+                if completedRequest != request {
                     ProgressView()
                         .frame(maxHeight: .infinity)
                 } else if selection == 0 {
-                    if apps.isEmpty {
+                    if !request.supported || apps.isEmpty {
                         emptyState(
                             title: "No apps available",
                             message:
                                 "Make sure the TV is connected, then try again."
                         )
                     } else {
+                        if appModel.currentCapabilities.contains(.appShortcuts) {
+                            Text("Shortcuts open supported links on your TV. Installed apps and launch success can’t be checked.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 20)
+                        }
                         appsList
                     }
                 } else {
-                    if inputs.isEmpty {
+                    if !request.supported || inputs.isEmpty {
                         emptyState(
                             title: "No inputs available",
                             message:
@@ -1940,14 +2027,22 @@ struct AppsInputsView: View {
                     }
                 }
             }
-            .task {
-                await reload()
+            .task(id: request) {
+                await reload(request)
+            }
+            .onChange(of: currentDeviceID) { _, _ in
+                actionTask?.cancel()
+                actionError = nil
+            }
+            .onChange(of: selection) { _, _ in
+                actionError = nil
             }
         }
         .sheet(isPresented: $showPro) {
             PremiumView()
         }
         .presentationDetents([.medium, .large])
+        .onDisappear { actionTask?.cancel() }
     }
 
     @ViewBuilder
@@ -1961,26 +2056,52 @@ struct AppsInputsView: View {
             Text(message)
         } actions: {
             Button("Try Again") {
-                Task {
-                    await reload()
-                }
+                reloadRevision += 1
             }
             .buttonStyle(.borderedProminent)
-            .tint(.primary)
+            .tint(Color.orbitAccent)
         }
         .frame(maxHeight: .infinity)
     }
 
     @MainActor
-    private func reload() async {
-        isLoading = true
+    private func reload(_ captured: CatalogRequest) async {
+        guard captured.supported, captured.state == .connected else {
+            guard !Task.isCancelled, captured == request else { return }
+            apps = []
+            inputs = []
+            completedRequest = captured
+            return
+        }
 
-        async let loadedApps = appModel.apps()
-        async let loadedInputs = appModel.inputs()
+        if captured.section == 0 {
+            let loaded = await appModel.apps()
+            guard !Task.isCancelled, captured == request else { return }
+            apps = loaded
+        } else {
+            let loaded = await appModel.inputs()
+            guard !Task.isCancelled, captured == request else { return }
+            inputs = loaded
+        }
+        completedRequest = captured
+    }
 
-        apps = await loadedApps
-        inputs = await loadedInputs
-        isLoading = false
+    private func perform(_ operation: @escaping @MainActor () async -> Bool) {
+        guard actionTask == nil else { return }
+        let capturedDevice = currentDeviceID
+        actionError = nil
+        actionTask = Task {
+            defer { actionTask = nil }
+            let succeeded = await operation()
+            guard !Task.isCancelled, capturedDevice == currentDeviceID else { return }
+            if succeeded {
+                Haptics.shared.tap()
+                dismiss()
+            } else {
+                actionError = appModel.lastControlError ??
+                    "The TV didn’t respond. Check the connection and try again."
+            }
+        }
     }
 
     private var currentDeviceID: String? {
@@ -2017,14 +2138,8 @@ struct AppsInputsView: View {
                 Section("Favorites") {
                     ForEach(favoriteApps) { favorite in
                         Button {
-                            Task {
-                                await appModel.launch(
-                                    TVApp(
-                                        id: favorite.targetID,
-                                        name: favorite.name
-                                    )
-                                )
-                                dismiss()
+                            perform {
+                                await appModel.launch(TVApp(id: favorite.targetID, name: favorite.name))
                             }
                         } label: {
                             Label(favorite.name, systemImage: "star.fill")
@@ -2034,14 +2149,11 @@ struct AppsInputsView: View {
                 }
             }
 
-            Section(favoriteApps.isEmpty ? "Apps" : "All Apps") {
+            Section(appModel.currentCapabilities.contains(.appShortcuts) ? "App shortcuts" : (favoriteApps.isEmpty ? "Apps" : "All Apps")) {
                 ForEach(apps) { app in
                     HStack(spacing: 12) {
                         Button(app.name) {
-                            Task {
-                                await appModel.launch(app)
-                                dismiss()
-                            }
+                            perform { await appModel.launch(app) }
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(.primary)
@@ -2097,6 +2209,7 @@ struct AppsInputsView: View {
             }
         }
         .listStyle(.plain)
+        .disabled(actionTask != nil)
         .scrollContentBackground(.hidden)
         .background(Color.orbitBackground)
     }
@@ -2107,14 +2220,8 @@ struct AppsInputsView: View {
                 Section("Favorites") {
                     ForEach(favoriteInputs) { favorite in
                         Button {
-                            Task {
-                                await appModel.select(
-                                    TVInput(
-                                        id: favorite.targetID,
-                                        name: favorite.name
-                                    )
-                                )
-                                dismiss()
+                            perform {
+                                await appModel.select(TVInput(id: favorite.targetID, name: favorite.name))
                             }
                         } label: {
                             Label(favorite.name, systemImage: "star.fill")
@@ -2128,10 +2235,7 @@ struct AppsInputsView: View {
                 ForEach(inputs) { input in
                     HStack(spacing: 12) {
                         Button(input.name) {
-                            Task {
-                                await appModel.select(input)
-                                dismiss()
-                            }
+                            perform { await appModel.select(input) }
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(.primary)
@@ -2187,6 +2291,7 @@ struct AppsInputsView: View {
             }
         }
         .listStyle(.plain)
+        .disabled(actionTask != nil)
         .scrollContentBackground(.hidden)
         .background(Color.orbitBackground)
     }
@@ -2289,7 +2394,7 @@ struct MoreMenuSheet: View {
                                                 systemImage: "pin.slash"
                                             )
                                         }
-                                        .tint(Color.accentColor)
+                                        .tint(Color.orbitAccent)
                                     }
                                 }
                                 .swipeActions(
@@ -2571,7 +2676,7 @@ struct MoreMenuSheet: View {
                             Circle()
                                 .fill(
                                     isReachableNow(device)
-                                        ? Color.green
+                                        ? Color.orbitSuccess
                                         : Color.secondary.opacity(0.35)
                                 )
                                 .frame(width: 9, height: 9)
@@ -2665,7 +2770,7 @@ struct MoreMenuSheet: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(
                         isPinned
-                            ? Color.accentColor
+                            ? Color.orbitAccent
                             : Color.secondary
                     )
                     .symbolEffect(
@@ -2750,6 +2855,10 @@ struct MoreMenuSheet: View {
             }
 
             for await (deviceID, reachable) in group {
+                guard !Task.isCancelled else {
+                    group.cancelAll()
+                    return
+                }
                 reachability[deviceID] = reachable
             }
         }

@@ -17,6 +17,8 @@ struct DiscoveryView: View {
     @State private var reconnectingSaved = false
     @State private var reconnectError: String?
     @State private var reconnectTask: Task<Void, Never>?
+    @State private var selectionTask: Task<Void, Never>?
+    @State private var manualTask: Task<Void, Never>?
 
     init(showsCloseButton: Bool = false) {
         self.showsCloseButton = showsCloseButton
@@ -41,12 +43,7 @@ struct DiscoveryView: View {
                             Circle()
                                 .fill(Color.orbitSurface)
                         )
-                                                .shadow(
-                            color: Color.black.opacity(0.06),
-                            radius: 10,
-                            x: 0,
-                            y: 4
-                        )
+                        .orbitShadow(.panel)
 
                     VStack(spacing: 6) {
                         Text("Find Your TV")
@@ -109,7 +106,7 @@ struct DiscoveryView: View {
                             .buttonStyle(
                                 .borderedProminent
                             )
-                            .tint(.primary)
+                            .tint(Color.orbitAccent)
 
                             if appModel.discovery
                                 .automaticSearchLimited ||
@@ -142,7 +139,7 @@ struct DiscoveryView: View {
                                 .semibold
                             )
                         )
-                        .frame(minHeight: 44)
+                        .frame(minHeight: OrbitDesign.minimumTouchTarget)
                     }
                 } else {
                     List(appModel.discovery.devices) { device in
@@ -153,13 +150,15 @@ struct DiscoveryView: View {
 
                             selectingDeviceID = device.id
 
-                            Task {
+                            selectionTask = Task {
                                 let accepted =
                                     await appModel.prepareSelection(
                                         device
                                     )
 
+                                guard !Task.isCancelled else { return }
                                 selectingDeviceID = nil
+                                selectionTask = nil
 
                                 if accepted {
                                     dismiss()
@@ -183,9 +182,7 @@ struct DiscoveryView: View {
                                     .background(
                                         Circle()
                                             .fill(
-                                                Color.primary.opacity(
-                                                    0.045
-                                                )
+                                                Color.orbitSubtleSurface
                                             )
                                     )
 
@@ -279,7 +276,7 @@ struct DiscoveryView: View {
                                 .semibold
                             )
                         )
-                        .frame(minHeight: 44)
+                        .frame(minHeight: OrbitDesign.minimumTouchTarget)
                     }
 
                     if appModel.currentDevice == nil {
@@ -293,7 +290,7 @@ struct DiscoveryView: View {
                                 .semibold
                             )
                         )
-                        .frame(minHeight: 44)
+                        .frame(minHeight: OrbitDesign.minimumTouchTarget)
                     }
                 }
                 .padding(.bottom, 16)
@@ -332,7 +329,12 @@ struct DiscoveryView: View {
                 showStillLooking = true
             }
             .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .background {
+                    cancelDiscoveryWork()
+                    return
+                }
                 guard newPhase == .active,
+                      !showManualAddress,
                       appModel.discovery.devices.isEmpty,
                       !appModel.discovery.isSearching else {
                     return
@@ -340,6 +342,7 @@ struct DiscoveryView: View {
 
                 appModel.discovery.startScan()
             }
+            .onDisappear { cancelDiscoveryWork() }
             .onChange(of: appModel.currentDevice?.id) {
                 oldValue,
                 newValue in
@@ -357,6 +360,10 @@ struct DiscoveryView: View {
             }
             .sheet(isPresented: $showManualAddress) {
                 manualConnectionSheet
+                    .onDisappear {
+                        manualTask?.cancel()
+                        manualTask = nil
+                    }
             }
         }
     }
@@ -419,7 +426,7 @@ struct DiscoveryView: View {
             if reconnectingSaved {
                 HStack(spacing: 10) {
                     ProgressView()
-                        .tint(Color(uiColor: .systemBackground))
+                        .tint(Color.orbitOnAccent)
 
                     Text("Connecting…")
                         .font(.headline)
@@ -429,7 +436,7 @@ struct DiscoveryView: View {
                 .frame(height: 66)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(1))
+                        .fill(Color.orbitAccent)
                 )
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Connecting to \(record.name)")
@@ -439,7 +446,7 @@ struct DiscoveryView: View {
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .frame(minHeight: 44)
+                .frame(minHeight: OrbitDesign.minimumTouchTarget)
             } else {
                 Button {
                     attemptReconnect(record)
@@ -504,7 +511,7 @@ struct DiscoveryView: View {
                     }
                     .font(.subheadline.weight(.semibold))
                     .buttonStyle(.bordered)
-                    .tint(.primary)
+                    .tint(Color.orbitAccent)
                     .disabled(reconnectingSaved)
                 }
                 .padding(.horizontal, 8)
@@ -568,6 +575,16 @@ struct DiscoveryView: View {
         reconnectTask?.cancel()
         reconnectTask = nil
         reconnectingSaved = false
+    }
+
+    private func cancelDiscoveryWork() {
+        appModel.discovery.stopScan()
+        cancelReconnect()
+        selectionTask?.cancel()
+        selectionTask = nil
+        selectingDeviceID = nil
+        manualTask?.cancel()
+        manualTask = nil
     }
 
     private var manualConnectionSheet: some View {
@@ -634,14 +651,14 @@ struct DiscoveryView: View {
                             }
 
                             Button("Try again") {
-                                Task {
-                                    await appModel.discovery
-                                        .retryDiagnostics()
+                                manualTask?.cancel()
+                                manualTask = Task {
+                                    await appModel.discovery.retryDiagnostics()
                                 }
                             }
                             .font(.subheadline.weight(.semibold))
                             .buttonStyle(.bordered)
-                            .tint(.primary)
+                            .tint(Color.orbitAccent)
                             .disabled(
                                 appModel.discovery.isSearching
                             )
@@ -684,15 +701,17 @@ struct DiscoveryView: View {
                 .background(Color.orbitBackground)
 
                 Button("Connect") {
-                    Task {
+                    manualTask?.cancel()
+                    manualTask = Task {
                         if let device =
                             await appModel.discovery
                                 .addManualTV(
                                     host: manualAddress
                                 ) {
-                            if await appModel.prepareSelection(
-                                device
-                            ) {
+                            guard !Task.isCancelled else { return }
+                            let accepted = await appModel.prepareSelection(device)
+                            guard !Task.isCancelled else { return }
+                            if accepted {
                                 showManualAddress = false
                                 dismiss()
                             } else {
@@ -755,7 +774,7 @@ private struct TVDiagnosticRow: View {
                     ? "checkmark.circle.fill" : "circle.slash.fill"
             )
             .foregroundStyle(
-                answered ? Color.green : Color.secondary
+                answered ? Color.orbitSuccess : Color.secondary
             )
             .padding(.top, 2)
 
@@ -810,6 +829,7 @@ struct DevicesView: View {
     @State private var showPremium = false
     @State private var showRooms = false
     @State private var forgetCandidate: TVDevice?
+    @State private var wakeAddressDevice: TVDevice?
 
     var body: some View {
         NavigationStack {
@@ -838,9 +858,7 @@ struct DevicesView: View {
                                     .background(
                                         Circle()
                                             .fill(
-                                                Color.primary.opacity(
-                                                    0.045
-                                                )
+                                                Color.orbitSubtleSurface
                                             )
                                     )
 
@@ -885,6 +903,20 @@ struct DevicesView: View {
                                 }
                             }
                         }
+                    }
+                }
+
+                if let device = appModel.currentDevice,
+                   appModel.pairedHistoryIDs.contains(device.id),
+                   TVReconnectIdentity.expectedID(for: device) == device.id {
+                    Section {
+                        Button {
+                            wakeAddressDevice = device
+                        } label: {
+                            Label("Wake address", systemImage: "power")
+                        }
+                    } footer: {
+                        Text("Optional Ethernet MAC address for waking your paired TV. Not all TVs allow network wake.")
                     }
                 }
 
@@ -945,6 +977,9 @@ struct DevicesView: View {
             .sheet(isPresented: $showRooms) {
                 RoomAssignmentsView()
             }
+            .sheet(item: $wakeAddressDevice) { device in
+                TVWakeAddressView(device: device)
+            }
             .alert(
                 "Forget this TV?",
                 isPresented: Binding(
@@ -987,6 +1022,55 @@ struct DevicesView: View {
     }
 }
 
+private struct TVWakeAddressView: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.dismiss) private var dismiss
+    let device: TVDevice
+    @State private var address: String
+
+    init(device: TVDevice) {
+        self.device = device
+        _address = State(initialValue: device.manualWakeMAC ?? "")
+    }
+
+    private var valid: Bool {
+        address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            TVMACAddress.bytes(address) != nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("00:11:22:33:44:55", text: $address)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.asciiCapable)
+                        .accessibilityLabel("Ethernet MAC address")
+                } header: {
+                    Text(device.name)
+                } footer: {
+                    Text("Enter the MAC address shown in your TV’s network settings, or leave blank to clear it. Orbit only attempts network wake when you request Reconnect.")
+                }
+            }
+            .navigationTitle("Wake address")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard appModel.pairedHistoryIDs.contains(device.id),
+                              appModel.deviceStore.setManualWakeAddress(deviceID: device.id, value: address) else { return }
+                        dismiss()
+                    }
+                    .disabled(!valid)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
 private struct RoomAssignmentsView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
@@ -1022,9 +1106,7 @@ private struct RoomAssignmentsView: View {
                                     .background(
                                         Circle()
                                             .fill(
-                                                Color.primary.opacity(
-                                                    0.045
-                                                )
+                                                Color.orbitSubtleSurface
                                             )
                                     )
 

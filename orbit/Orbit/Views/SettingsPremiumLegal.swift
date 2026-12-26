@@ -107,12 +107,12 @@ struct SettingsView: View {
                             )
                             .labelStyle(.titleAndIcon)
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.green)
+                            .foregroundStyle(Color.orbitSuccess)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(
                                 Capsule()
-                                    .fill(Color.green.opacity(0.12))
+                                    .fill(Color.orbitSuccess.opacity(0.12))
                             )
                         }
                     }
@@ -855,7 +855,7 @@ struct PremiumView: View {
         .orbitRaisedPanel(
             cornerRadius:
                 layout.constrained ? 12 : 15,
-            shadowOpacity: 0.035
+            elevation: .subtlePanel
         )
     }
 
@@ -917,7 +917,7 @@ struct PremiumView: View {
         .orbitRaisedPanel(
             cornerRadius:
                 layout.constrained ? 14 : 18,
-            shadowOpacity: 0.035
+            elevation: .subtlePanel
         )
     }
 
@@ -1111,7 +1111,7 @@ struct PremiumView: View {
             )
             .font(.footnote.weight(.medium))
             .foregroundStyle(.secondary)
-            .frame(minHeight: 44)
+            .frame(minHeight: OrbitDesign.minimumTouchTarget)
             .contentShape(Rectangle())
 
             Text(
@@ -1129,7 +1129,7 @@ struct PremiumView: View {
                     TermsOfServiceView()
                 } label: {
                     Text("Terms")
-                        .frame(minHeight: 44)
+                        .frame(minHeight: OrbitDesign.minimumTouchTarget)
                         .contentShape(Rectangle())
                 }
 
@@ -1137,7 +1137,7 @@ struct PremiumView: View {
                     PrivacyPolicyView()
                 } label: {
                     Text("Privacy")
-                        .frame(minHeight: 44)
+                        .frame(minHeight: OrbitDesign.minimumTouchTarget)
                         .contentShape(Rectangle())
                 }
             }
@@ -1520,19 +1520,7 @@ struct PremiumView: View {
                         : 0.5
                 )
             )
-            .shadow(
-                color: Color.black.opacity(
-                    selectedID == id
-                    ? 0.055
-                    : 0.035
-                ),
-                radius:
-                    selectedID == id
-                    ? 8
-                    : 5,
-                x: 0,
-                y: 3
-            )
+            .orbitShadow(selectedID == id ? .selected : .unselected)
         }
         .buttonStyle(
             OrbitPressStyle(
@@ -1756,7 +1744,7 @@ private struct PremiumFeature: View {
                 .background(
                     Circle()
                         .fill(
-                            Color.primary.opacity(0.07)
+                            Color.orbitSurface
                         )
                 )
 
