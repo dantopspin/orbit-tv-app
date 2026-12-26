@@ -449,6 +449,8 @@ final class DeviceStore {
             return 8080
         case .vizio:
             return 7345
+        case .philips:
+            return 1925
         default:
             return nil
         }
@@ -473,8 +475,9 @@ final class DeviceStore {
     ) -> Bool {
         let lowered = id.lowercased()
 
-        if platform == .vizio {
-            return lowered.hasPrefix("vizio-") && lowered.dropFirst(6).count == 64 && lowered.dropFirst(6).utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+        if platform == .vizio || platform == .philips {
+            let prefix = platform == .vizio ? "vizio-" : "philips-"
+            return lowered.hasPrefix(prefix) && lowered.dropFirst(prefix.count).count == 64 && lowered.dropFirst(prefix.count).utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
         }
 
         if platform == .androidTV {
@@ -555,6 +558,8 @@ final class DeviceStore {
             prefix = "firetv"
         case .vizio:
             prefix = "vizio"
+        case .philips:
+            prefix = "philips"
         default:
             return false
         }
@@ -747,7 +752,7 @@ enum TVControlError: LocalizedError {
 enum TVPlatformAvailability {
     static func isEnabled(_ platform: TVPlatform) -> Bool {
         switch platform {
-        case .roku, .fireTV, .vizio:
+        case .roku, .fireTV, .vizio, .philips:
             #if DEBUG
             return true
             #else
@@ -780,6 +785,12 @@ enum TVAdapterFactory {
             return LGWebOSAdapter(device: device, expectedIdentity: expectedIdentity)
         case .androidTV:
             return AndroidTVAdapter(device: device, expectedIdentity: expectedIdentity)
+        case .philips:
+            #if DEBUG
+            return PhilipsJointSpaceV1Adapter(device: device, expectedIdentity: expectedIdentity)
+            #else
+            return UnsupportedTVAdapter(device: device)
+            #endif
         case .vizio:
             #if DEBUG
             return VizioSmartCastAdapter(device: device, expectedIdentity: expectedIdentity)
@@ -949,7 +960,7 @@ private enum LastReachedTVProbe {
     static func run(record: LastReachedTVRecord?) async -> TVDevice? {
         guard let record, let device = LastReachedTVStore.makeDevice(from: record) else { return nil }
         // SmartCast previews come from verified Bonjour/manual discovery, not a port-only saved hint.
-        guard device.platform != .vizio, await LastReachedTVStore.isReachable(record) else { return nil }
+        guard device.platform != .vizio, device.platform != .philips, await LastReachedTVStore.isReachable(record) else { return nil }
         return device
     }
 
@@ -1386,6 +1397,13 @@ final class DiscoveryService {
             devices.removeAll { $0.id == vizio.id }
             devices.append(vizio)
             return vizio
+        }
+        guard searchEpoch == epoch, !Task.isCancelled else { return nil }
+        if let philips = await PhilipsJointSpaceV1Adapter.probe(host: trimmed) {
+            guard searchEpoch == epoch, !Task.isCancelled else { return nil }
+            devices.removeAll { $0.id == philips.id }
+            devices.append(philips)
+            return philips
         }
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
         if TVPlatformAvailability.isEnabled(.roku) {
@@ -2952,6 +2970,10 @@ final class AppModel {
                 ).identify()
 
         #if DEBUG
+        case .philips:
+            let probe = PhilipsJointSpaceV1Adapter(device: device)
+            identified = try? await probe.identify()
+            await probe.disconnect()
         case .vizio:
             let probe = VizioSmartCastAdapter(device: device)
             identified = try? await probe.identify()
