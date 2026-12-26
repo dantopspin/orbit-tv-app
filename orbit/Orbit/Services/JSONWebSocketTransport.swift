@@ -324,9 +324,11 @@ final class JSONWebSocketTransport {
                 guard !Task.isCancelled, self.webSocketTask === webSocketTask else { return }
                 let data = try Self.data(from: message)
                 route(data)
-            } catch is CancellationError {
-                return
             } catch {
+                // A cancellation thrown by the channel is not necessarily
+                // cancellation of our reader task. If the active channel
+                // stopped receiving, retire it and unblock pending work.
+                guard !Task.isCancelled, self.webSocketTask === webSocketTask else { return }
                 handleUnexpectedClose(error)
                 return
             }
