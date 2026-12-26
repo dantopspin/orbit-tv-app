@@ -363,7 +363,8 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
                 .inputSelection,
                 .playback,
                 .channels
-            ]
+            ],
+            macAddresses: metadata.macAddresses
         )
     }
 
@@ -494,6 +495,7 @@ private struct SamsungTVMetadata {
     let name: String?
     let os: String?
     let powerState: String?
+    let macAddresses: [String]?
 
     var isPoweredOff: Bool {
         guard let powerState else { return false }
@@ -535,7 +537,8 @@ private struct SamsungTVMetadata {
             stableID: stableID,
             name: name,
             os: os,
-            powerState: device["PowerState"] as? String
+            powerState: device["PowerState"] as? String,
+            macAddresses: TVMACAddress.normalized([device["wifiMac"] as? String].compactMap { $0 })
         )
     }
 }

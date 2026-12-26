@@ -829,6 +829,7 @@ struct DevicesView: View {
     @State private var showPremium = false
     @State private var showRooms = false
     @State private var forgetCandidate: TVDevice?
+    @State private var wakeAddressDevice: TVDevice?
 
     var body: some View {
         NavigationStack {
@@ -905,6 +906,20 @@ struct DevicesView: View {
                     }
                 }
 
+                if let device = appModel.currentDevice,
+                   appModel.pairedHistoryIDs.contains(device.id),
+                   TVReconnectIdentity.expectedID(for: device) == device.id {
+                    Section {
+                        Button {
+                            wakeAddressDevice = device
+                        } label: {
+                            Label("Wake address", systemImage: "power")
+                        }
+                    } footer: {
+                        Text("Optional Ethernet MAC address for waking your paired TV. Not all TVs allow network wake.")
+                    }
+                }
+
                 Section {
                     Button {
                         // Free users must be able to find their existing TV
@@ -962,6 +977,9 @@ struct DevicesView: View {
             .sheet(isPresented: $showRooms) {
                 RoomAssignmentsView()
             }
+            .sheet(item: $wakeAddressDevice) { device in
+                TVWakeAddressView(device: device)
+            }
             .alert(
                 "Forget this TV?",
                 isPresented: Binding(
@@ -1001,6 +1019,55 @@ struct DevicesView: View {
 
         return "Last connected " +
             LastReachedTVStore.relativeCaption(for: date)
+    }
+}
+
+private struct TVWakeAddressView: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.dismiss) private var dismiss
+    let device: TVDevice
+    @State private var address: String
+
+    init(device: TVDevice) {
+        self.device = device
+        _address = State(initialValue: device.manualWakeMAC ?? "")
+    }
+
+    private var valid: Bool {
+        address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            TVMACAddress.bytes(address) != nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("00:11:22:33:44:55", text: $address)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.asciiCapable)
+                        .accessibilityLabel("Ethernet MAC address")
+                } header: {
+                    Text(device.name)
+                } footer: {
+                    Text("Enter the MAC address shown in your TV’s network settings, or leave blank to clear it. Orbit only attempts network wake when you request Reconnect.")
+                }
+            }
+            .navigationTitle("Wake address")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard appModel.pairedHistoryIDs.contains(device.id),
+                              appModel.deviceStore.setManualWakeAddress(deviceID: device.id, value: address) else { return }
+                        dismiss()
+                    }
+                    .disabled(!valid)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

@@ -28,7 +28,7 @@ yet supported by these adapters. Keep the SSDP and manual IPv4 fallbacks.
 
 Physical iPhone testing is required before claiming improved coverage.
 Raw SSDP and broadcast Wake-on-LAN still require the applicable capability;
-this change does not add Wake-on-LAN or automatic DHCP address migration.
+see the endpoint recovery and wake sections below.
 
 
 ## Saved-device endpoint recovery
@@ -47,4 +47,25 @@ stop background retry attempts for that device until the user requests Reconnect
 (in the current app session). A satisfied general network path is not proof
 that the TV's local Wi-Fi network is reachable. DHCP recovery requires the TV
 to advertise a discoverable service, and does not implement IPv6-only recovery
-or raw multicast/Wake-on-LAN. Physical TV testing remains required.
+or raw multicast DHCP discovery. Physical TV testing remains required.
+
+
+## Wake-on-LAN foundation
+
+Pairing/metadata responses may provide a TV's own MAC addresses. Samsung uses
+`wifiMac` in its validated metadata; LG optionally queries connection info
+after successful registration for wired and Wi-Fi addresses. Store normalized
+unicast addresses locally alongside the canonical saved TV, never transfer
+them between differing identities, and keep old records decodable.
+Android TV Remote Service v2 does not expose MAC addresses through Orbit's
+adapter. Users can optionally enter their own TV Ethernet MAC in Devices →
+Wake address; clearing it preserves automatically learned addresses.
+
+After an explicit Reconnect request fails with a transport error, a known
+previously reached TV with cached addresses may receive one bounded magic-packet
+round (port 9, subnet and limited IPv4 broadcast). A per-device cooldown
+prevents repeated broadcasts. Automatic reconnect and foreground resume do
+not wake a TV. A socket send is not proof the TV woke. The OS enforces the
+multicast networking entitlement on physical iOS devices; denial/no route
+is handled as an unavailable broadcast path and normal reconnect remains
+available. No entitlement or signing configuration is changed.

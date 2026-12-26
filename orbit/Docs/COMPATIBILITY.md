@@ -87,4 +87,28 @@ guaranteed once the TV/network has disconnected. Android key frames are
 submitted as one length-prefixed write using the pinned package's public
 data-send method; the package does not acknowledge server delivery.
 
-No new multicast entitlement, wake packet or app-link launching is included.
+The subsequent app-link and wake work is described below and in MULTICAST.md.
+
+
+## Android TV app shortcuts
+
+Remote Service v2 supports an app-link request. Orbit uses the pinned
+AndroidTVRemoteControl package's DeepLink command for a fixed set of HTTPS
+shortcuts (YouTube, Netflix, Disney+, Prime Video). These are not an installed
+app inventory or a guarantee that a web link resolves to the expected app.
+A bounded, correlated remote-error observer can report explicit rejection;
+absence of an error is not proof of launch. Hardware and firmware validation
+remain required.
+
+## Regional expansion gates
+
+- Roku remains Debug-only. The [official ECP documentation](https://developer.roku.com/dev/docs/external-control-api)
+  explicitly restricts third-party mobile ECP commands, regardless of whether
+  a permissively licensed client library exists.
+- Fire TV remains experimental. No ADB/debugging workaround ships.
+- VIDAA is not shipped; extracted vendor certificates/keys are not suitable
+  for an independent App Store adapter. Seek documented third-party access.
+- Vizio SmartCast, Philips JointSpace, and Sony Simple IP Control are separate
+  candidates for documented protocol, licensing, pairing and real hardware
+  review. Do not claim a brand is universally supported across OS variants.
+- Advertise TV operating systems rather than all models sold under a brand.

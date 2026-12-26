@@ -206,6 +206,10 @@ final class DeviceStore {
         ]
 
         var merged = resolvedDevice
+        if previous.id == resolvedDevice.id, previous.platform == resolvedDevice.platform {
+            merged.macAddresses = TVMACAddress.normalized((previous.macAddresses ?? []) + (resolvedDevice.macAddresses ?? []))
+            merged.manualWakeMAC = previous.manualWakeMAC
+        }
         merged.roomName = previous.roomName
         merged.formDiscoveryAliases(
             previous.discoveryAliases.filter {
@@ -305,6 +309,28 @@ final class DeviceStore {
         return true
     }
 
+    func updateVerifiedMACAddresses(deviceID: String, platform: TVPlatform, addresses: [String]) {
+        guard let index = devices.firstIndex(where: { $0.id == deviceID && $0.platform == platform }),
+              TVReconnectIdentity.expectedID(for: devices[index]) == deviceID,
+              let addresses = TVMACAddress.normalized(addresses) else { return }
+        let merged = TVMACAddress.normalized((devices[index].macAddresses ?? []) + addresses)
+        guard merged != devices[index].macAddresses else { return }
+        devices[index].macAddresses = merged
+        persist()
+    }
+
+    @discardableResult
+    func setManualWakeAddress(deviceID: String, value: String) -> Bool {
+        guard let index = devices.firstIndex(where: { $0.id == deviceID }),
+              TVReconnectIdentity.expectedID(for: devices[index]) == deviceID else { return false }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = TVMACAddress.normalized([trimmed])?.first
+        guard trimmed.isEmpty || normalized != nil else { return false }
+        devices[index].manualWakeMAC = normalized
+        persist()
+        return true
+    }
+
     private func matchingIndex(
         for incoming: TVDevice
     ) -> Int? {
@@ -346,6 +372,9 @@ final class DeviceStore {
         with incoming: TVDevice
     ) -> TVDevice {
         var merged = previous
+        if previous.id == incoming.id, previous.platform == incoming.platform {
+            merged.macAddresses = TVMACAddress.normalized((previous.macAddresses ?? []) + (incoming.macAddresses ?? []))
+        }
         merged.host = incoming.host
         merged.port = incoming.port ?? previous.port
 
@@ -2245,6 +2274,8 @@ final class AppModel {
     @ObservationIgnored private var networkAvailable: Bool?
     @ObservationIgnored private var repairRequiredDeviceID: String?
     @ObservationIgnored private var lastRecovery: [String: Date] = [:]
+    @ObservationIgnored private var requestedWakeDeviceID: String?
+    @ObservationIgnored private var lastWakeAttempt: [String: Date] = [:]
     @ObservationIgnored private var isForeground = true
     @ObservationIgnored private var connectingDeviceID: String?
     @ObservationIgnored private var entitlementTask: Task<Void, Never>?
@@ -2604,6 +2635,7 @@ final class AppModel {
     /// and the forget stays undoable for the snackbar's grace period.
     /// Does nothing for IDs outside the history.
     func forgetPairedDevice(_ deviceID: String?) {
+        requestedWakeDeviceID = nil
         guard let deviceID,
               pairedHistoryIDs.contains(deviceID) else {
             return
@@ -2717,6 +2749,12 @@ final class AppModel {
     /// row, device selection): lifts a forget's auto-reconnect
     /// suppression.
     func connectFromUserAction() {
+        requestedWakeDeviceID = nil
+        if let device = currentDevice, connectionState == .unavailable || connectionState == .off,
+           pairedHistoryIDs.contains(device.id), expectedIdentity(for: device) == device.id,
+           !device.wakeAddresses.isEmpty {
+            requestedWakeDeviceID = device.id
+        }
         clearAutoConnectSuppression()
         repairRequiredDeviceID = nil
         if let id = currentDevice?.id { lastRecovery.removeValue(forKey: id) }
@@ -2925,6 +2963,7 @@ final class AppModel {
 
     @discardableResult
     func select(_ candidate: TVDevice) -> Bool {
+        requestedWakeDeviceID = nil
         // A matching discovery alias is useful for selection, not proof
         // that the candidate's endpoint belongs to a saved paired TV.
         let device: TVDevice
@@ -3230,6 +3269,7 @@ final class AppModel {
             UserDefaults.standard.set(device.id, forKey: AppSettings.Keys.freeDeviceID)
         }
 
+        requestedWakeDeviceID = nil
         clearAutoConnectSuppression()
         repairRequiredDeviceID = nil
         lastRecovery.removeValue(forKey: device.id)
@@ -3258,6 +3298,7 @@ final class AppModel {
         guard isForeground, !autoConnectSuppressed, pairingAttempt == nil else { return }
         if let id = currentDevice?.id, repairRequiredDeviceID == id { return }
         guard networkAvailable != false else {
+            requestedWakeDeviceID = nil
             if currentDevice != nil {
                 connectionState = .unavailable
                 lastControlError = "Waiting for network. Orbit will reconnect when the network returns."
@@ -3345,6 +3386,7 @@ final class AppModel {
                         self.recordSuccessfulConnection(resolvedDevice)
                     }
                 }
+                self.requestedWakeDeviceID = nil
                 self.reconnectAttempt = 0
                 self.reconnectTask?.cancel()
                 self.reconnectTask = nil
@@ -3381,6 +3423,29 @@ final class AppModel {
                     return
                 }
 
+                var wakeDenied = false
+                if self.requestedWakeDeviceID == deviceID {
+                    self.requestedWakeDeviceID = nil
+                    if self.networkAvailable != false,
+                       self.shouldAttemptWake(error: error, device: device) {
+                        let result = await TVWakeOnLAN.shared.wake(addresses: device.wakeAddresses)
+                        guard self.ownsSession(adapter, epoch: epoch),
+                              self.currentDevice?.id == deviceID else { return }
+                        switch result {
+                        case .sent:
+                            do { try await Task.sleep(nanoseconds: 1_200_000_000) }
+                            catch { return }
+                            guard self.ownsSession(adapter, epoch: epoch) else { return }
+                            self.connectingDeviceID = nil
+                            self.connectionState = .unavailable
+                            self.connect()
+                            return
+                        case .broadcastNotPermitted: wakeDenied = true
+                        default: break
+                        }
+                    }
+                }
+
                 if let expected = self.expectedIdentity(for: device),
                    self.deviceStore.devices.contains(where: { $0.id == deviceID }),
                    self.networkAvailable != false,
@@ -3401,8 +3466,9 @@ final class AppModel {
                     self.currentDevice?.capabilities ??
                     self.currentCapabilities
                 self.pairingRequirement = .none
-                self.lastControlError =
-                    self.userFacingMessage(for: error)
+                self.lastControlError = wakeDenied
+                    ? "Turn on your TV with its physical remote. Orbit will reconnect when it becomes reachable."
+                    : self.userFacingMessage(for: error)
                 self.connectingDeviceID = nil
 
                 let shouldRetry: Bool
@@ -3507,6 +3573,7 @@ final class AppModel {
     }
 
     func appDidEnterBackground() {
+        requestedWakeDeviceID = nil
         isForeground = false
         wasBackgrounded = true
         reconnectAttempt = 0
@@ -3845,6 +3912,7 @@ final class AppModel {
     }
 
     func forgetCurrentDevice() {
+        requestedWakeDeviceID = nil
         guard let device = currentDevice else { return }
 
         connectTask?.cancel()
@@ -3922,6 +3990,9 @@ final class AppModel {
         eventTask?.cancel()
 
         let stream = adapter.events
+        if let addresses = adapter.device.macAddresses {
+            deviceStore.updateVerifiedMACAddresses(deviceID: deviceID, platform: adapter.device.platform, addresses: addresses)
+        }
         if let lg = adapter as? LGWebOSAdapter {
             liveTVState = lg.liveState
             if let powerState = lg.liveState.powerState { connectionState = powerState }
@@ -3964,6 +4035,10 @@ final class AppModel {
 
         case .powerStateChanged(let state):
             connectionState = state
+
+        case .macAddressesChanged(let addresses):
+            guard connectionState == .connected || connectionState == .off else { return }
+            deviceStore.updateVerifiedMACAddresses(deviceID: deviceID, platform: adapter.device.platform, addresses: addresses)
 
         case .liveStateChanged(let state):
             // An optional state update must not resurrect a dead session.
@@ -4034,6 +4109,20 @@ final class AppModel {
         }
     }
 
+    private func shouldAttemptWake(error: Error, device: TVDevice) -> Bool {
+        guard let controlError = error as? TVControlError else { return false }
+        switch controlError {
+        case .unreachable, .transport: break
+        default: return false
+        }
+        guard pairedHistoryIDs.contains(device.id), expectedIdentity(for: device) == device.id,
+              !device.wakeAddresses.isEmpty else { return false }
+        let now = Date()
+        if let previous = lastWakeAttempt[device.id], now.timeIntervalSince(previous) < 30 { return false }
+        lastWakeAttempt[device.id] = now
+        return true
+    }
+
     private func shouldSearchForEndpoint(error: Error, deviceID: String) -> Bool {
         if let error = error as? TVControlError {
             switch error {
@@ -4055,6 +4144,7 @@ final class AppModel {
             networkBecameAvailable()
             return
         }
+        requestedWakeDeviceID = nil
         guard currentDevice != nil else { return }
         connectTask?.cancel()
         connectTask = nil

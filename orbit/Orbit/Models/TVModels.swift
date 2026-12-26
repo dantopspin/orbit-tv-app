@@ -62,6 +62,13 @@ struct TVDevice: Identifiable, Codable, Hashable, Sendable {
     var discoveryID: String?
     var discoveryIDs: Set<String>?
     var capabilities: Set<TVCapability>
+    // Optional for backwards compatibility with existing saved devices.
+    var macAddresses: [String]?
+    var manualWakeMAC: String?
+
+    var wakeAddresses: [String] {
+        TVMACAddress.normalized((macAddresses ?? []) + [manualWakeMAC].compactMap { $0 }) ?? []
+    }
 
     init(
         id: String,
@@ -72,7 +79,9 @@ struct TVDevice: Identifiable, Codable, Hashable, Sendable {
         roomName: String? = nil,
         discoveryID: String? = nil,
         discoveryIDs: Set<String>? = nil,
-        capabilities: Set<TVCapability> = []
+        capabilities: Set<TVCapability> = [],
+        macAddresses: [String]? = nil,
+        manualWakeMAC: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -83,6 +92,8 @@ struct TVDevice: Identifiable, Codable, Hashable, Sendable {
         self.discoveryID = discoveryID
         self.discoveryIDs = discoveryIDs
         self.capabilities = capabilities
+        self.macAddresses = TVMACAddress.normalized(macAddresses ?? [])
+        self.manualWakeMAC = manualWakeMAC.flatMap { TVMACAddress.normalized([$0])?.first }
     }
 
     var discoveryAliases: Set<String> {
@@ -165,6 +176,7 @@ struct TVLiveState: Equatable, Sendable {
 }
 
 enum TVAdapterEvent: Equatable, Sendable {
+    case macAddressesChanged([String])
     case liveStateChanged(TVLiveState)
     case disconnected(message: String?)
     case powerStateChanged(TVConnectionState)
@@ -303,5 +315,41 @@ enum TVEndpointAddress {
     static func urlHost(_ host: String) -> String {
         if host.hasPrefix("["), host.hasSuffix("]") { return host }
         return host.contains(":") ? "[\(host)]" : host
+    }
+}
+
+
+// Only six-byte unicast addresses may be used as wake targets.
+enum TVMACAddress {
+    static func bytes(_ raw: String) -> [UInt8]? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hex = trimmed.replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: "-", with: "")
+        guard hex.utf8.count == 12,
+              hex.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else { return nil }
+        let characters = Array(hex)
+        var result: [UInt8] = []
+        for offset in stride(from: 0, to: 12, by: 2) {
+            guard let byte = UInt8(String(characters[offset..<offset + 2]), radix: 16) else { return nil }
+            result.append(byte)
+        }
+        guard result[0] & 1 == 0, result.contains(where: { $0 != 0 }) else { return nil }
+        return result
+    }
+
+    static func normalized(_ raw: [String]) -> [String]? {
+        let values = Set(raw.compactMap { value in
+            bytes(value)?.map { String(format: "%02x", $0) }.joined(separator: ":")
+        }).sorted()
+        return values.isEmpty ? nil : Array(values.prefix(4))
+    }
+
+    static func lgConnectionAddresses(_ payload: [String: Any]) -> [String]? {
+        // Only the TV's own explicitly named interfaces, never arbitrary
+        // nested gateway/router/peer MAC addresses.
+        let addresses = ["wiredInfo", "wifiInfo"].compactMap {
+            (payload[$0] as? [String: Any])?["macAddress"] as? String
+        }
+        return normalized(addresses)
     }
 }

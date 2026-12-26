@@ -46,3 +46,12 @@ were checked; the LG endpoint and Android key-direction behavior were
 cross-checked against upstream source. Orbit retains its independent Swift
 state reducer, request routing and adapter implementation. No new dependency,
 signed test manifest or GPL source is incorporated.
+
+
+App-link and wake research references: the existing pinned AndroidTVRemoteControl
+MIT package (public DeepLink and send APIs), androidtv-remote (MIT) RemoteError
+and field-90 protocol definitions, aiowebostv (Apache-2.0) connection-manager
+endpoint and interface fields, Awake (MIT), and BonjourPico (Unlicense). The
+framing observer, validated local address cache, and nonblocking BSD socket
+wake implementation are Orbit's Swift code. No vendor keys, additional
+dependency, or third-party proprietary code is incorporated.
