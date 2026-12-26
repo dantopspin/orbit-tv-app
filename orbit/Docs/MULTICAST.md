@@ -13,3 +13,19 @@ Apple requires the multicast networking entitlement on physical iPhone/iPad hard
 5. Keep manual local-IP connection as a fallback for guest, mesh and multicast-isolated networks.
 
 Until the entitlement is granted, Android TV Bonjour discovery can still work on device, while Samsung/LG users may need manual IP connection.
+
+
+## Additional system Bonjour discovery
+
+Orbit also browses fixed Samsung, LG, AirPlay and Cast Bonjour services
+through Network.framework without issuing raw multicast packets. Local
+Network permission is still required. Generic advertisements are filtered
+by manufacturer metadata, then the TV must respond to the existing
+Samsung metadata or LG hello identity probe before being listed.
+Bonjour names and IP addresses are not durable identity. Not all models
+advertise compatible records, and IPv6-only Bonjour endpoints are not
+yet supported by these adapters. Keep the SSDP and manual IPv4 fallbacks.
+
+Physical iPhone testing is required before claiming improved coverage.
+Raw SSDP and broadcast Wake-on-LAN still require the applicable capability;
+this change does not add Wake-on-LAN or automatic DHCP address migration.
