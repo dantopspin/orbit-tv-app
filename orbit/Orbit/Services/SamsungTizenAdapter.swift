@@ -205,6 +205,8 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         transport = nil
         let held = pressed.drain()
         if let oldTransport {
+            oldTransport.onEvent = nil
+            oldTransport.onUnexpectedClose = nil
             // Detach first, then best-effort release on that exact socket.
             // A dead socket cannot deliver Release; never replay it to a new TV.
             for command in held {

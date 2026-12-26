@@ -4219,6 +4219,8 @@ final class AppModel {
             return
         }
 
+        releaseAllNativeHolds()
+        liveTVState = TVLiveState()
         connectionState = .unavailable
 
         if let adapter,
