@@ -16,3 +16,17 @@ Orbit uses this Swift package for Android / Google TV Remote Service v2 wire mes
 
 The upstream MIT license is available at:
 https://github.com/odyshewroman/AndroidTVRemoteControl/blob/main/LICENSE.md
+
+
+## Discovery protocol research
+
+The fixed Bonjour service types and manufacturer TXT-field strategy were
+reviewed against [Smart-TV-Remote-Control](https://github.com/mazen-salah/Smart-TV-Remote-Control)
+(MIT, copyright 2024 mazen-salah). Orbit implements its own Swift
+classification, bounded browsing, protocol identity probes and cancellation;
+no Dart code or Flutter dependency is incorporated.
+
+Other references considered: WebOSClient (MIT), aiowebostv (Apache-2.0),
+TVCommanderKit (MIT), tv-remote (MIT), androidtvremote2 (Apache-2.0),
+androidtv-remote (MIT), BonjourPico (Unlicense, not MIT).
+No source or binary dependencies from these projects were incorporated.

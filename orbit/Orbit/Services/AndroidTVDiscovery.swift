@@ -206,8 +206,17 @@ private enum EndpointResolver {
 /// diagnostics; the browser is always released when the wait ends.
 enum LocalBonjourBrowse {
     static func endpoints(serviceType: String, timeout: TimeInterval) async -> [NWEndpoint] {
+        await advertisements(serviceType: serviceType, timeout: timeout, includeTXT: false).map(\.endpoint)
+    }
+
+    static func advertisements(
+        serviceType: String, timeout: TimeInterval, includeTXT: Bool = true
+    ) async -> [BonjourAdvertisement] {
         guard !Task.isCancelled else { return [] }
-        let browser = NWBrowser(for: .bonjour(type: serviceType, domain: nil), using: .tcp)
+        let descriptor: NWBrowser.Descriptor = includeTXT
+            ? .bonjourWithTXTRecord(type: serviceType, domain: nil)
+            : .bonjour(type: serviceType, domain: nil)
+        let browser = NWBrowser(for: descriptor, using: .tcp)
         let snapshot = BonjourBrowseSnapshot()
         let gate = AdapterCallbackGate<Void>()
         defer {
@@ -219,7 +228,13 @@ enum LocalBonjourBrowse {
         _ = try? await gate.wait {
             gate.fail(after: timeout, with: TVControlError.unreachable)
             browser.browseResultsChangedHandler = { results, _ in
-                snapshot.update(results.map(\.endpoint))
+                snapshot.update(results.map { result in
+                    var attributes: [String: String] = [:]
+                    if case .bonjour(let record) = result.metadata {
+                        attributes = record.dictionary
+                    }
+                    return BonjourAdvertisement(endpoint: result.endpoint, attributes: attributes)
+                })
             }
             browser.stateUpdateHandler = { state in
                 switch state {
@@ -230,7 +245,7 @@ enum LocalBonjourBrowse {
             browser.start(queue: browseQueue)
         }
 
-        return Task.isCancelled ? [] : snapshot.endpoints
+        return Task.isCancelled ? [] : snapshot.advertisements
     }
 
     private static let browseQueue = DispatchQueue(label: "orbit.discovery.bonjour")
@@ -238,17 +253,167 @@ enum LocalBonjourBrowse {
 
 private final class BonjourBrowseSnapshot: @unchecked Sendable {
     private let lock = NSLock()
-    private var storage: [NWEndpoint] = []
+    private var storage: [BonjourAdvertisement] = []
 
-    var endpoints: [NWEndpoint] {
+    var advertisements: [BonjourAdvertisement] {
         lock.lock()
         defer { lock.unlock() }
         return storage
     }
 
-    func update(_ endpoints: [NWEndpoint]) {
+    func update(_ advertisements: [BonjourAdvertisement]) {
         lock.lock()
-        storage = endpoints
+        storage = advertisements
         lock.unlock()
+    }
+}
+
+
+struct BonjourAdvertisement: Sendable {
+    let endpoint: NWEndpoint
+    let attributes: [String: String]
+}
+
+/// Browse fixed service types through the system Bonjour daemon. A TXT
+/// record is only a discovery hint, never proof of a TV's durable identity.
+enum TVBonjourScanner {
+    static let serviceTypes = [
+        "_samsungmsf._tcp", "_lg-mrt._tcp", "_airplay._tcp", "_googlecast._tcp"
+    ]
+
+    static func platform(serviceType: String, attributes: [String: String]) -> TVPlatform? {
+        switch serviceType {
+        case "_samsungmsf._tcp": return .samsung
+        case "_lg-mrt._tcp": return .lgWebOS
+        case "_airplay._tcp", "_googlecast._tcp": break
+        default: return nil
+        }
+
+        // Friendly names (fn, service name) are editable; do not infer a
+        // manufacturer's platform from them. Generic model-only codes
+        // without a recognized manufacturer may legitimately be missed.
+        let fingerprint = attributes
+            .filter { ["manufacturer", "model", "md"].contains($0.key.lowercased()) }
+            .map { $0.value.lowercased() }
+            .joined(separator: " ")
+        let words = Set(fingerprint.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        if fingerprint.contains("appletv") || fingerprint.contains("apple tv") ||
+            fingerprint.contains("chromecast") || fingerprint.contains("google nest") ||
+            words.contains("apple") { return nil }
+
+        let samsung = words.contains("samsung")
+        let lg = words.contains("lg") || fingerprint.contains("webos")
+        guard samsung != lg else { return nil }
+        return samsung ? .samsung : .lgWebOS
+    }
+
+    private struct Candidate: Sendable {
+        let advertisement: BonjourAdvertisement
+        let platform: TVPlatform
+        let serviceType: String
+    }
+
+    static func scan(timeout: TimeInterval) async -> [TVDevice] {
+        let candidates = await withTaskGroup(of: [Candidate].self) { group in
+            for serviceType in serviceTypes {
+                group.addTask {
+                    let advertisements = await LocalBonjourBrowse.advertisements(
+                        serviceType: serviceType, timeout: timeout
+                    )
+                    return advertisements.compactMap { advertisement in
+                        guard let platform = Self.platform(
+                            serviceType: serviceType, attributes: advertisement.attributes
+                        ) else { return nil }
+                        return Candidate(advertisement: advertisement, platform: platform, serviceType: serviceType)
+                    }
+                }
+            }
+            var candidates: [Candidate] = []
+            for await batch in group { candidates.append(contentsOf: batch) }
+            return candidates
+        }
+        guard !Task.isCancelled else { return [] }
+
+        // Prefer manufacturer-specific advertisements. Bound the number
+        // of network probes and total concurrent connections on busy LANs.
+        let ordered = candidates.sorted {
+            let lhs = serviceTypes.firstIndex(of: $0.serviceType) ?? Int.max
+            let rhs = serviceTypes.firstIndex(of: $1.serviceType) ?? Int.max
+            if lhs != rhs { return lhs < rhs }
+            return String(describing: $0.advertisement.endpoint) < String(describing: $1.advertisement.endpoint)
+        }
+        let resolved = await withTaskGroup(of: TVDevice?.self) { group in
+            var remaining = ordered.prefix(8).makeIterator()
+            for _ in 0..<8 {
+                guard let candidate = remaining.next() else { break }
+                group.addTask { await resolve(candidate) }
+            }
+            var devices: [TVDevice] = []
+            for await device in group {
+                if Task.isCancelled { group.cancelAll(); break }
+                if let device { devices.append(device) }
+                if let candidate = remaining.next() {
+                    group.addTask { await resolve(candidate) }
+                }
+            }
+            return devices
+        }
+        guard !Task.isCancelled else { return [] }
+
+        // Resolve advertisements first and probe each manufacturer/address
+        // only once even if it advertises both AirPlay and Cast.
+        var seen = Set<String>()
+        let unique = resolved.filter { seen.insert("\($0.platform.rawValue)|\($0.host)").inserted }
+        return await withTaskGroup(of: TVDevice?.self) { group in
+            var remaining = unique.makeIterator()
+            for _ in 0..<8 {
+                guard let device = remaining.next() else { break }
+                group.addTask { await verify(device) }
+            }
+            var devices: [TVDevice] = []
+            for await device in group {
+                if Task.isCancelled { group.cancelAll(); break }
+                if let device { devices.append(device) }
+                if let candidate = remaining.next() {
+                    group.addTask { await verify(candidate) }
+                }
+            }
+            return devices
+        }
+    }
+
+    private static func resolve(_ candidate: Candidate) async -> TVDevice? {
+        guard let endpoint = await EndpointResolver.resolve(
+            endpoint: candidate.advertisement.endpoint, timeout: 2
+        ), IPv4Address(endpoint.host) != nil, !Task.isCancelled else { return nil }
+        let name: String
+        if case .service(let serviceName, _, _, _) = candidate.advertisement.endpoint {
+            name = serviceName
+        } else {
+            name = candidate.platform.displayName
+        }
+        let prefix = candidate.platform == .samsung ? "samsung" : "lg"
+        return TVDevice(
+            id: "\(prefix)-\(endpoint.host)", name: name, platform: candidate.platform,
+            host: endpoint.host, port: candidate.platform == .samsung ? 8002 : 3001
+        )
+    }
+
+    @MainActor
+    private static func verify(_ device: TVDevice) async -> TVDevice? {
+        guard !Task.isCancelled else { return nil }
+        // Identity probes are non-pairing operations. Never use the AirPlay
+        // or Cast port as a remote-control port or persist TXT identifiers.
+        let identified: TVDevice?
+        switch device.platform {
+        case .samsung:
+            identified = try? await SamsungTizenAdapter(device: device).identify()
+        case .lgWebOS:
+            identified = try? await LGWebOSAdapter(device: device).identify()
+        default:
+            return nil
+        }
+        guard !Task.isCancelled, let identified, identified.id != device.id else { return nil }
+        return identified
     }
 }

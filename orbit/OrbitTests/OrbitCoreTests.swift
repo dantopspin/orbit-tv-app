@@ -1143,3 +1143,28 @@ final class TVPairingCodeTests: XCTestCase {
         XCTAssertEqual(TVPairingCode.normalized("ABC123", length: -1), "")
     }
 }
+
+
+final class TVBonjourClassificationTests: XCTestCase {
+    func testVendorSpecificServicesAreHints() {
+        XCTAssertEqual(TVBonjourScanner.platform(serviceType: "_samsungmsf._tcp", attributes: [:]), .samsung)
+        XCTAssertEqual(TVBonjourScanner.platform(serviceType: "_lg-mrt._tcp", attributes: [:]), .lgWebOS)
+    }
+
+    func testManufacturerMetadataOnGenericServices() {
+        XCTAssertEqual(TVBonjourScanner.platform(serviceType: "_airplay._tcp", attributes: ["manufacturer": "Samsung Electronics"]), .samsung)
+        XCTAssertEqual(TVBonjourScanner.platform(serviceType: "_googlecast._tcp", attributes: ["MD": "LG webOS TV"]), .lgWebOS)
+    }
+
+    func testUnrelatedReceiversAndEditableNamesAreNotTVProof() {
+        XCTAssertNil(TVBonjourScanner.platform(serviceType: "_airplay._tcp", attributes: ["model": "AppleTV6,2", "fn": "Samsung"]))
+        XCTAssertNil(TVBonjourScanner.platform(serviceType: "_googlecast._tcp", attributes: ["md": "Chromecast", "fn": "LG TV"]))
+        XCTAssertNil(TVBonjourScanner.platform(serviceType: "_airplay._tcp", attributes: ["fn": "Samsung TV"]))
+    }
+
+    func testAmbiguousAndUndeclaredServicesAreRejected() {
+        XCTAssertNil(TVBonjourScanner.platform(serviceType: "_airplay._tcp", attributes: ["manufacturer": "Samsung", "model": "LG"]))
+        XCTAssertNil(TVBonjourScanner.platform(serviceType: "_http._tcp", attributes: ["manufacturer": "LG"]))
+        XCTAssertNil(TVBonjourScanner.platform(serviceType: "_airplay._tcp", attributes: ["model": "Widget"]))
+    }
+}

@@ -949,14 +949,16 @@ final class DiscoveryService {
             async let androidTVs = AndroidTVBonjourScanner.scan(
                 timeout: 5.0
             )
+            async let bonjourTVs = TVBonjourScanner.scan(timeout: 5.0)
             // The saved TV's address is probed alongside the scan, so it
             // costs the scan no waiting time.
             async let lastReached = LastReachedTVProbe.run(record: savedRecord)
 
-            let (ssdpResult, androidDevices, lastReachedDevice) =
+            let (ssdpResult, androidDevices, bonjourDevices, lastReachedDevice) =
                 await (
                     ssdpScan,
                     androidTVs,
+                    bonjourTVs,
                     lastReached
                 )
             let responses = ssdpResult.responses
@@ -1011,6 +1013,17 @@ final class DiscoveryService {
                 discovered[device.id] = device
             }
 
+            // Prefer protocol-verified identity over provisional SSDP
+            // results at the same address. An address match is NOT an
+            // identity alias and must never grant access to a saved slot.
+            for device in bonjourDevices {
+                let duplicates = discovered.values.filter {
+                    $0.platform == device.platform && $0.host == device.host
+                }.map(\.id)
+                for id in duplicates { discovered.removeValue(forKey: id) }
+                discovered[device.id] = device
+            }
+
             // The saved TV joins the list unless the scan already found
             // the same address — a named scan result is preferred.
             if let saved = lastReachedDevice,
@@ -1029,7 +1042,7 @@ final class DiscoveryService {
                 ) == .orderedAscending
             }
 
-            self.sawNetworkResponders = !ssdpResult.responses.isEmpty
+            self.sawNetworkResponders = !ssdpResult.responses.isEmpty || !bonjourDevices.isEmpty || !androidDevices.isEmpty
 
             self.automaticSearchLimited =
                 self.devices.isEmpty &&
