@@ -986,3 +986,126 @@ final class InstallationCredentialMigrationTests: XCTestCase {
         XCTAssertTrue(defaults.bool(forKey: AppSettings.Keys.installationInitialized))
     }
 }
+
+final class FindTVPhaseTests: XCTestCase {
+    private func phase(
+        searching: Bool = false,
+        devices: Bool = false,
+        denied: Bool = false,
+        others: Bool = false
+    ) -> FindTVPhase {
+        .resolve(
+            isSearching: searching,
+            hasDevices: devices,
+            networkLikelyDenied: denied,
+            sawOtherDevices: others
+        )
+    }
+
+    func testFoundTVsAlwaysWin() {
+        XCTAssertEqual(
+            phase(searching: true, devices: true, denied: true, others: true),
+            .found
+        )
+    }
+
+    func testAnOldProblemIsHiddenWhileScanning() {
+        XCTAssertEqual(phase(searching: true, denied: true), .searching)
+    }
+
+    func testDeniedNetworkComesBeforeUnsupportedDevices() {
+        XCTAssertEqual(phase(denied: true, others: true), .denied)
+    }
+
+    func testEmptyResults() {
+        XCTAssertEqual(phase(others: true), .unsupported)
+        XCTAssertEqual(phase(), .empty)
+    }
+}
+
+final class ConnectionProblemTests: XCTestCase {
+    func testSplitsShortFirstSentenceFromAdvice() {
+        let problem = ConnectionProblem(
+            message: "Can’t reach your TV. Make sure it’s on. Then retry."
+        )
+        XCTAssertEqual(problem.title, "Can’t reach your TV")
+        XCTAssertEqual(problem.advice, "Make sure it’s on. Then retry.")
+    }
+
+    func testLostConnectionIsNamedInTheTitle() {
+        let problem = ConnectionProblem(
+            message: "Connection to the TV was lost. Orbit will keep trying to reconnect."
+        )
+        XCTAssertEqual(problem.title, "Connection to the TV was lost")
+        XCTAssertEqual(problem.advice, "Orbit will keep trying to reconnect.")
+    }
+
+    func testLongMessageMovesToAdvice() {
+        let message = "Orbit received an unexpected response from the TV. Try reconnecting."
+        let problem = ConnectionProblem(message: message)
+        XCTAssertEqual(problem.title, "Not connected")
+        XCTAssertEqual(problem.advice, message)
+    }
+
+    func testMissingMessageStillHasATitle() {
+        XCTAssertEqual(ConnectionProblem(message: nil).title, "Not connected")
+        XCTAssertNil(ConnectionProblem(message: nil).advice)
+    }
+
+    func testShortSingleSentence() {
+        let problem = ConnectionProblem(message: "Pairing expired.")
+        XCTAssertEqual(problem.title, "Pairing expired")
+        XCTAssertNil(problem.advice)
+    }
+}
+
+final class PaywallTextTests: XCTestCase {
+    func testPercentSavedIsRoundedDown() {
+        // 52 weeks at 3.99 is 207.48, so 29.99 saves 85.5%.
+        XCTAssertEqual(
+            PaywallText.percentSaved(
+                yearly: Decimal(string: "29.99")!,
+                weekly: Decimal(string: "3.99")!
+            ),
+            85
+        )
+    }
+
+    func testNoSavingIsNeverClaimed() {
+        XCTAssertNil(PaywallText.percentSaved(yearly: 520, weekly: 10))
+        XCTAssertNil(PaywallText.percentSaved(yearly: 600, weekly: 10))
+        XCTAssertNil(PaywallText.percentSaved(yearly: 30, weekly: 0))
+    }
+
+    func testTrialEndingUsesCalendarDays() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let now = Date(timeIntervalSince1970: 1_798_329_600 - 3_600) // 23:00
+
+        func text(hours: Double) -> String {
+            PaywallText.trialEnding(
+                now.addingTimeInterval(hours * 3_600),
+                now: now,
+                calendar: calendar
+            )
+        }
+
+        XCTAssertEqual(text(hours: 0.5), "Your free trial ends today.")
+        XCTAssertEqual(text(hours: 2), "Your free trial ends tomorrow.")
+        XCTAssertEqual(text(hours: 26), "Your free trial ends in 2 days.")
+        XCTAssertEqual(text(hours: -1), "Your free trial is ending.")
+        XCTAssertEqual(
+            PaywallText.trialEnding(nil, now: now, calendar: calendar),
+            "Your free trial is ending."
+        )
+    }
+}
+
+final class OrbitSupportTests: XCTestCase {
+    func testMailLinkOpensAMessageToSupport() {
+        XCTAssertEqual(
+            OrbitSupport.mailURL.absoluteString,
+            "mailto:\(OrbitSupport.email)?subject=Orbit%20support"
+        )
+    }
+}

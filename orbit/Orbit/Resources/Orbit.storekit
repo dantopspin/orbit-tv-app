@@ -37,6 +37,7 @@
           "displayPrice": "3.99",
           "familyShareable": false,
           "groupNumber": 2,
+          "internalID": "D0E0C0B0-A090-4870-8600-010203040502",
           "introductoryOffer": {
             "internalID": "D0E0C0B0-A090-4870-8600-010203040503",
             "paymentMode": "free",

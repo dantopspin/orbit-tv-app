@@ -24,6 +24,15 @@ enum TVPlatform: String, Codable, CaseIterable, Hashable, Sendable {
         case .unknown: return "Smart TV"
         }
     }
+
+    /// The short name for lists of saved TVs.
+    var brandName: String {
+        switch self {
+        case .lgWebOS: return "LG"
+        case .androidTV: return "Google TV"
+        default: return displayName
+        }
+    }
 }
 
 enum TVCapability: String, Codable, Hashable, Sendable {
