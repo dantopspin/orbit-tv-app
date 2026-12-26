@@ -329,3 +329,98 @@ enum SSDPScanner {
         return anySendSucceeded
     }
 }
+
+
+enum TVWakeResult: Equatable, Sendable {
+    case sent
+    case noAddress
+    case broadcastNotPermitted
+    case failed
+    case cancelled
+}
+
+/// One bounded best-effort broadcast round, only requested for a saved
+/// identity by a user reconnect. The OS enforces the real-device multicast
+/// entitlement. No entitlement is added or bypassed here.
+actor TVWakeOnLAN {
+    static let shared = TVWakeOnLAN()
+
+    static func magicPacket(address: String) -> Data? {
+        guard let bytes = TVMACAddress.bytes(address) else { return nil }
+        var data = Data(repeating: 0xff, count: 6)
+        for _ in 0..<16 { data.append(contentsOf: bytes) }
+        return data
+    }
+
+    static func refusal(_ code: Int32) -> Bool {
+        [EACCES, EPERM, ENETUNREACH, EHOSTUNREACH].contains(code)
+    }
+
+    func wake(addresses: [String]) -> TVWakeResult {
+        guard !Task.isCancelled else { return .cancelled }
+        let packets = (TVMACAddress.normalized(addresses) ?? []).compactMap { Self.magicPacket(address: $0) }
+        guard !packets.isEmpty else { return .noAddress }
+
+        let socketFD = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard socketFD >= 0 else { return Self.refusal(errno) ? .broadcastNotPermitted : .failed }
+        defer { Darwin.close(socketFD) }
+
+        var enabled: Int32 = 1
+        let optionResult = withUnsafePointer(to: &enabled) { pointer in
+            Darwin.setsockopt(socketFD, SOL_SOCKET, SO_BROADCAST, pointer,
+                socklen_t(MemoryLayout<Int32>.size))
+        }
+        guard optionResult == 0 else { return Self.refusal(errno) ? .broadcastNotPermitted : .failed }
+
+        // Use only the primary Wi-Fi interface's IPv4 subnet plus limited
+        // broadcast. Do not enumerate VPN/cellular/peer interfaces.
+        var destinations = Set<UInt32>([UInt32.max])
+        if let wifiBroadcast = Self.wifiBroadcast() { destinations.insert(wifiBroadcast) }
+        var sent = false
+        var denied = false
+        for packet in packets {
+            for address in destinations {
+                guard !Task.isCancelled else { return .cancelled }
+                var target = sockaddr_in()
+                target.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                target.sin_family = sa_family_t(AF_INET)
+                target.sin_port = in_port_t(9).bigEndian
+                target.sin_addr.s_addr = address
+
+                let result = packet.withUnsafeBytes { bytes in
+                    withUnsafePointer(to: &target) { pointer in
+                        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                            Darwin.sendto(socketFD, bytes.baseAddress, bytes.count, MSG_DONTWAIT,
+                                $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                        }
+                    }
+                }
+                if result == packet.count { sent = true }
+                else if result < 0, Self.refusal(errno) { denied = true }
+            }
+        }
+        if sent { return .sent }
+        return denied ? .broadcastNotPermitted : .failed
+    }
+
+    private static func wifiBroadcast() -> UInt32? {
+        var interfaces: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&interfaces) == 0, let first = interfaces else { return nil }
+        defer { freeifaddrs(first) }
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = cursor {
+            let item = current.pointee
+            cursor = item.ifa_next
+            guard String(cString: item.ifa_name) == "en0",
+                  item.ifa_flags & UInt32(IFF_UP) != 0,
+                  item.ifa_flags & UInt32(IFF_BROADCAST) != 0,
+                  let address = item.ifa_addr, address.pointee.sa_family == sa_family_t(AF_INET),
+                  let mask = item.ifa_netmask, mask.pointee.sa_family == sa_family_t(AF_INET) else { continue }
+            let ip = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+            let netmask = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+            guard netmask != 0, netmask != UInt32.max else { continue }
+            return ip | ~netmask
+        }
+        return nil
+    }
+}

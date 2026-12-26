@@ -592,6 +592,8 @@ final class LGWebOSAdapter: NSObject, TVControlling {
                 }
             }
             guard self.connectionGeneration == generation, !Task.isCancelled else { return }
+            await self.refreshWakeAddressesIfAvailable(generation: generation)
+            guard self.connectionGeneration == generation, !Task.isCancelled else { return }
             await self.refreshDeviceMetadataIfAvailable(generation: generation)
         }
     }
@@ -627,6 +629,15 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         activeSubscriptions.removeAll()
         PairingCredentialStore.remove(platform: .lgWebOS, deviceID: connectedDeviceID)
         eventEmitter.yield(.pairingRevoked(message: "Your LG TV removed Orbit. Tap Reconnect, then choose Allow on the TV."))
+    }
+
+    private func refreshWakeAddressesIfAvailable(generation: Int) async {
+        guard let payload = try? await request(
+            uri: "ssap://com.webos.service.connectionmanager/getinfo"
+        ), connectionGeneration == generation, !Task.isCancelled,
+           let addresses = TVMACAddress.lgConnectionAddresses(payload) else { return }
+        device.macAddresses = addresses
+        eventEmitter.yield(.macAddressesChanged(addresses))
     }
 
     private func refreshDeviceMetadataIfAvailable(generation: Int) async {

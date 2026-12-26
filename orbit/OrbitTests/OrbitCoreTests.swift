@@ -728,6 +728,30 @@ final class DeviceStoreTests: XCTestCase {
         XCTAssertEqual(store.selectedDevice, saved)
     }
 
+    func testWakeAddressesPersistOnlyForSameCanonicalIdentity() {
+        clearDeviceDefaults()
+        defer { clearDeviceDefaults() }
+        let store = DeviceStore()
+        let saved = TVDevice(id: "samsung-hardware-123", name: "TV", platform: .samsung,
+            host: "192.168.1.10", macAddresses: ["02:11:22:33:44:55"])
+        store.addOrUpdate(saved)
+        XCTAssertTrue(store.setManualWakeAddress(deviceID: saved.id, value: "06-11-22-33-44-55"))
+        XCTAssertFalse(store.setManualWakeAddress(deviceID: saved.id, value: "ff:ff:ff:ff:ff:ff"))
+        let resolved = TVDevice(id: saved.id, name: "TV", platform: .samsung, host: "192.168.1.20")
+        store.reconcile(oldDeviceID: saved.id, with: resolved)
+        XCTAssertEqual(store.selectedDevice?.macAddresses, ["02:11:22:33:44:55"])
+        store.updateVerifiedMACAddresses(deviceID: saved.id, platform: .lgWebOS, addresses: ["04:11:22:33:44:55"])
+        XCTAssertEqual(store.selectedDevice?.macAddresses, ["02:11:22:33:44:55"])
+        store.updateVerifiedMACAddresses(deviceID: saved.id, platform: .samsung, addresses: ["04:11:22:33:44:55"])
+        XCTAssertEqual(store.selectedDevice?.macAddresses, ["02:11:22:33:44:55", "04:11:22:33:44:55"])
+        XCTAssertEqual(store.selectedDevice?.manualWakeMAC, "06:11:22:33:44:55")
+        XCTAssertEqual(store.selectedDevice?.wakeAddresses.count, 3)
+        let different = TVDevice(id: "samsung-hardware-456", name: "Other", platform: .samsung, host: "192.168.1.20")
+        store.reconcile(oldDeviceID: saved.id, with: different)
+        XCTAssertNil(store.selectedDevice?.macAddresses)
+        XCTAssertNil(store.selectedDevice?.manualWakeMAC)
+    }
+
     private func clearDeviceDefaults() {
         for key in [
             AppSettings.Keys.savedDevices,
@@ -1304,5 +1328,89 @@ final class NativePressLedgerTests: XCTestCase {
         XCTAssertTrue(ledger.begin(.volumeUp))
         XCTAssertEqual(ledger.drain(), [.left, .volumeUp])
         XCTAssertTrue(ledger.drain().isEmpty)
+    }
+}
+
+
+final class TVWakeFoundationTests: XCTestCase {
+    func testMACNormalizationRejectsMulticastAndInvalidValues() {
+        XCTAssertEqual(TVMACAddress.normalized(["02-AA-BB-CC-DD-EE", "02:aa:bb:cc:dd:ee",
+            "ff:ff:ff:ff:ff:ff", "01:00:00:00:00:00", "00:00:00:00:00:00", "bad"]),
+            ["02:aa:bb:cc:dd:ee"])
+        XCTAssertNil(TVMACAddress.bytes("01234567890"))
+    }
+
+    func testMagicPacketHasCorrectSyncAndRepeatedAddress() throws {
+        let packet = try XCTUnwrap(TVWakeOnLAN.magicPacket(address: "02:11:22:33:44:55"))
+        XCTAssertEqual(packet.count, 102)
+        XCTAssertEqual(Array(packet.prefix(6)), Array(repeating: 255, count: 6))
+        for offset in stride(from: 6, to: 102, by: 6) {
+            XCTAssertEqual(Array(packet[offset..<offset + 6]), [2, 17, 34, 51, 68, 85])
+        }
+        XCTAssertNil(TVWakeOnLAN.magicPacket(address: "ff:ff:ff:ff:ff:ff"))
+    }
+
+    func testLGUsesOnlyReportedTVInterfaces() {
+        XCTAssertEqual(TVMACAddress.lgConnectionAddresses([
+            "wiredInfo": ["macAddress": "02:11:22:33:44:55"],
+            "wifiInfo": ["macAddress": "04:11:22:33:44:55"],
+            "router": ["macAddress": "06:11:22:33:44:55"]
+        ]), ["02:11:22:33:44:55", "04:11:22:33:44:55"])
+    }
+
+    func testOldDeviceRecordDecodesWithoutMACAddresses() throws {
+        let data = Data(#"{"id":"samsung-tv","name":"TV","platform":"samsung","host":"192.168.1.10","capabilities":[]}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(TVDevice.self, from: data).macAddresses)
+    }
+}
+
+final class AndroidTVAppLinkTests: XCTestCase {
+    private func field(_ tag: [UInt8], _ bytes: [UInt8]) -> [UInt8] {
+        tag + [UInt8(bytes.count)] + bytes
+    }
+
+    private func rejection(_ link: String) -> Data {
+        let request = field([0xd2, 0x05], field([0x0a], Array(link.utf8)))
+        let error = [UInt8(0x08), 0x01] + field([0x12], request)
+        return AndroidTVAppLinkCodec.frame(Data(field([0x1a], error)))
+    }
+
+    func testShortcutsAreAllowlistedAndAreNotInstalledAppClaims() {
+        XCTAssertEqual(AndroidTVAppShortcuts.link(for: "youtube"), "https://www.youtube.com")
+        XCTAssertNil(AndroidTVAppShortcuts.link(for: "market://launch?id=unknown"))
+        XCTAssertTrue(AndroidTVAppShortcuts.available.allSatisfy {
+            AndroidTVAppShortcuts.link(for: $0.id)?.hasPrefix("https://") == true
+        })
+    }
+
+    func testFrameHandlesMultiByteLength() {
+        let payload = Data(repeating: 0x42, count: 130)
+        let frame = AndroidTVAppLinkCodec.frame(payload)
+        XCTAssertEqual(Array(frame.prefix(2)), [0x82, 0x01])
+        XCTAssertEqual(Data(frame.dropFirst(2)), payload)
+    }
+
+    func testFragmentedAndCorrelatedErrorDoesNotRejectOtherShortcut() {
+        let observer = AndroidTVAppLinkObserver()
+        let token = observer.begin(link: "https://www.youtube.com")
+        observer.receive(rejection("https://www.netflix.com"))
+        XCTAssertFalse(observer.rejected(token: token))
+        let frame = rejection("https://www.youtube.com")
+        observer.receive(Data(frame.prefix(2)))
+        XCTAssertFalse(observer.rejected(token: token))
+        observer.receive(Data(frame.dropFirst(2)))
+        XCTAssertTrue(observer.rejected(token: token))
+        observer.finish(token: token)
+        XCTAssertFalse(observer.rejected(token: token))
+    }
+
+    func testMalformedOversizedStreamDisablesOnlyObservation() {
+        let observer = AndroidTVAppLinkObserver()
+        let token = observer.begin(link: "https://www.youtube.com")
+        observer.receive(Data([0xff, 0xff, 0xff, 0xff, 0xff]))
+        observer.receive(rejection("https://www.youtube.com"))
+        XCTAssertFalse(observer.rejected(token: token))
+        observer.markDisconnected()
+        XCTAssertTrue(observer.disconnected)
     }
 }

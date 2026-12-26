@@ -23,6 +23,7 @@ final class AndroidTVAdapter: TVControlling {
     private var pairingExpiryTask: Task<Void, Never>?
     private var remoteGeneration = 0
     private var pressed = NativePressLedger()
+    private var appLinkObserver: AndroidTVAppLinkObserver?
     private var lifecycleGeneration = 0
     private var cancelPairingWait: (() -> Void)?
     private var cancelRemoteWait: (() -> Void)?
@@ -37,8 +38,10 @@ final class AndroidTVAdapter: TVControlling {
         defer {
             remoteGeneration += 1
             remoteManager?.stateChanged = nil
+            remoteManager?.receiveData = nil
             remoteManager?.disconnect()
             remoteManager = nil
+            appLinkObserver = nil
         }
         do {
             try await connectRemote()
@@ -149,6 +152,8 @@ final class AndroidTVAdapter: TVControlling {
         remoteGeneration += 1
         let oldManager = remoteManager
         remoteManager = nil
+        appLinkObserver = nil
+        oldManager?.receiveData = nil
         oldManager?.stateChanged = nil
         let held = pressed.drain()
         if let oldManager {
@@ -374,13 +379,7 @@ final class AndroidTVAdapter: TVControlling {
 
     private func sendKeyFrame(_ press: KeyPress, using manager: RemoteManager) throws {
         let payload = press.data
-        // A key message is much shorter than a one-byte varint limit.
-        // Submit prefix + payload in one write instead of the pinned
-        // package's two asynchronous writes, which could interleave.
-        guard payload.count < 128 else { throw TVControlError.invalidResponse }
-        var frame = Data([UInt8(payload.count)])
-        frame.append(payload)
-        manager.send(frame)
+        manager.send(AndroidTVAppLinkCodec.frame(payload))
     }
 
     func send(text: String) async throws {
@@ -388,7 +387,8 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     func apps() async throws -> [TVApp] {
-        []
+        guard remoteManager != nil else { throw TVControlError.unreachable }
+        return AndroidTVAppShortcuts.available
     }
 
     func inputs() async throws -> [TVInput] {
@@ -402,7 +402,28 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     func launch(app: TVApp) async throws {
-        throw TVControlError.unsupported
+        guard let manager = remoteManager, let observer = appLinkObserver else {
+            throw TVControlError.unreachable
+        }
+        guard let link = AndroidTVAppShortcuts.link(for: app.id) else {
+            throw TVControlError.unsupported
+        }
+        let generation = remoteGeneration
+        let token = observer.begin(link: link)
+        defer { observer.finish(token: token) }
+        // DeepLink is already provided by the pinned MIT package. Only
+        // allowlisted ASCII HTTPS URLs are used, not arbitrary intents.
+        let payload = DeepLink(link).data
+        manager.send(AndroidTVAppLinkCodec.frame(payload))
+        // The protocol does not affirm that an app opened. Observe explicit
+        // correlated rejections briefly, but never claim an install check.
+        try await Task.sleep(nanoseconds: 900_000_000)
+        guard remoteGeneration == generation, remoteManager === manager else { throw CancellationError() }
+        if observer.disconnected { throw TVControlError.unreachable }
+        if observer.rejected(token: token) {
+            throw TVControlError.rejected(status: nil,
+                message: "The TV rejected this app shortcut. Make sure the app is installed and supports opening links.")
+        }
     }
 
     func select(input: TVInput) async throws {
@@ -427,7 +448,7 @@ final class AndroidTVAdapter: TVControlling {
             throw TVControlError.unsupported
         }
 
-        manager.send(KeyPress(key))
+        try sendKeyFrame(KeyPress(key), using: manager)
     }
 
     private var capabilities: Set<TVCapability> {
@@ -439,7 +460,8 @@ final class AndroidTVAdapter: TVControlling {
             .mute,
             .inputSelection,
             .playback,
-            .channels
+            .channels,
+            .appLaunching
         ]
     }
 
@@ -540,6 +562,12 @@ final class AndroidTVAdapter: TVControlling {
             info
         )
         remoteManager = manager
+        let observer = AndroidTVAppLinkObserver()
+        appLinkObserver = observer
+        manager.receiveData = { data, error in
+            if error != nil { observer.markDisconnected(); return }
+            if let data { observer.receive(data) }
+        }
 
         let gate = AdapterCallbackGate<Void>()
         cancelRemoteWait = { gate.fail(CancellationError()) }
@@ -593,8 +621,10 @@ final class AndroidTVAdapter: TVControlling {
             manager.stateChanged = nil
             manager.disconnect()
 
+            manager.receiveData = nil
             if remoteManager === manager {
                 remoteManager = nil
+                appLinkObserver = nil
                 cancelRemoteWait = nil
             }
 
@@ -623,9 +653,11 @@ final class AndroidTVAdapter: TVControlling {
             throw error
         }
 
+        device.capabilities = capabilities
         manager.stateChanged = { [weak self, weak manager] state in
             switch state {
             case .error(let error):
+                observer.markDisconnected()
                 let message = AndroidTVAdapter.userMessage(
                     for: error
                 )
@@ -912,3 +944,155 @@ final class AdapterCallbackGate<Value: Sendable>: @unchecked Sendable {
     }
 }
 
+
+
+// This is a shortcut catalog, not an inventory of installed TV apps.
+enum AndroidTVAppShortcuts {
+    private static let links: [(id: String, name: String, link: String)] = [
+        ("youtube", "YouTube", "https://www.youtube.com"),
+        ("netflix", "Netflix", "https://www.netflix.com"),
+        ("disneyplus", "Disney+", "https://www.disneyplus.com"),
+        ("primevideo", "Prime Video", "https://www.primevideo.com")
+    ]
+    static var available: [TVApp] { links.map { TVApp(id: $0.id, name: $0.name) } }
+    static func link(for id: String) -> String? { links.first { $0.id == id }?.link }
+}
+
+// Observe only a field-3 RemoteError echoing a field-90 app-link request.
+// A generic error or unrelated key error does not imply a missing app.
+enum AndroidTVAppLinkCodec {
+    static func frame(_ payload: Data) -> Data {
+        var length = UInt(payload.count)
+        var bytes: [UInt8] = []
+        repeat {
+            var byte = UInt8(length & 0x7f)
+            length >>= 7
+            if length != 0 { byte |= 0x80 }
+            bytes.append(byte)
+        } while length != 0
+        var result = Data(bytes)
+        result.append(payload)
+        return result
+    }
+
+    enum Varint {
+        case value(Int, Int)
+        case incomplete
+        case invalid
+    }
+
+    static func varint(_ bytes: [UInt8], at offset: Int) -> Varint {
+        var value = 0
+        for index in 0..<5 {
+            guard offset + index < bytes.count else { return .incomplete }
+            let byte = bytes[offset + index]
+            value |= Int(byte & 0x7f) << (7 * index)
+            if byte & 0x80 == 0 { return .value(value, offset + index + 1) }
+        }
+        return .invalid
+    }
+
+    private struct Field {
+        let number: Int
+        let bytes: [UInt8]
+        let scalar: Int?
+    }
+
+    private static func fields(_ bytes: [UInt8]) -> [Field]? {
+        var index = 0
+        var result: [Field] = []
+        while index < bytes.count {
+            guard case .value(let key, let next) = varint(bytes, at: index), key >> 3 > 0 else { return nil }
+            index = next
+            let number = key >> 3
+            switch key & 7 {
+            case 0:
+                guard case .value(let value, let end) = varint(bytes, at: index) else { return nil }
+                result.append(Field(number: number, bytes: [], scalar: value))
+                index = end
+            case 2:
+                guard case .value(let count, let start) = varint(bytes, at: index),
+                      count <= bytes.count - start else { return nil }
+                result.append(Field(number: number, bytes: Array(bytes[start..<start + count]), scalar: nil))
+                index = start + count
+            case 1, 5:
+                let count = key & 7 == 1 ? 8 : 4
+                guard count <= bytes.count - index else { return nil }
+                index += count
+            default: return nil
+            }
+        }
+        return result
+    }
+
+    static func rejectedLink(_ message: [UInt8]) -> String? {
+        guard let error = fields(message)?.first(where: { $0.number == 3 && $0.scalar == nil }),
+              let errorFields = fields(error.bytes),
+              errorFields.first(where: { $0.number == 1 })?.scalar == 1,
+              let original = errorFields.first(where: { $0.number == 2 && $0.scalar == nil }),
+              let appLink = fields(original.bytes)?.first(where: { $0.number == 90 && $0.scalar == nil }),
+              let link = fields(appLink.bytes)?.first(where: { $0.number == 1 && $0.scalar == nil }) else { return nil }
+        return String(bytes: link.bytes, encoding: .utf8)
+    }
+}
+
+final class AndroidTVAppLinkObserver: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffer: [UInt8] = []
+    private var disabled = false
+    private var disconnectedFlag = false
+    private var pending: (token: UUID, link: String, rejected: Bool)?
+
+    var disconnected: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return disconnectedFlag
+    }
+
+    func markDisconnected() {
+        lock.lock(); defer { lock.unlock() }
+        disconnectedFlag = true
+    }
+
+    func begin(link: String) -> UUID {
+        lock.lock(); defer { lock.unlock() }
+        let token = UUID()
+        pending = (token, link, false)
+        return token
+    }
+
+    func finish(token: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        if pending?.token == token { pending = nil }
+    }
+
+    func rejected(token: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return pending?.token == token && pending?.rejected == true
+    }
+
+    func receive(_ data: Data) {
+        lock.lock(); defer { lock.unlock() }
+        guard !disabled else { return }
+        guard data.count <= 65_536 - buffer.count else {
+            buffer.removeAll(); disabled = true; return
+        }
+        buffer.append(contentsOf: data)
+        while !buffer.isEmpty {
+            switch AndroidTVAppLinkCodec.varint(buffer, at: 0) {
+            case .incomplete: return
+            case .invalid:
+                buffer.removeAll(); disabled = true; return
+            case .value(let count, let start):
+                guard count <= 65_536 - start else { buffer.removeAll(); disabled = true; return }
+                guard count <= buffer.count - start else { return }
+                let end = start + count
+                if let link = AndroidTVAppLinkCodec.rejectedLink(Array(buffer[start..<end])),
+                   var request = pending, request.link == link {
+                    request.rejected = true
+                    pending = request
+                }
+                buffer.removeFirst(end)
+            }
+        }
+    }
+}

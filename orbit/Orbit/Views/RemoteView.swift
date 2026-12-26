@@ -1962,6 +1962,12 @@ struct AppsInputsView: View {
                                 "Make sure the TV is connected, then try again."
                         )
                     } else {
+                        if appModel.currentDevice?.platform == .androidTV {
+                            Text("Shortcuts open supported links on your TV. Installed apps and launch success can’t be checked.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 20)
+                        }
                         appsList
                     }
                 } else {
@@ -2111,7 +2117,7 @@ struct AppsInputsView: View {
                 }
             }
 
-            Section(favoriteApps.isEmpty ? "Apps" : "All Apps") {
+            Section(appModel.currentDevice?.platform == .androidTV ? "App shortcuts" : (favoriteApps.isEmpty ? "Apps" : "All Apps")) {
                 ForEach(apps) { app in
                     HStack(spacing: 12) {
                         Button(app.name) {
