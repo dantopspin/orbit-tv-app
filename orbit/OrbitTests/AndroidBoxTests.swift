@@ -127,7 +127,10 @@ final class FakeAndroidBox {
 
         var info = text(0x0a, "X96Q PRO")
         if habits.namesItsMaker { info += text(0x12, "Maker") }
-        info += [0x18, 0x01] + text(0x22, "11") + text(0x2a, "com.google.android.tv.remote.service") + text(0x32, "5.0.396643028")
+        info += [0x18, 0x01]
+        info += text(0x22, "11")
+        info += text(0x2a, "com.google.android.tv.remote.service")
+        info += text(0x32, "5.0.396643028")
         send(field([0x0a], [0x08, 0xee, 0x04] + field([0x12], info)), on: connection)
 
         read(connection) { [weak self] message in
@@ -140,8 +143,10 @@ final class FakeAndroidBox {
                     send(field([0xa2, 0x01], field([0x0a], text(0x62, "com.google.launcher"))), on: connection)
                 }
                 if habits.reportsVolume {
-                    send(field([0x92, 0x03], [0x08, 0x02, 0x10, 0x02] + text(0x1a, "X96Q PRO")
-                        + [0x20, 0x02, 0x28, 0x00, 0x30, 0x64, 0x38, 0x0a, 0x40, 0x00]), on: connection)
+                    var volume: [UInt8] = [0x08, 0x02, 0x10, 0x02]
+                    volume += text(0x1a, "X96Q PRO")
+                    volume += [0x20, 0x02, 0x28, 0x00, 0x30, 0x64, 0x38, 0x0a, 0x40, 0x00]
+                    send(field([0x92, 0x03], volume), on: connection)
                 }
             case 0x4a: pongs += 1
             case 0x52: keysPressed += 1
@@ -464,12 +469,22 @@ final class AndroidTVWireTests: XCTestCase {
     @MainActor
     func testIntroductionIsUnchanged() {
         // Exactly what earlier versions of Orbit sent, without the length.
+        // Built in steps: Xcode 16 gives up on one long expression.
+        var expected: [UInt8] = [0x0a, 35, 0x08, 0xee, 0x04, 0x12, 30]
+        expected += [0x0a, 6]
+        expected += Array("iPhone".utf8)
+        expected += [0x12, 5]
+        expected += Array("Orbit".utf8)
+        expected += [0x18, 1, 0x22, 1]
+        expected += Array("7".utf8)
+        expected += [0x2a, 3]
+        expected += Array("a.b".utf8)
+        expected += [0x32, 3]
+        expected += Array("1.0".utf8)
+
         XCTAssertEqual(
             AndroidTVRemoteSession.introduction(package: "a.b", build: "7"),
-            [0x0a, 35, 0x08, 0xee, 0x04, 0x12, 30,
-             0x0a, 6] + Array("iPhone".utf8) + [0x12, 5] + Array("Orbit".utf8)
-                + [0x18, 1, 0x22, 1] + Array("7".utf8) + [0x2a, 3] + Array("a.b".utf8)
-                + [0x32, 3] + Array("1.0".utf8)
+            expected
         )
     }
 
