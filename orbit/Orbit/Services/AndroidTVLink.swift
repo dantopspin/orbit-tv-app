@@ -280,10 +280,21 @@ final class AndroidTVRemoteSession {
     /// say that they started, but already take key presses.
     private static let startGrace: TimeInterval = 1.5
 
+    /// A TV that sends pings does so every five seconds. Three missing in a
+    /// row means that the connection is gone, though nobody closed it.
+    static let longestSilence: TimeInterval = 16
+
     /// The connection ended after it had been established.
     var onDisconnect: (() -> Void)?
+    /// The volume, mute or power the TV just reported.
+    var onReport: ((TVLiveState) -> Void)?
+    private(set) var report = TVLiveState()
 
     private let link: AndroidTVLink
+    private let silence: TimeInterval
+    private var lastHeard: TimeInterval = 0
+    private var silenceTask: Task<Void, Never>?
+    private var wasOn = false
     private let gate = AdapterCallbackGate<Void>()
     private var graceTask: Task<Void, Never>?
     private var isStarted = false
@@ -291,8 +302,9 @@ final class AndroidTVRemoteSession {
     /// False only when the TV says that it can't take text.
     private(set) var canType = true
 
-    init(link: AndroidTVLink) {
+    init(link: AndroidTVLink, silence: TimeInterval = AndroidTVRemoteSession.longestSilence) {
         self.link = link
+        self.silence = silence
     }
 
     func start(timeout: TimeInterval) async throws {
@@ -300,6 +312,7 @@ final class AndroidTVRemoteSession {
         link.onClose = { [weak self] error in
             guard let self else { return }
             graceTask?.cancel()
+            silenceTask?.cancel()
             if isStarted { onDisconnect?() } else { gate.fail(error) }
         }
 
@@ -315,15 +328,19 @@ final class AndroidTVRemoteSession {
 
     func close() {
         graceTask?.cancel()
+        silenceTask?.cancel()
         onDisconnect = nil
+        onReport = nil
         link.close()
         gate.fail(CancellationError())
     }
 
     private func handle(_ message: AndroidTVMessage) {
         textField.read(message)
+        lastHeard = ProcessInfo.processInfo.systemUptime
 
         if let ping = message.bytes(8) {
+            watchForSilence()
             let value = AndroidTVMessage(ping)?.number(1) ?? 0
             link.send(AndroidTVWire.bytes(9, AndroidTVWire.number(1, UInt(bitPattern: value))))
         } else if let introduction = message.bytes(1) {
@@ -338,9 +355,64 @@ final class AndroidTVRemoteSession {
                 try? await Task.sleep(nanoseconds: UInt64(Self.startGrace * 1_000_000_000))
                 if !Task.isCancelled { self?.finishStarting() }
             }
-        } else if message.has(40) {
+        } else if let start = message.bytes(40) {
+            readPower(start)
             finishStarting()
+        } else if let volume = message.bytes(50) {
+            readVolume(volume)
         }
+    }
+
+    /// Only counts as off after the TV also said it was on. Some boxes never
+    /// say so, and Orbit must not call those off while they work.
+    private func readPower(_ bytes: [UInt8]) {
+        guard let message = AndroidTVMessage(bytes) else { return }
+        let isOn = (message.number(1) ?? 0) != 0
+        guard isOn || wasOn else { return }
+        wasOn = true
+        update { $0.powerState = isOn ? .connected : .off }
+    }
+
+    /// Zero is left out of these messages. Without a highest level the box
+    /// has no volume of its own.
+    private func readVolume(_ bytes: [UInt8]) {
+        guard let message = AndroidTVMessage(bytes),
+              let highest = message.number(6), (1...1000).contains(highest) else { return }
+        let level = message.number(7) ?? 0
+        guard (0...highest).contains(level) else { return }
+        update {
+            $0.volume = level
+            $0.muted = (message.number(8) ?? 0) != 0
+        }
+    }
+
+    private func update(_ change: (inout TVLiveState) -> Void) {
+        var next = report
+        change(&next)
+        guard next != report else { return }
+        report = next
+        onReport?(next)
+    }
+
+    /// Starts with the first ping, so TVs that send none are left alone.
+    private func watchForSilence() {
+        guard silenceTask == nil else { return }
+        silenceTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let left = self.map({ $0.lastHeard + $0.silence - ProcessInfo.processInfo.systemUptime }) else { return }
+                if left <= 0 {
+                    self?.endAfterSilence()
+                    return
+                }
+                try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000) + 1_000_000)
+            }
+        }
+    }
+
+    private func endAfterSilence() {
+        let notify = onDisconnect
+        close()
+        if isStarted { notify?() }
     }
 
     private func finishStarting() {

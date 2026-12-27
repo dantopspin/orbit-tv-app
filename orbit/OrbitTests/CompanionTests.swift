@@ -211,7 +211,7 @@ final class CompanionTests: XCTestCase {
 
     func testBetaBrandsAreTheNewOnes() {
         let beta = TVPlatform.allCases.filter(\.isBeta)
-        XCTAssertEqual(Set(beta), [.vizio, .philips, .vestel])
+        XCTAssertEqual(Set(beta), [.vizio, .philips, .vestel, .panasonic])
         XCTAssertTrue(beta.allSatisfy(TVPlatformAvailability.isEnabled))
     }
 }

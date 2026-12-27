@@ -11,7 +11,7 @@ Orbit is in release-candidate stabilization. Feature scope for 1.0 is frozen.
 - Automatic Android TV Bonjour discovery
 - SSDP discovery for Samsung/LG plus manual local-IP fallback; physical-iPhone SSDP requires Apple’s multicast networking entitlement
 - Samsung Tizen adapter with metadata identity, secure WebSocket control and token persistence
-- LG webOS adapter with secure WebSocket control, prompt pairing, pointer socket supervision and client-key persistence
+- LG webOS adapter with secure WebSocket control, prompt or on-screen code pairing, pointer socket supervision and client-key persistence
 - Google / Android TV Remote Service v2 adapter with persistent client identity, bounded pairing and stable server-key identity
 - StoreKit 2 subscriptions for `orbit.weekly`, `orbit.monthly`, and `orbit.yearly`, plus `orbit.lifetime` (non-consumable)
 - Free plan: one TV with the complete essential remote
@@ -24,7 +24,7 @@ Orbit is in release-candidate stabilization. Feature scope for 1.0 is frozen.
 - In-app Support screen with privacy-safe diagnostic sharing
 - MetricKit and unified logging using coarse, non-sensitive error categories
 - CI secret/signing-material scan plus hardened `.gitignore`
-- Vizio, Philips and Vestel adapters, marked Beta in the app until they pass on real TVs
+- Vizio, Philips, Vestel and older Panasonic Viera adapters, marked Beta in the app until they pass on real TVs
 - Home Screen and Lock Screen widgets, Control Center buttons (iOS 18 and later) and an Apple Watch app. Basic buttons are free, favorite apps need Pro
 - Release builds compile Roku and Fire TV adapters out; those platforms remain experimental/debug-only
 - Debug build, unit tests and Release simulator build in CI
@@ -53,6 +53,6 @@ Priority matrix:
 2. LG webOS — at least two webOS versions
 3. Google TV / Android TV — at least one Google streamer and one TV-vendor implementation
 
-Also: Vizio, Philips and Vestel before they leave Beta, and the widgets and Watch app on a real iPhone and Watch, with the iPhone locked and Orbit closed.
+Also: Vizio, Philips, Vestel and Panasonic before they leave Beta, and the widgets and Watch app on a real iPhone and Watch, with the iPhone locked and Orbit closed.
 
 Validate pairing, relaunch/reconnect, DHCP address changes, background/foreground recovery, rapid navigation, keyboard/apps/inputs where exposed, power behavior and subscription gating.

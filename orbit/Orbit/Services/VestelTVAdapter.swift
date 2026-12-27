@@ -34,16 +34,24 @@ enum VestelWire {
         case .mute: return 1013
         // Opens the app page on one set. Not confirmed on others.
         case .home: return 1046
+        // Three independent projects agree on these.
+        case .channelUp: return 1032
+        case .channelDown: return 1033
+        case .play: return 1025
+        case .pause: return 1049
+        case .rewind: return 1027
+        case .fastForward: return 1028
         // Power only switches between on and standby, and standby takes the
         // TV off the network, so it could never be switched back on.
-        case .power, .channelUp, .channelDown, .play, .pause, .rewind, .fastForward:
-            throw TVControlError.unsupported
+        case .power: throw TVControlError.unsupported
         case .menu, .guide, .info,
              .digit0, .digit1, .digit2, .digit3, .digit4,
              .digit5, .digit6, .digit7, .digit8, .digit9:
             throw TVControlError.unsupported
         }
     }
+
+    static let source = 1056
 
     static func press(_ code: Int, at address: VestelButtonAddress, host: String) throws -> URLRequest {
         guard let url = address.url(host: host) else { throw TVControlError.invalidResponse }
@@ -61,6 +69,29 @@ enum VestelWire {
     }
 }
 
+/// Opens apps through DIAL, the open standard phones use to start an app on a
+/// TV. Names from Seagey/couch-tv (MIT), which opened Netflix and Prime Video
+/// on a real Vestel set.
+enum VestelApps {
+    private static let known: [(app: TVApp, name: String)] = [
+        (TVApp(id: "netflix", name: "Netflix"), "Netflix"),
+        (TVApp(id: "primevideo", name: "Prime Video"), "AmazonInstantVideo"),
+        (TVApp(id: "youtube", name: "YouTube"), "YouTube")
+    ]
+    static var all: [TVApp] { known.map(\.app) }
+
+    static func url(for id: String, services: URL) -> URL? {
+        known.first { $0.app.id == id }.map { services.appendingPathComponent($0.name) }
+    }
+
+    /// The TV may know an app that it doesn't have. That answer names a store
+    /// page after "installable".
+    static func isInstalled(_ reply: VestelHTTP.Reply) -> Bool {
+        reply.status == 200 &&
+            !String(decoding: reply.body, as: UTF8.self).lowercased().contains("installable")
+    }
+}
+
 @MainActor
 final class VestelTVAdapter: TVControlling {
     static let virtualRemoteHelp =
@@ -73,6 +104,8 @@ final class VestelTVAdapter: TVControlling {
     private let http: VestelHTTP
     private let isReachable: @Sendable (String, UInt16) async -> Bool
     private var address: VestelButtonAddress?
+    private var servicesURL: URL?
+    private var knownApps: [TVApp]?
     private var generation = 0
     private var lastPress: Task<Void, Never>?
     private let eventEmitter = TVAdapterEventEmitter()
@@ -116,6 +149,8 @@ final class VestelTVAdapter: TVControlling {
         try check(epoch)
         device = tv.device
         address = found
+        servicesURL = tv.servicesURL
+        knownApps = nil
         return TVConnectionInfo(capabilities: device.capabilities)
     }
 
@@ -145,17 +180,17 @@ final class VestelTVAdapter: TVControlling {
     func disconnect() async {
         generation += 1
         address = nil
+        servicesURL = nil
+        knownApps = nil
     }
 
     /// One press at a time, in order: the TV handles a single request.
     func send(_ command: RemoteCommand) async throws {
-        let code = try VestelWire.keyCode(command)
-        let epoch = generation
-        let previous = lastPress
-        // Not named like `press(_:)`: Xcode 16 confuses the two.
-        let sending = Task { @MainActor in
-            await previous?.value
-            try check(epoch)
+        try await sendKey(try VestelWire.keyCode(command))
+    }
+
+    private func sendKey(_ code: Int) async throws {
+        try await inOrder { [self] epoch in
             guard let address else { throw TVControlError.unreachable }
             let reply = try await press(VestelWire.press(code, at: address, host: device.host))
             try check(epoch)
@@ -168,15 +203,61 @@ final class VestelTVAdapter: TVControlling {
             default: throw TVControlError.rejected(status: reply.status, message: "Your TV didn’t accept that button.")
             }
         }
+    }
+
+    private func inOrder<Value: Sendable>(
+        _ work: @escaping @MainActor (_ epoch: Int) async throws -> Value
+    ) async throws -> Value {
+        let epoch = generation
+        let previous = lastPress
+        let sending = Task { @MainActor in
+            await previous?.value
+            try check(epoch)
+            return try await work(epoch)
+        }
         lastPress = Task { _ = await sending.result }
-        try await withTaskCancellationHandler { try await sending.value } onCancel: { sending.cancel() }
+        return try await withTaskCancellationHandler { try await sending.value } onCancel: { sending.cancel() }
     }
 
     func send(text: String) async throws { throw TVControlError.unsupported }
-    func apps() async throws -> [TVApp] { [] }
-    func inputs() async throws -> [TVInput] { [] }
-    func launch(app: TVApp) async throws { throw TVControlError.unsupported }
-    func select(input: TVInput) async throws { throw TVControlError.unsupported }
+
+    /// Only the apps this TV says it has.
+    func apps() async throws -> [TVApp] {
+        guard let servicesURL else { throw TVControlError.unreachable }
+        if let knownApps { return knownApps }
+        var found: [TVApp] = []
+        for app in VestelApps.all {
+            guard let url = VestelApps.url(for: app.id, services: servicesURL) else { continue }
+            let reply = try await inOrder { [self] _ in try await send(URLRequest(url: url)) }
+            if VestelApps.isInstalled(reply) { found.append(app) }
+        }
+        // An empty answer isn't kept, so Try Again really asks again.
+        if !found.isEmpty { knownApps = found }
+        return found
+    }
+
+    func launch(app: TVApp) async throws {
+        guard let servicesURL else { throw TVControlError.unreachable }
+        guard let url = VestelApps.url(for: app.id, services: servicesURL) else { throw TVControlError.unsupported }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = Data()
+        request.setValue("text/plain; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        let opening = request
+        let reply = try await inOrder { [self] _ in try await press(opening, timeout: 10) }
+        guard (200..<300).contains(reply.status) else {
+            throw TVControlError.rejected(status: reply.status, message: "Your TV didn’t open \(app.name).")
+        }
+    }
+
+    /// The TV has one button that steps through its inputs, and none for
+    /// going straight to one.
+    func inputs() async throws -> [TVInput] { [TVInput(id: "source", name: "Source")] }
+
+    func select(input: TVInput) async throws {
+        guard input.id == "source" else { throw TVControlError.unsupported }
+        try await sendKey(VestelWire.source)
+    }
 
     private func check(_ epoch: Int) throws {
         try Task.checkCancellation()
@@ -195,8 +276,8 @@ final class VestelTVAdapter: TVControlling {
 
     /// Some of these TVs stop taking buttons until their description is read
     /// again. It also shows whether this is still the same TV.
-    private func press(_ request: URLRequest) async throws -> VestelHTTP.Reply {
-        try await send(request) { [self] in
+    private func press(_ request: URLRequest, timeout: TimeInterval = 4) async throws -> VestelHTTP.Reply {
+        try await send(request, timeout: timeout) { [self] in
             guard let port = device.port, let url = URL(string: "http://\(device.host):\(port)/dd.xml"),
                   let reply = try? await http.send(URLRequest(url: url), timeout: 2.5),
                   let tv = VestelTV(host: device.host, port: port, reply: reply) else { return }
@@ -208,17 +289,18 @@ final class VestelTVAdapter: TVControlling {
     /// nothing arrived. After a timeout it may have, and one press must never
     /// become two.
     private func send(
-        _ request: URLRequest, beforeRetry prepare: @MainActor () async throws -> Void = {}
+        _ request: URLRequest, timeout: TimeInterval = 4,
+        beforeRetry prepare: @MainActor () async throws -> Void = {}
     ) async throws -> VestelHTTP.Reply {
         do {
             do {
-                return try await http.send(request, timeout: 4)
+                return try await http.send(request, timeout: timeout)
             } catch let error as URLError where error.code == .cannotConnectToHost {
                 // These TVs refuse for a moment after answering.
                 try await Task.sleep(nanoseconds: 400_000_000)
                 try await prepare()
                 try Task.checkCancellation()
-                return try await http.send(request, timeout: 4)
+                return try await http.send(request, timeout: timeout)
             }
         } catch {
             try Task.checkCancellation()

@@ -92,13 +92,18 @@ struct VestelTV: Equatable, Sendable {
     var device: TVDevice {
         // The hardware address stays out of `macAddresses`, which is for
         // waking a TV. Orbit can't do that here.
-        TVDevice(id: id, name: name, platform: .vestel, host: host, port: port,
-                 discoveryIDs: identities.count > 1 ? Set(identities.dropFirst()) : nil,
-                 capabilities: [.directionalNavigation, .touchpad, .volume, .mute])
+        var capabilities: Set<TVCapability> = [
+            .directionalNavigation, .touchpad, .volume, .mute, .channels, .playback, .inputSelection
+        ]
+        // Apps open at the address the TV gives for its services.
+        if servicesURL != nil { capabilities.insert(.appLaunching) }
+        return TVDevice(id: id, name: name, platform: .vestel, host: host, port: port,
+                        discoveryIDs: identities.count > 1 ? Set(identities.dropFirst()) : nil,
+                        capabilities: capabilities)
     }
 
     init?(host: String, port: Int, reply: VestelHTTP.Reply) {
-        guard reply.status == 200, let fields = VestelDescriptionParser.fields(in: reply.body),
+        guard reply.status == 200, let fields = TVDescriptionParser.fields(in: reply.body),
               Self.isVestel(fields) else { return nil }
 
         let (label, labelAddress) = Self.splitName(fields["friendlyname"] ?? "")
@@ -146,8 +151,8 @@ struct VestelTV: Equatable, Sendable {
     }
 }
 
-/// Reads every simple field, wherever the TV put it.
-private final class VestelDescriptionParser: NSObject, XMLParserDelegate {
+/// Reads every simple field of a TV's description, wherever the TV put it.
+final class TVDescriptionParser: NSObject, XMLParserDelegate {
     private var fields: [String: String] = [:]
     private var text = ""
 
@@ -156,7 +161,7 @@ private final class VestelDescriptionParser: NSObject, XMLParserDelegate {
         guard data.count <= VestelHTTP.largestReply,
               data.range(of: Data("<!DOCTYPE".utf8)) == nil,
               data.range(of: Data("<!ENTITY".utf8)) == nil else { return nil }
-        let reader = VestelDescriptionParser()
+        let reader = TVDescriptionParser()
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
         parser.shouldResolveExternalEntities = false

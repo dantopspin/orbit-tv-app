@@ -18,6 +18,8 @@ private final class FakeVestelTV: URLProtocol, @unchecked Sendable {
         var checkStatus: Int?
         var refusals = 0
         var pressError: URLError.Code?
+        /// What the TV says about each app it knows.
+        var apps: [String: String] = [:]
 
         init(_ kind: Kind, host: String, description: String? = nil) {
             self.kind = kind
@@ -57,6 +59,9 @@ private final class FakeVestelTV: URLProtocol, @unchecked Sendable {
                     return .failure(URLError(.cannotConnectToHost))
                 }
                 if let pressError { return .failure(URLError(pressError)) }
+            }
+            if port == 56_789, let app = apps[String(path.dropFirst("/apps/".count))] {
+                return .success((request.httpMethod == "POST" ? 201 : 200, app, [:]))
             }
             switch (kind, port, path) {
             case (.older, 56_791, "/apps/vr/remote"), (.middle, 56_789, "/apps/vr/remote"):
@@ -393,12 +398,46 @@ final class VestelButtonTests: XCTestCase {
         XCTAssertEqual(state.presses, [])
     }
 
+    func testOnlyInstalledAppsAreOfferedAndOpened() async throws {
+        let state = FakeVestelTV.State(.newer, host: "192.168.1.73")
+        state.apps = ["Netflix": "<state>stopped</state>", "YouTube": "<state>installable=http://store</state>"]
+        let remote = adapter(state, "192.168.1.73")
+        let info = try await remote.connect()
+        XCTAssertTrue(info.capabilities.contains(.appLaunching))
+        let apps = try await remote.apps()
+        XCTAssertEqual(apps.map(\.name), ["Netflix"])
+        XCTAssertEqual(state.presses, [], "Looking must not open anything")
+
+        try await remote.launch(app: apps[0])
+        XCTAssertEqual(state.requests.last?.url?.path, "/apps/Netflix")
+        XCTAssertEqual(state.requests.last?.httpMethod, "POST")
+        for id in ["vr", "vr/remote", "../x", "SmartCenter"] {
+            let failure = await message { try await remote.launch(app: TVApp(id: id, name: id)) }
+            XCTAssertNotNil(failure, id)
+        }
+        XCTAssertFalse(state.restarted)
+        XCTAssertEqual(state.peak, 1)
+    }
+
+    func testChannelsPlaybackAndSourceUseTheAgreedKeys() async throws {
+        let state = FakeVestelTV.State(.newer, host: "192.168.1.74")
+        let remote = adapter(state, "192.168.1.74")
+        _ = try await remote.connect()
+        for command: RemoteCommand in [.channelUp, .channelDown, .play, .pause, .rewind, .fastForward] {
+            try await remote.send(command)
+        }
+        let inputs = try await remote.inputs()
+        try await remote.select(input: inputs[0])
+        let codes = state.presses.map { $0.filter(\.isNumber).dropFirst(2) }
+        XCTAssertEqual(codes, ["1032", "1033", "1025", "1049", "1027", "1028", "1056"])
+    }
+
     func testLeftOutButtonsNeverReachTheTV() async throws {
         let state = FakeVestelTV.State(.newer, host: "192.168.1.70")
         let remote = adapter(state, "192.168.1.70")
         let info = try await remote.connect()
-        XCTAssertEqual(info.capabilities, [.directionalNavigation, .touchpad, .volume, .mute])
-        for command: RemoteCommand in [.power, .channelUp, .play] {
+        XCTAssertFalse(info.capabilities.contains(.power))
+        for command: RemoteCommand in [.power, .menu, .digit1] {
             let failure = await message { try await remote.send(command) }
             XCTAssertNotNil(failure)
         }

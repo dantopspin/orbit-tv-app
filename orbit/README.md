@@ -19,7 +19,7 @@ Production-supported platform targets:
 - LG webOS
 - Google TV / Android TV
 
-Vizio, Philips and Vestel are included as Beta, marked as such in the app.
+Vizio, Philips, Vestel and older Panasonic Viera TVs are included as Beta, marked as such in the app.
 
 Roku and Fire TV adapters are experimental and compile only in Debug builds.
 
@@ -30,7 +30,7 @@ Roku and Fire TV adapters are experimental and compile only in Debug builds.
 - Keyboard, playback, volume, apps and inputs where the TV exposes them
 - Device persistence, rooms, switching and Free/Pro identity gating
 - Samsung Tizen secure WebSocket adapter with durable identity and token persistence
-- LG webOS secure WebSocket adapter with prompt pairing and client-key persistence
+- LG webOS secure WebSocket adapter with prompt or on-screen code pairing and client-key persistence
 - Google / Android TV Remote Service v2 with PIN pairing and durable server-key identity
 - Android TV Bonjour discovery
 - Samsung/LG SSDP discovery plus manual local-IP connection

@@ -83,6 +83,38 @@ struct SmartCastEnvelope {
         return token
     }
 
+    /// The TV's inputs. Each is named by its lowercase `cname`, the only form
+    /// TVs accept when switching.
+    func inputs() -> [SmartCastInput] {
+        items.compactMap { item in
+            guard let id = item["cname"] as? String, !id.isEmpty, id.utf8.count <= 64,
+                  id.lowercased() != "current_input",
+                  Self.isTrue(item["enabled"]) != false || Self.isTrue(item["visible"]) != false else { return nil }
+            let custom = Self.text(item["value"])
+            let names = [custom, item["name"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
+            return SmartCastInput(
+                input: TVInput(id: id, name: String((names.first ?? id.uppercased()).prefix(80))),
+                names: Set((names + [id]).map { $0.lowercased() })
+            )
+        }
+    }
+
+    /// The TV only switches when shown the number it gave for the current input.
+    func currentInput() throws -> (name: String?, hash: Int) {
+        guard let item = items.first(where: { ($0["cname"] as? String)?.lowercased() == "current_input" }),
+              let hash = Self.integer(item["hashval"]) else { throw TVControlError.invalidResponse }
+        return (Self.text(item["value"])?.lowercased(), hash)
+    }
+
+    private static func text(_ value: Any?) -> String? {
+        value as? String ?? (value as? [String: Any])?["name"] as? String
+    }
+
+    private static func isTrue(_ value: Any?) -> Bool? {
+        if let text = value as? String { return ["true", "1"].contains(text.lowercased()) }
+        return (value as? NSNumber)?.boolValue
+    }
+
     private static func integer(_ value: Any?) -> Int? {
         if let text = value as? String { return Int(text) }
         if let number = value as? NSNumber,
@@ -91,13 +123,19 @@ struct SmartCastEnvelope {
     }
 }
 
+struct SmartCastInput: Equatable {
+    let input: TVInput
+    /// Everything the TV may call it, in lowercase.
+    let names: Set<String>
+}
+
 struct SmartCastPairChallenge: Equatable {
     let kind: Int
     let token: Int
 }
 
 enum SmartCastWire {
-    static let capabilities: Set<TVCapability> = [.directionalNavigation, .touchpad, .power, .volume, .mute, .playback, .channels]
+    static let capabilities: Set<TVCapability> = [.directionalNavigation, .touchpad, .power, .volume, .mute, .playback, .channels, .inputSelection]
 
     static func validPIN(_ pin: String) -> Bool {
         pin.utf8.count == 4 && pin.utf8.allSatisfy { (48...57).contains($0) }
@@ -298,9 +336,39 @@ final class VizioSmartCastAdapter: TVControlling {
     }
 
     func send(_ command: RemoteCommand) async throws {
+        let key = try SmartCastWire.key(command)
+        _ = try await authorized { try await self.request("/key_command/", method: "PUT", body: key, token: $0) }
+    }
+
+    func send(text: String) async throws { throw TVControlError.unsupported }
+    func apps() async throws -> [TVApp] { [] }
+    func launch(app: TVApp) async throws { throw TVControlError.unsupported }
+
+    private static let inputsPath = "/menu_native/dynamic/tv_settings/devices/name_input"
+    private static let currentInputPath = "/menu_native/dynamic/tv_settings/devices/current_input"
+
+    func inputs() async throws -> [TVInput] {
+        try await authorized { try await self.request(Self.inputsPath, token: $0).inputs().map(\.input) }
+    }
+
+    /// Asking for the input already showing makes the TV report a failure, so
+    /// Orbit leaves it alone.
+    func select(input: TVInput) async throws {
+        try await authorized { token in
+            guard let target = try await self.request(Self.inputsPath, token: token).inputs()
+                .first(where: { $0.input.id == input.id }) else { throw TVControlError.unsupported }
+            let current = try await self.request(Self.currentInputPath, token: token).currentInput()
+            if let name = current.name, target.names.contains(name) { return }
+            _ = try await self.request(Self.currentInputPath, method: "PUT", body: [
+                "REQUEST": "MODIFY", "VALUE": target.input.id, "HASHVAL": current.hash
+            ], token: token)
+        }
+    }
+
+    private func authorized<Value>(_ work: (String) async throws -> Value) async throws -> Value {
         guard let credential else { throw TVControlError.unreachable }
         do {
-            _ = try await request("/key_command/", method: "PUT", body: try SmartCastWire.key(command), token: credential.token)
+            return try await work(credential.token)
         } catch let error as TVControlError {
             if case .permissionDenied = error {
                 self.credential = nil
@@ -310,12 +378,6 @@ final class VizioSmartCastAdapter: TVControlling {
             throw error
         }
     }
-
-    func send(text: String) async throws { throw TVControlError.unsupported }
-    func apps() async throws -> [TVApp] { [] }
-    func inputs() async throws -> [TVInput] { [] }
-    func launch(app: TVApp) async throws { throw TVControlError.unsupported }
-    func select(input: TVInput) async throws { throw TVControlError.unsupported }
 
     private func clientID() throws -> String {
         if let installationID { return installationID }

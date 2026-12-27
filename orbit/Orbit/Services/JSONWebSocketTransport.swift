@@ -330,9 +330,10 @@ final class JSONWebSocketTransport {
                 let data = try Self.data(from: message)
                 guard data.count <= TVMessageLimit.message else { throw TVControlError.invalidResponse }
                 route(data)
-            } catch is CancellationError {
-                return
             } catch {
+                // Only Orbit's own cancellation is quiet. Any other ending
+                // leaves nobody reading, so the connection has to close.
+                guard !Task.isCancelled else { return }
                 handleUnexpectedClose(error)
                 return
             }

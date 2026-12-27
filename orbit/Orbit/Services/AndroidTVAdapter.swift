@@ -9,6 +9,7 @@ final class AndroidTVAdapter: TVControlling {
     private(set) var device: TVDevice
     private let expectedIdentity: String?
     private let ports: AndroidTVPorts
+    private let silence: TimeInterval
 
     private var serverKeyBox = AndroidTVServerKeyBox()
     private let eventEmitter = TVAdapterEventEmitter()
@@ -16,6 +17,8 @@ final class AndroidTVAdapter: TVControlling {
     var events: AsyncStream<TVAdapterEvent> {
         eventEmitter.stream
     }
+
+    var liveState: TVLiveState { remote?.report ?? TVLiveState() }
 
     private var pairing: AndroidTVPairingSession?
     private var remote: AndroidTVRemoteSession?
@@ -28,11 +31,13 @@ final class AndroidTVAdapter: TVControlling {
 
     init(
         device: TVDevice, expectedIdentity: String? = nil,
-        ports: AndroidTVPorts = AndroidTVPorts()
+        ports: AndroidTVPorts = AndroidTVPorts(),
+        silence: TimeInterval = AndroidTVRemoteSession.longestSilence
     ) {
         self.device = device
         self.expectedIdentity = expectedIdentity
         self.ports = ports
+        self.silence = silence
     }
 
     func identifyForSelection() async throws -> TVDevice {
@@ -410,7 +415,7 @@ final class AndroidTVAdapter: TVControlling {
             identity: try AndroidTVIdentityProvider.loadOrCreateIdentity(),
             serverKey: serverKeyBox, timeout: 6
         )
-        let session = AndroidTVRemoteSession(link: link)
+        let session = AndroidTVRemoteSession(link: link, silence: silence)
         let observer = AndroidTVAppLinkObserver()
         link.onBytes = { observer.receive($0) }
         remote = session
@@ -437,6 +442,10 @@ final class AndroidTVAdapter: TVControlling {
         }
 
         device.capabilities = capabilities
+        session.onReport = { [weak self, weak session] state in
+            guard let self, let session, self.remote === session else { return }
+            self.eventEmitter.yield(.liveStateChanged(state))
+        }
         session.onDisconnect = { [weak self, weak session] in
             observer.markDisconnected()
             guard let self, let session,

@@ -5,7 +5,7 @@ import XCTest
 // Test-target only. Per-host fixtures avoid replacing process-global
 // URLProtocol handlers or accidentally reaching a real TV. Unmatched
 // requests fail closed. Inspired by URLProtocol-based test harnesses.
-private final class TVHTTPFixtureProtocol: URLProtocol, @unchecked Sendable {
+final class TVHTTPFixtureProtocol: URLProtocol, @unchecked Sendable {
     struct Fixture: Sendable {
         var status = 200
         var body = Data()

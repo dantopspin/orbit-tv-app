@@ -10,6 +10,7 @@
 		D30B7A86DC6540A1A4CA52A1 /* PhilipsJointSpaceV1Adapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E30B7A86DC6540A1A4CA52A1 /* PhilipsJointSpaceV1Adapter.swift */; };
 		7E5706010000000000000001 /* VestelTVAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5706020000000000000001 /* VestelTVAdapter.swift */; };
 		7E5705010000000000000001 /* VestelDescription.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5705020000000000000001 /* VestelDescription.swift */; };
+		7E57F1010000000000000001 /* PanasonicVieraAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F1020000000000000001 /* PanasonicVieraAdapter.swift */; };
 		7E5708010000000000000001 /* SamsungApps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5708020000000000000001 /* SamsungApps.swift */; };
 		7E570A010000000000000001 /* TVShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570A020000000000000001 /* TVShortcuts.swift */; };
 		7E570C010000000000000001 /* LocalTVTrust.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570C020000000000000001 /* LocalTVTrust.swift */; };
@@ -33,6 +34,7 @@
 		7E5700F10000000000000001 /* DiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5700F20000000000000001 /* DiscoveryTests.swift */; };
 		7E5701010000000000000001 /* AndroidBoxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5701020000000000000001 /* AndroidBoxTests.swift */; };
 		7E5707010000000000000001 /* VestelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5707020000000000000001 /* VestelTests.swift */; };
+		7E57F2010000000000000001 /* EngineFaultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F2020000000000000001 /* EngineFaultTests.swift */; };
 		7E5709010000000000000001 /* SamsungAppsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5709020000000000000001 /* SamsungAppsTests.swift */; };
 		7E570B010000000000000001 /* TVShortcutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570B020000000000000001 /* TVShortcutTests.swift */; };
 		7E570E010000000000000001 /* SwipeAndTrustTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570E020000000000000001 /* SwipeAndTrustTests.swift */; };
@@ -129,6 +131,7 @@
 		E30B7A86DC6540A1A4CA52A1 /* PhilipsJointSpaceV1Adapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhilipsJointSpaceV1Adapter.swift; sourceTree = "<group>"; };
 		7E5706020000000000000001 /* VestelTVAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VestelTVAdapter.swift; sourceTree = "<group>"; };
 		7E5705020000000000000001 /* VestelDescription.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VestelDescription.swift; sourceTree = "<group>"; };
+		7E57F1020000000000000001 /* PanasonicVieraAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanasonicVieraAdapter.swift; sourceTree = "<group>"; };
 		7E5708020000000000000001 /* SamsungApps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SamsungApps.swift; sourceTree = "<group>"; };
 		7E570A020000000000000001 /* TVShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVShortcuts.swift; sourceTree = "<group>"; };
 		7E570C020000000000000001 /* LocalTVTrust.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalTVTrust.swift; sourceTree = "<group>"; };
@@ -156,6 +159,7 @@
 		7E5700F20000000000000001 /* DiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryTests.swift; sourceTree = "<group>"; };
 		7E5701020000000000000001 /* AndroidBoxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AndroidBoxTests.swift; sourceTree = "<group>"; };
 		7E5707020000000000000001 /* VestelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VestelTests.swift; sourceTree = "<group>"; };
+		7E57F2020000000000000001 /* EngineFaultTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineFaultTests.swift; sourceTree = "<group>"; };
 		7E5709020000000000000001 /* SamsungAppsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SamsungAppsTests.swift; sourceTree = "<group>"; };
 		7E570B020000000000000001 /* TVShortcutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVShortcutTests.swift; sourceTree = "<group>"; };
 		7E570E020000000000000001 /* SwipeAndTrustTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeAndTrustTests.swift; sourceTree = "<group>"; };
@@ -252,6 +256,7 @@
 				E30B7A86DC6540A1A4CA52A1 /* PhilipsJointSpaceV1Adapter.swift */,
 				7E5706020000000000000001 /* VestelTVAdapter.swift */,
 				7E5705020000000000000001 /* VestelDescription.swift */,
+				7E57F1020000000000000001 /* PanasonicVieraAdapter.swift */,
 				7E5708020000000000000001 /* SamsungApps.swift */,
 				7E570A020000000000000001 /* TVShortcuts.swift */,
 				7E57120E0000000000000001 /* OrbitCompanions.swift */,
@@ -281,6 +286,7 @@
 				7E5700F20000000000000001 /* DiscoveryTests.swift */,
 				7E5701020000000000000001 /* AndroidBoxTests.swift */,
 				7E5707020000000000000001 /* VestelTests.swift */,
+				7E57F2020000000000000001 /* EngineFaultTests.swift */,
 				7E5709020000000000000001 /* SamsungAppsTests.swift */,
 				7E570B020000000000000001 /* TVShortcutTests.swift */,
 				7E570E020000000000000001 /* SwipeAndTrustTests.swift */,
@@ -581,6 +587,7 @@
 				7E5700F10000000000000001 /* DiscoveryTests.swift in Sources */,
 				7E5701010000000000000001 /* AndroidBoxTests.swift in Sources */,
 				7E5707010000000000000001 /* VestelTests.swift in Sources */,
+				7E57F2010000000000000001 /* EngineFaultTests.swift in Sources */,
 				7E5709010000000000000001 /* SamsungAppsTests.swift in Sources */,
 				7E570B010000000000000001 /* TVShortcutTests.swift in Sources */,
 				7E570E010000000000000001 /* SwipeAndTrustTests.swift in Sources */,
@@ -608,6 +615,7 @@
 				D30B7A86DC6540A1A4CA52A1 /* PhilipsJointSpaceV1Adapter.swift in Sources */,
 				7E5706010000000000000001 /* VestelTVAdapter.swift in Sources */,
 				7E5705010000000000000001 /* VestelDescription.swift in Sources */,
+				7E57F1010000000000000001 /* PanasonicVieraAdapter.swift in Sources */,
 				7E5708010000000000000001 /* SamsungApps.swift in Sources */,
 				7E570A010000000000000001 /* TVShortcuts.swift in Sources */,
 				7E570C010000000000000001 /* LocalTVTrust.swift in Sources */,
