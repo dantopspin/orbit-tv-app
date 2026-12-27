@@ -116,7 +116,7 @@ final class SonyBraviaSupplement {
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "method": method, "params": [], "id": id, "version": "1.0"
         ])
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, atMost: 128_000)
         guard !closed, ownsAndroidSession(), !Task.isCancelled else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse, http.url == url else { throw TVControlError.invalidResponse }
         if http.statusCode == 401 || http.statusCode == 403 {

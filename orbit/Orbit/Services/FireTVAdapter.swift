@@ -46,6 +46,8 @@ final class FireTVAdapter: NSObject, TVControlling {
         )
     }
 
+    deinit { session.finishTasksAndInvalidate() }
+
     func connect() async throws -> TVConnectionInfo {
         if let credential {
             switch await validate(
@@ -446,7 +448,7 @@ final class FireTVAdapter: NSObject, TVControlling {
 
         do {
             let (data, response) = try await session.data(
-                for: request
+                for: request, atMost: TVMessageLimit.message
             )
 
             guard let http = response as? HTTPURLResponse else {
@@ -623,7 +625,7 @@ final class FireTVAdapter: NSObject, TVControlling {
 
         do {
             let (data, response) = try await session.data(
-                for: request
+                for: request, atMost: TVMessageLimit.message
             )
 
             guard let http = response as? HTTPURLResponse else {

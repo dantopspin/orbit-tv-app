@@ -476,7 +476,7 @@ final class VizioSmartCastAdapter: TVControlling {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         let (data, response): (Data, URLResponse)
-        do { (data, response) = try await transport.data(for: request) }
+        do { (data, response) = try await transport.data(for: request, atMost: TVMessageLimit.message) }
         catch {
             try Task.checkCancellation()
             guard generation == epoch else { throw CancellationError() }
