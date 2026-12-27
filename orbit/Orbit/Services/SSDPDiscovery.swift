@@ -261,7 +261,9 @@ enum SSDPScanner {
 
         for searchTarget in [
             "roku:ecp",
-            "ssdp:all"
+            "ssdp:all",
+            // Some TVs, Vestel's among them, may only answer their own question.
+            "urn:dial-multiscreen-org:service:dial:1"
         ] {
             let request = [
                 "M-SEARCH * HTTP/1.1",

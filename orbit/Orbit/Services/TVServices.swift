@@ -457,6 +457,8 @@ final class DeviceStore {
             return 7345
         case .philips:
             return 1925
+        case .vestel:
+            return 56_790
         default:
             return nil
         }
@@ -484,6 +486,10 @@ final class DeviceStore {
         if platform == .vizio || platform == .philips {
             let prefix = platform == .vizio ? "vizio-" : "philips-"
             return lowered.hasPrefix(prefix) && lowered.dropFirst(prefix.count).count == 64 && lowered.dropFirst(prefix.count).utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+        }
+
+        if platform == .vestel {
+            return lowered.hasPrefix("vestel-") && TVMACAddress.bytes(String(lowered.dropFirst("vestel-".count))) != nil
         }
 
         if platform == .androidTV {
@@ -566,6 +572,8 @@ final class DeviceStore {
             prefix = "vizio"
         case .philips:
             prefix = "philips"
+        case .vestel:
+            prefix = "vestel"
         default:
             return false
         }
@@ -787,7 +795,7 @@ enum TVControlError: LocalizedError {
 enum TVPlatformAvailability {
     static func isEnabled(_ platform: TVPlatform) -> Bool {
         switch platform {
-        case .roku, .fireTV, .vizio, .philips:
+        case .roku, .fireTV, .vizio, .philips, .vestel:
             #if DEBUG
             return true
             #else
@@ -820,6 +828,12 @@ enum TVAdapterFactory {
             return LGWebOSAdapter(device: device, expectedIdentity: expectedIdentity)
         case .androidTV:
             return AndroidTVAdapter(device: device, expectedIdentity: expectedIdentity)
+        case .vestel:
+            #if DEBUG
+            return VestelTVAdapter(device: device, expectedIdentity: expectedIdentity)
+            #else
+            return UnsupportedTVAdapter(device: device)
+            #endif
         case .philips:
             #if DEBUG
             return PhilipsJointSpaceV1Adapter(device: device, expectedIdentity: expectedIdentity)
@@ -1018,7 +1032,7 @@ private enum LastReachedTVProbe {
     static func run(record: LastReachedTVRecord?) async -> TVDevice? {
         guard let record, let device = LastReachedTVStore.makeDevice(from: record) else { return nil }
         // SmartCast previews come from verified Bonjour/manual discovery, not a port-only saved hint.
-        guard device.platform != .vizio, device.platform != .philips, await LastReachedTVStore.isReachable(record) else { return nil }
+        guard ![.vizio, .philips, .vestel].contains(device.platform), await LastReachedTVStore.isReachable(record) else { return nil }
         return device
     }
 
@@ -1133,6 +1147,9 @@ struct DiscoverySources: Sendable {
         default: return nil
         }
     }
+    /// Reads what a device says about itself, to recognise a Vestel TV.
+    var vestelReply: @Sendable (SSDPResponse) async -> VestelTV? = { await VestelTVReader.read($0) }
+    var vestelAddress: @Sendable (_ host: String) async -> VestelTV? = { await VestelTVReader.read(host: $0) }
 }
 
 @MainActor
@@ -1146,6 +1163,8 @@ final class DiscoveryService {
     // True when automatic search heard ANY SSDP responder on the network,
     // even ones Orbit cannot control — powers the honest empty state.
     private(set) var sawNetworkResponders = false
+    // A TV Orbit recognised but can't control in this version.
+    private(set) var unsupportedTVName: String?
     // The TV last connected to, kept in sync with the store so the
     // Reconnect card, pin badges and captions re-render reactively.
     private(set) var lastReachedRecord: LastReachedTVRecord? =
@@ -1175,6 +1194,8 @@ final class DiscoveryService {
 
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var searchEpoch = 0
+    /// One look per device, so several replies don't ask the same TV twice.
+    @ObservationIgnored private var vestelLooks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var onDevicesUpdated:
         (([TVDevice]) -> Void)?
 
@@ -1188,6 +1209,8 @@ final class DiscoveryService {
         lastError = nil
         lastDiagnostics = nil
         sawNetworkResponders = false
+        unsupportedTVName = nil
+        cancelVestelLooks()
         devices = []
 
         found = DiscoveredTVList()
@@ -1217,6 +1240,7 @@ final class DiscoveryService {
             }
 
             let couldBroadcast = await broadcastSent
+            for look in self?.vestelLooks.values.map({ $0 }) ?? [] { await look.value }
             self?.finishScan(couldBroadcast: couldBroadcast, epoch: epoch)
         }
     }
@@ -1229,10 +1253,32 @@ final class DiscoveryService {
         guard isCurrentScan(epoch) else { return }
         sawNetworkResponders = true
 
-        guard let device = device(from: response),
-              TVPlatformAvailability.isEnabled(device.platform) else { return }
+        guard let device = device(from: response) else { return lookForVestel(response, epoch: epoch) }
+        guard TVPlatformAvailability.isEnabled(device.platform) else { return }
         found.addBroadcast(device, response: response)
         showFoundDevices()
+    }
+
+    private func lookForVestel(_ response: SSDPResponse, epoch: Int) {
+        guard VestelTVReader.isWorthReading(response), let host = response.location.host,
+              vestelLooks[host] == nil, vestelLooks.count < 8 else { return }
+        let read = sources.vestelReply
+        vestelLooks[host] = Task { [weak self] in
+            let tv = await read(response)
+            guard let self, let tv, isCurrentScan(epoch),
+                  !found.devices.contains(where: { $0.host == tv.host }) else { return }
+            if TVPlatformAvailability.isEnabled(.vestel) {
+                found.addService(tv.device)
+                showFoundDevices()
+            } else {
+                unsupportedTVName = tv.name
+            }
+        }
+    }
+
+    private func cancelVestelLooks() {
+        vestelLooks.values.forEach { $0.cancel() }
+        vestelLooks = [:]
     }
 
     private func receive(_ device: TVDevice, epoch: Int) {
@@ -1274,6 +1320,7 @@ final class DiscoveryService {
         searchEpoch += 1
         scanTask?.cancel()
         scanTask = nil
+        cancelVestelLooks()
         isSearching = false
     }
 
@@ -1513,6 +1560,18 @@ final class DiscoveryService {
         if otherBrandAnswered, await checkWakingAndroid() {
             guard searchEpoch == epoch, !Task.isCancelled else { return nil }
             return addManualAndroidTV(host: trimmed)
+        }
+        guard searchEpoch == epoch, !Task.isCancelled else { return nil }
+
+        if let vestel = await sources.vestelAddress(trimmed) {
+            guard searchEpoch == epoch, !Task.isCancelled else { return nil }
+            guard TVPlatformAvailability.isEnabled(.vestel) else {
+                lastError = "This is a \(vestel.name), made by Vestel. Orbit can’t control Vestel TVs yet."
+                return nil
+            }
+            devices.removeAll { $0.id == vestel.id }
+            devices.append(vestel.device)
+            return vestel.device
         }
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
 
@@ -2704,6 +2763,8 @@ final class AppModel {
                 ).identify()
 
         #if DEBUG
+        case .vestel:
+            identified = try? await VestelTVAdapter(device: device).identify()
         case .philips:
             let probe = PhilipsJointSpaceV1Adapter(device: device)
             identified = try? await probe.identify()
