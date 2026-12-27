@@ -216,7 +216,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 
         default:
             try await sendPointerButton(
-                try pointerButton(
+                try Self.pointerButton(
                     for: command
                 )
             )
@@ -741,7 +741,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         }
     }
 
-    private func pointerButton(
+    static func pointerButton(
         for command: RemoteCommand
     ) throws -> String {
         switch command {
@@ -779,6 +779,15 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             return "CHANNELUP"
         case .channelDown:
             return "CHANNELDOWN"
+        case .menu:
+            return "MENU"
+        case .guide:
+            return "GUIDE"
+        case .info:
+            return "INFO"
+        case .digit0, .digit1, .digit2, .digit3, .digit4,
+             .digit5, .digit6, .digit7, .digit8, .digit9:
+            return "\(command.digit ?? 0)"
         }
     }
 

@@ -111,7 +111,7 @@ private struct DirectionButton: View {
 /// remote. Held, it stays down on TVs that support that and repeats on
 /// the others. At accessibility text sizes the screen scrolls, so a
 /// single press sends on release instead.
-private struct RepeatableRemoteButton<Label: View>: View {
+struct RepeatableRemoteButton<Label: View>: View {
     let pressShape: AnyShape
     let action: (Bool) -> Void
     var hold: ((UUID, Bool) -> Void)?
@@ -229,7 +229,7 @@ private struct RepeatableRemoteButton<Label: View>: View {
 }
 
 /// Several keys sharing one gray capsule.
-private struct KeyCapsule<Content: View>: View {
+struct KeyCapsule<Content: View>: View {
     let height: CGFloat
     @ViewBuilder let content: () -> Content
 
@@ -556,6 +556,8 @@ struct RemoteView: View {
     @State private var mode: RemoteControlMode = .dpad
     @State private var showSettings = false
     @State private var showKeyboard = false
+    @State private var showMore = false
+    @State private var favoriteTask: Task<Void, Never>?
     @State private var showAppsInputs = false
     @State private var showFindTV = false
     @State private var showDevices = false
@@ -834,6 +836,15 @@ struct RemoteView: View {
                             connectionAdvice
                         }
 
+                        if !favoriteApps.isEmpty,
+                           appModel.connectionState != .unavailable || appModel.isBrieflyLost {
+                            FavoriteAppsRow(apps: favoriteApps, onOpen: openFavorite)
+                                .modifier(RemoteControlsEnabled(
+                                    isEnabled: appModel.connectionState == .connected,
+                                    isDimmed: !controlsEnabled
+                                ))
+                        }
+
                         pad
                             .frame(maxWidth: 312, maxHeight: scrolls ? nil : 312)
                             .frame(maxHeight: scrolls ? nil : .infinity)
@@ -898,6 +909,9 @@ struct RemoteView: View {
         .sheet(isPresented: $showAppsInputs) {
             AppsInputsView(initialSelection: appsInputsInitialSelection)
         }
+        .sheet(isPresented: $showMore) {
+            MoreButtonsSheet()
+        }
         .sheet(isPresented: $showFindTV) {
             DiscoveryView(showsCloseButton: true)
         }
@@ -956,7 +970,12 @@ struct RemoteView: View {
             appModel.releaseAllNativeHolds()
             dismissControlErrorToast()
         }
+        .onChange(of: appModel.requiresPairing) { _, isRequired in
+            // Only one sheet fits, and pairing is the one that matters.
+            if isRequired { showMore = false }
+        }
         .onChange(of: appModel.currentDevice?.id) { _, _ in
+            showMore = false
             appModel.releaseAllNativeHolds()
             dismissControlErrorToast()
         }
@@ -998,6 +1017,24 @@ struct RemoteView: View {
     private var shouldShowApps: Bool {
         !appModel.purchases.isPremium ||
         appModel.customization.preferences.showApps
+    }
+
+    /// Starred in Apps. Part of Pro, like opening apps.
+    private var favoriteApps: [RemoteFavorite] {
+        guard appModel.purchases.isPremium, shouldShowApps,
+              appModel.currentCapabilities.contains(.appLaunching),
+              let deviceID = appModel.currentDevice?.id else { return [] }
+        return appModel.favorites.favorites(for: deviceID, kind: .app)
+    }
+
+    /// One at a time: a second tap while the TV opens an app does nothing.
+    private func openFavorite(_ app: RemoteFavorite) {
+        guard favoriteTask == nil else { return }
+        Haptics.shared.play(.key)
+        favoriteTask = Task {
+            defer { favoriteTask = nil }
+            _ = await appModel.launch(TVApp(id: app.targetID, name: app.name))
+        }
     }
 
     private var pairingPresented: Binding<Bool> {
@@ -1129,7 +1166,11 @@ struct RemoteView: View {
             let showsKeyboard = capabilities.contains(.keyboard) && shouldShowKeyboard
             let showsApps = capabilities.contains(.appLaunching) && shouldShowApps
 
-            if showsInput || showsKeyboard || showsApps {
+            // Comes with the other keys once the TV's are known, not before them.
+            let showsMore = capabilities.contains(.channels) &&
+                appModel.currentDevice?.platform.hasMoreButtons == true
+
+            if showsInput || showsKeyboard || showsApps || showsMore {
                 KeyCapsule(height: height) {
                     if showsInput {
                         toolKey("Input", icon: "rectangle.portrait.and.arrow.right", height: height) {
@@ -1152,6 +1193,12 @@ struct RemoteView: View {
                                 appsInputsInitialSelection = 0
                                 showAppsInputs = true
                             }
+                        }
+                    }
+
+                    if showsMore {
+                        toolKey("More", icon: "ellipsis", height: height) {
+                            showMore = true
                         }
                     }
                 }
@@ -1182,6 +1229,8 @@ struct RemoteView: View {
                     }
                 Text(title)
                     .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
             }
             .frame(maxWidth: .infinity, minHeight: height)
             .contentShape(Rectangle())

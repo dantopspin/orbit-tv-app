@@ -2259,10 +2259,11 @@ struct HeldPresses {
     private var presses: [(command: RemoteCommand, time: TimeInterval)] = []
 
     /// Returns whether the press is kept. Power never is: sent late, it could
-    /// turn off a TV that has just turned on.
+    /// turn off a TV that has just turned on. Number keys aren't either: the
+    /// last two digits of 123 are another channel.
     @discardableResult
     mutating func hold(_ command: RemoteCommand, for deviceID: String, at time: TimeInterval) -> Bool {
-        guard command != .power else { return false }
+        guard command != .power, command.digit == nil else { return false }
         if self.deviceID != deviceID { clear() }
         self.deviceID = deviceID
         presses.append((command, time))

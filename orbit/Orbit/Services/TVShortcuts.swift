@@ -234,13 +234,18 @@ struct TVInputQuery: EntityQuery {
 enum TVButton: String, AppEnum {
     case power, up, down, left, right, select, back, home
     case volumeUp, volumeDown, mute, play, pause, rewind, fastForward, channelUp, channelDown
+    case menu, guide, info
+    case digit0, digit1, digit2, digit3, digit4, digit5, digit6, digit7, digit8, digit9
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "TV Button"
     static let caseDisplayRepresentations: [TVButton: DisplayRepresentation] = [
         .power: "Power", .up: "Up", .down: "Down", .left: "Left", .right: "Right", .select: "OK",
         .back: "Back", .home: "Home", .volumeUp: "Volume Up", .volumeDown: "Volume Down",
         .mute: "Mute", .play: "Play", .pause: "Pause", .rewind: "Rewind",
-        .fastForward: "Fast Forward", .channelUp: "Channel Up", .channelDown: "Channel Down"
+        .fastForward: "Fast Forward", .channelUp: "Channel Up", .channelDown: "Channel Down",
+        .menu: "Menu", .guide: "Guide", .info: "Info",
+        .digit0: "0", .digit1: "1", .digit2: "2", .digit3: "3", .digit4: "4",
+        .digit5: "5", .digit6: "6", .digit7: "7", .digit8: "8", .digit9: "9"
     ]
 
     var command: RemoteCommand? { RemoteCommand(rawValue: rawValue) }

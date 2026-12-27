@@ -1710,7 +1710,7 @@ final class SmartCastProtocolTests: XCTestCase {
         for host in ["example.com", "127.0.0.1", "8.8.8.8", "192.168.001.7", "192.168.1.255", "192.168.1.7@8.8.8.8"] {
             XCTAssertFalse(SmartCastWire.validHost(host))
         }
-        let keys = try XCTUnwrap(SmartCastWire.key(.mute)["KEYLIST"] as? [[String: Any]])
+        let keys = try XCTUnwrap(try SmartCastWire.key(.mute)["KEYLIST"] as? [[String: Any]])
         XCTAssertEqual(keys.first?["CODESET"] as? Int, 5)
         XCTAssertEqual(keys.first?["CODE"] as? Int, 4)
         XCTAssertFalse(SmartCastWire.capabilities.contains(.appLaunching))

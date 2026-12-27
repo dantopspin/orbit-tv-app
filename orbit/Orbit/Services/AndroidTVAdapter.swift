@@ -136,7 +136,7 @@ final class AndroidTVAdapter: TVControlling {
         let held = pressed.drain()
         if let oldRemote {
             for command in held {
-                if let key = try? key(for: command) {
+                if let key = try? Self.key(for: command) {
                     oldRemote.send(KeyPress(key, .END_LONG).data)
                 }
             }
@@ -254,12 +254,12 @@ final class AndroidTVAdapter: TVControlling {
 
     func send(_ command: RemoteCommand) async throws {
         guard let remote else { throw TVControlError.unreachable }
-        remote.send(KeyPress(try key(for: command), .SHORT).data)
+        remote.send(KeyPress(try Self.key(for: command), .SHORT).data)
     }
 
     func beginPress(_ command: RemoteCommand) async throws {
         guard let remote else { throw TVControlError.unreachable }
-        let key = try key(for: command)
+        let key = try Self.key(for: command)
         guard pressed.begin(command) else { return }
         remote.send(KeyPress(key, .START_LONG).data)
     }
@@ -267,7 +267,7 @@ final class AndroidTVAdapter: TVControlling {
     func endPress(_ command: RemoteCommand) async throws {
         guard pressed.contains(command) else { return }
         guard let remote else { throw TVControlError.unreachable }
-        remote.send(KeyPress(try key(for: command), .END_LONG).data)
+        remote.send(KeyPress(try Self.key(for: command), .END_LONG).data)
         pressed.released(command)
     }
 
@@ -505,7 +505,7 @@ final class AndroidTVAdapter: TVControlling {
             }
     }
 
-    private func key(
+    static func key(
         for command: RemoteCommand
     ) throws -> Key {
         switch command {
@@ -543,6 +543,22 @@ final class AndroidTVAdapter: TVControlling {
             return .KEYCODE_CHANNEL_UP
         case .channelDown:
             return .KEYCODE_CHANNEL_DOWN
+        case .menu:
+            return .KEYCODE_MENU
+        case .guide:
+            return .KEYCODE_GUIDE
+        case .info:
+            return .KEYCODE_INFO
+        case .digit0: return .KEYCODE_0
+        case .digit1: return .KEYCODE_1
+        case .digit2: return .KEYCODE_2
+        case .digit3: return .KEYCODE_3
+        case .digit4: return .KEYCODE_4
+        case .digit5: return .KEYCODE_5
+        case .digit6: return .KEYCODE_6
+        case .digit7: return .KEYCODE_7
+        case .digit8: return .KEYCODE_8
+        case .digit9: return .KEYCODE_9
         }
     }
 

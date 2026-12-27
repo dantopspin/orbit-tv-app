@@ -227,7 +227,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             // Detach first, then best-effort release on that exact socket.
             // A dead socket cannot deliver Release; never replay it to a new TV.
             for command in held {
-                guard let key = try? key(for: command) else { continue }
+                guard let key = try? Self.key(for: command) else { continue }
                 try? await oldTransport.sendJSONObject(keyMessage(key, command: "Release"), timeout: 0.25)
             }
             oldTransport.disconnect()
@@ -236,14 +236,14 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
 
     func send(_ command: RemoteCommand) async throws {
         try await sendKey(
-            try key(for: command),
+            try Self.key(for: command),
             command: "Click"
         )
     }
 
     func beginPress(_ command: RemoteCommand) async throws {
         guard let transport else { throw TVControlError.unreachable }
-        let key = try key(for: command)
+        let key = try Self.key(for: command)
         guard pressed.begin(command) else { return }
         try await transport.sendJSONObject(keyMessage(key, command: "Press"), timeout: 2)
     }
@@ -251,7 +251,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     func endPress(_ command: RemoteCommand) async throws {
         guard pressed.contains(command) else { return }
         guard let transport else { throw TVControlError.unreachable }
-        let key = try key(for: command)
+        let key = try Self.key(for: command)
         try await transport.sendJSONObject(keyMessage(key, command: "Release"), timeout: 1)
         if self.transport === transport { pressed.released(command) }
     }
@@ -492,7 +492,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         )
     }
 
-    private func key(
+    static func key(
         for command: RemoteCommand
     ) throws -> String {
         switch command {
@@ -513,6 +513,12 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         case .fastForward: return "KEY_FF"
         case .channelUp: return "KEY_CHUP"
         case .channelDown: return "KEY_CHDOWN"
+        case .menu: return "KEY_MENU"
+        case .guide: return "KEY_GUIDE"
+        case .info: return "KEY_INFO"
+        case .digit0, .digit1, .digit2, .digit3, .digit4,
+             .digit5, .digit6, .digit7, .digit8, .digit9:
+            return "KEY_\(command.digit ?? 0)"
         }
     }
 }

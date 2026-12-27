@@ -53,6 +53,18 @@ enum TVCapability: String, Codable, Hashable, Sendable {
     case appShortcuts
 }
 
+extension TVPlatform {
+    /// Whether Orbit knows this platform's Menu, Guide, Info and number keys.
+    /// Not a capability: a new one isn't saved with the TV, so the More key
+    /// would appear later than the keys next to it and move them.
+    var hasMoreButtons: Bool {
+        switch self {
+        case .samsung, .lgWebOS, .androidTV: true
+        default: false
+        }
+    }
+}
+
 /// The TV that last reached a successful connection, persisted on the
 /// device so the next launch can probe its address before (and alongside)
 /// the network scan.
@@ -199,6 +211,22 @@ enum RemoteCommand: String, CaseIterable, Hashable, Sendable {
     case fastForward
     case channelUp
     case channelDown
+    case menu
+    case guide
+    case info
+    case digit0, digit1, digit2, digit3, digit4
+    case digit5, digit6, digit7, digit8, digit9
+
+    /// The number keys in the order of a keypad: 1 to 9, then 0.
+    static let digits: [RemoteCommand] = [
+        .digit1, .digit2, .digit3, .digit4, .digit5,
+        .digit6, .digit7, .digit8, .digit9, .digit0
+    ]
+
+    /// 0 to 9 for a number key.
+    var digit: Int? {
+        rawValue.hasPrefix("digit") ? Int(rawValue.dropFirst(5)) : nil
+    }
 
     var coalescesWhilePending: Bool {
         switch self {

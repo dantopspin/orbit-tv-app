@@ -36,6 +36,7 @@
 		7E5709010000000000000001 /* SamsungAppsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5709020000000000000001 /* SamsungAppsTests.swift */; };
 		7E570B010000000000000001 /* TVShortcutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570B020000000000000001 /* TVShortcutTests.swift */; };
 		7E570E010000000000000001 /* SwipeAndTrustTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570E020000000000000001 /* SwipeAndTrustTests.swift */; };
+		7E5710010000000000000001 /* MoreButtonsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5710020000000000000001 /* MoreButtonsTests.swift */; };
 		7E5704010000000000000001 /* FewerAdsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5704020000000000000001 /* FewerAdsTests.swift */; };
 		8A80902EB8F7C8A2FC199449 /* TVServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C41EFDB57B45D7A3E35C7BE /* TVServices.swift */; };
 		9426581CF18434442C0CCB41 /* OrbitCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6866C3C0EEEF54F436AFA877 /* OrbitCore.swift */; };
@@ -50,6 +51,7 @@
 		C0FFEE1234567890ABCDEF01 /* JSONWebSocketTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1234567890ABCDEF02 /* JSONWebSocketTransport.swift */; };
 		C1D2E3F40516273849A5B6C7 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = D1E2F30415263748A9B5C6D7 /* PrivacyInfo.xcprivacy */; };
 		CFD84E76CD1F72F1A9CB495C /* RemoteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 345E31AC92F25E7ACC109B95 /* RemoteView.swift */; };
+		7E570F010000000000000001 /* MoreButtonsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570F020000000000000001 /* MoreButtonsView.swift */; };
 		E1F2031425364758A9B0C1D2 /* LGWebOSAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F102132435465768A9B0C1D2 /* LGWebOSAdapter.swift */; };
 		F1A2B3C4D5E60718293A4B5C /* FireTVAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A2B3C4D5E60718293A4B6C /* FireTVAdapter.swift */; };
 /* End PBXBuildFile section */
@@ -78,6 +80,7 @@
 		234567890ABCDEF123456789 /* SSDPDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSDPDiscovery.swift; sourceTree = "<group>"; };
 		2E72CF597D46CAD26626176F /* OrbitApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbitApp.swift; sourceTree = "<group>"; };
 		345E31AC92F25E7ACC109B95 /* RemoteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteView.swift; sourceTree = "<group>"; };
+		7E570F020000000000000001 /* MoreButtonsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoreButtonsView.swift; sourceTree = "<group>"; };
 		38A007151ABE87CC01A5B6E9 /* Orbit.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Orbit.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		3C28CCE9F6597368C4CE22C6 /* TVModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVModels.swift; sourceTree = "<group>"; };
 		4ED7F331D74E7B309EFCDF9B /* DiscoveryDevicesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryDevicesView.swift; sourceTree = "<group>"; };
@@ -97,6 +100,7 @@
 		7E5709020000000000000001 /* SamsungAppsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SamsungAppsTests.swift; sourceTree = "<group>"; };
 		7E570B020000000000000001 /* TVShortcutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVShortcutTests.swift; sourceTree = "<group>"; };
 		7E570E020000000000000001 /* SwipeAndTrustTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeAndTrustTests.swift; sourceTree = "<group>"; };
+		7E5710020000000000000001 /* MoreButtonsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoreButtonsTests.swift; sourceTree = "<group>"; };
 		7E5704020000000000000001 /* FewerAdsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FewerAdsTests.swift; sourceTree = "<group>"; };
 		8A2BD866C9FC44EB694853FA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		95EF04F3438285B625E2C166 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
@@ -187,6 +191,7 @@
 				7E5709020000000000000001 /* SamsungAppsTests.swift */,
 				7E570B020000000000000001 /* TVShortcutTests.swift */,
 				7E570E020000000000000001 /* SwipeAndTrustTests.swift */,
+				7E5710020000000000000001 /* MoreButtonsTests.swift */,
 				7E5704020000000000000001 /* FewerAdsTests.swift */,
 				7E5700D20000000000000001 /* TVNetworkDiagnosticsTests.swift */,
 			);
@@ -254,6 +259,7 @@
 				7E5703020000000000000001 /* FewerAdsView.swift */,
 				B03F97DB6594A6D4358A5AEF /* OnboardingView.swift */,
 				345E31AC92F25E7ACC109B95 /* RemoteView.swift */,
+				7E570F020000000000000001 /* MoreButtonsView.swift */,
 				95EF04F3438285B625E2C166 /* RootView.swift */,
 				95EF04F3438285B625E2C0A2 /* OrbitComponents.swift */,
 				9B4363D1B30688A4DF4B6DAC /* SettingsPremiumLegal.swift */,
@@ -385,6 +391,7 @@
 				7E5709010000000000000001 /* SamsungAppsTests.swift in Sources */,
 				7E570B010000000000000001 /* TVShortcutTests.swift in Sources */,
 				7E570E010000000000000001 /* SwipeAndTrustTests.swift in Sources */,
+				7E5710010000000000000001 /* MoreButtonsTests.swift in Sources */,
 				7E5704010000000000000001 /* FewerAdsTests.swift in Sources */,
 				7E5700D10000000000000001 /* TVNetworkDiagnosticsTests.swift in Sources */,
 			);
@@ -422,6 +429,7 @@
 				7E5703010000000000000001 /* FewerAdsView.swift in Sources */,
 				5979A790DAABF72EEA0A7DE5 /* OnboardingView.swift in Sources */,
 				CFD84E76CD1F72F1A9CB495C /* RemoteView.swift in Sources */,
+				7E570F010000000000000001 /* MoreButtonsView.swift in Sources */,
 				7DB08CDD46EE6DF5CF517ABD /* RootView.swift in Sources */,
 				7DB08CDD46EE6DF5CF51C0A1 /* OrbitComponents.swift in Sources */,
 				375D069759044896044E0CD4 /* SettingsPremiumLegal.swift in Sources */,

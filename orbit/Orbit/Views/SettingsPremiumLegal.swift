@@ -553,6 +553,14 @@ private struct HelpQuestion: Identifiable {
             answer: "Some TVs can’t be reached while they are off. Turn the TV on with its own remote or power button. Orbit reconnects when the TV is available."
         ),
         HelpQuestion(
+            title: "How do I put apps on the remote?",
+            answer: "Open Apps on the remote and tap the star next to an app. Starred apps appear at the top of the remote and open with one tap. Opening apps is part of Orbit Pro."
+        ),
+        HelpQuestion(
+            title: "Where are the number keys?",
+            answer: "Tap More on the remote for numbers, channels, Menu, Guide and Info. What each one does depends on your TV, and some do nothing without a TV channel source."
+        ),
+        HelpQuestion(
             title: "Can I use Siri or the Action button?",
             answer: "Yes, once Orbit has connected to your TV. Say “Mute the TV with Orbit”, or pick an Orbit shortcut in Settings → Action Button → Shortcut.\n\nThe Shortcuts app has more: any remote button, inputs, and opening apps with Pro. Put several in one shortcut to run them together."
         ),
