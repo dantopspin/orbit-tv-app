@@ -479,7 +479,11 @@ struct ConnectionProblem: Equatable {
 }
 
 struct TouchpadView: View {
-    let onCommand: (RemoteCommand) -> Void
+    /// The second value is true for the further steps of one swipe.
+    let onCommand: (RemoteCommand, Bool) -> Void
+
+    @State private var steps = SwipeSteps()
+    @GestureState private var isSwiping = false
 
     var body: some View {
         touchpadSurface
@@ -490,30 +494,35 @@ struct TouchpadView: View {
                 )
             )
             .onTapGesture {
-                onCommand(.select)
+                onCommand(.select, false)
             }
             .simultaneousGesture(
-                DragGesture(minimumDistance: 18)
-                    .onEnded(handleDrag)
+                DragGesture(minimumDistance: SwipeSteps.firstStep)
+                    .updating($isSwiping) { _, swiping, _ in swiping = true }
+                    .onChanged(follow)
             )
+            // Also runs when the system takes the touch away.
+            .onChange(of: isSwiping) { _, swiping in
+                if !swiping { steps = SwipeSteps() }
+            }
             .accessibilityLabel("TV touchpad")
             .accessibilityHint(
                 "Swipe to navigate. Double tap to select."
             )
             .accessibilityAction(named: "Up") {
-                onCommand(.up)
+                onCommand(.up, false)
             }
             .accessibilityAction(named: "Down") {
-                onCommand(.down)
+                onCommand(.down, false)
             }
             .accessibilityAction(named: "Left") {
-                onCommand(.left)
+                onCommand(.left, false)
             }
             .accessibilityAction(named: "Right") {
-                onCommand(.right)
+                onCommand(.right, false)
             }
             .accessibilityAction(named: "Select") {
-                onCommand(.select)
+                onCommand(.select, false)
             }
     }
 
@@ -532,29 +541,9 @@ struct TouchpadView: View {
             }
     }
 
-    private func handleDrag(
-        _ value: DragGesture.Value
-    ) {
-        let dx = value.translation.width
-        let dy = value.translation.height
-
-        guard max(abs(dx), abs(dy)) > 24 else {
-            return
-        }
-
-        if abs(dx) > abs(dy) {
-            onCommand(
-                dx > 0
-                ? .right
-                : .left
-            )
-        } else {
-            onCommand(
-                dy > 0
-                ? .down
-                : .up
-            )
-        }
+    private func follow(_ value: DragGesture.Value) {
+        guard let step = steps.move(to: value.translation, at: value.time) else { return }
+        onCommand(step.command, step.isRepeat)
     }
 }
 
@@ -1079,8 +1068,13 @@ struct RemoteView: View {
         if mode == .touchpad,
            appModel.currentCapabilities.contains(.touchpad) {
             TouchpadView(
-                onCommand: {
-                    press($0, feedback: $0 == .select ? .confirm : .selection)
+                onCommand: { command, isRepeat in
+                    if isRepeat {
+                        guard appModel.send(command, isRepeat: true) else { return }
+                        Haptics.shared.play(.selection)
+                    } else {
+                        press(command, feedback: command == .select ? .confirm : .selection)
+                    }
                 }
             )
             .aspectRatio(1, contentMode: .fit)

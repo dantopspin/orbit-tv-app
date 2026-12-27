@@ -93,7 +93,7 @@ struct SamsungAppClient: Sendable {
 
         let status: Int?
         do {
-            let (_, response) = try await session.data(for: request)
+            let (_, response) = try await session.data(for: request, atMost: 65_536)
             status = (response as? HTTPURLResponse)?.statusCode
         } catch {
             try Self.rethrowCancellation(error)
@@ -112,8 +112,8 @@ struct SamsungAppClient: Sendable {
     private func ask(about id: String) async throws -> Answer {
         guard let url = url(for: id) else { return .notInstalled }
         do {
-            let (data, response) = try await session.data(from: url)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200, data.count <= 65_536,
+            let (data, response) = try await session.data(for: URLRequest(url: url), atMost: 65_536)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let app = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let name = (app["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !name.isEmpty else { return .notInstalled }

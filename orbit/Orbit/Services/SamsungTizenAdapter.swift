@@ -11,7 +11,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     private static let securePort = 8002
 
     private let restSession: URLSession
-    private let trustDelegate: SamsungLocalTrustDelegate
+    private let trustDelegate: LocalTVTrust
     private let eventEmitter = TVAdapterEventEmitter()
 
     private var transport: JSONWebSocketTransport?
@@ -55,7 +55,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             delegate: SamsungMetadataRedirectDelegate(),
             delegateQueue: nil
         )
-        self.trustDelegate = SamsungLocalTrustDelegate(
+        self.trustDelegate = LocalTVTrust(
             host: device.host
         )
     }
@@ -70,6 +70,16 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     }
 
     func connect() async throws -> TVConnectionInfo {
+        do {
+            let info = try await openConnection()
+            trustDelegate.remember(.samsung, deviceID: device.id)
+            return info
+        } catch {
+            throw trustDelegate.refusal(.samsung, deviceID: device.id) ?? error
+        }
+    }
+
+    private func openConnection() async throws -> TVConnectionInfo {
         await disconnect()
         try Task.checkCancellation()
         let generation = connectionGeneration
@@ -97,6 +107,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             platform: .samsung,
             deviceID: device.id
         )
+        trustDelegate.expect(.samsung, deviceID: device.id, hasPairing: storedCredential != nil)
 
         let url = try remoteURL(
             token: storedCredential?.token
@@ -316,11 +327,11 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
 
         do {
             let (data, response) = try await restSession.data(
-                from: url
+                for: URLRequest(url: url), atMost: 512_000
             )
 
             try Task.checkCancellation()
-            guard let http = response as? HTTPURLResponse, http.url == url, data.count <= 512_000 else {
+            guard let http = response as? HTTPURLResponse, http.url == url else {
                 throw TVControlError.invalidResponse
             }
 
@@ -574,72 +585,5 @@ private final class SamsungMetadataRedirectDelegate: NSObject, URLSessionTaskDel
                     newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
-    }
-}
-
-private final class SamsungLocalTrustDelegate:
-    NSObject,
-    URLSessionDelegate,
-    @unchecked Sendable {
-
-    private let host: String
-
-    init(host: String) {
-        self.host = host
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler:
-            @escaping (
-                URLSession.AuthChallengeDisposition,
-                URLCredential?
-            ) -> Void
-    ) {
-        guard challenge.protectionSpace.authenticationMethod ==
-                NSURLAuthenticationMethodServerTrust,
-              challenge.protectionSpace.host == host,
-              isPrivateIPv4(host),
-              let trust = challenge.protectionSpace.serverTrust else {
-            completionHandler(
-                .performDefaultHandling,
-                nil
-            )
-            return
-        }
-
-        completionHandler(
-            .useCredential,
-            URLCredential(trust: trust)
-        )
-    }
-
-    private func isPrivateIPv4(
-        _ value: String
-    ) -> Bool {
-        let parts = value
-            .split(separator: ".")
-            .compactMap { Int($0) }
-
-        guard parts.count == 4 else {
-            return false
-        }
-
-        if parts[0] == 10 { return true }
-        if parts[0] == 172 &&
-            (16...31).contains(parts[1]) {
-            return true
-        }
-        if parts[0] == 192 &&
-            parts[1] == 168 {
-            return true
-        }
-        if parts[0] == 169 &&
-            parts[1] == 254 {
-            return true
-        }
-
-        return false
     }
 }

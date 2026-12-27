@@ -52,6 +52,10 @@ androidtv-remote (MIT), BonjourPico (Unlicense, not MIT).
 No source or binary dependencies from these projects were incorporated.
 
 
+Swipe step distances and checking a TV's saved key: ideas from
+[OpenTV-Remote](https://github.com/levhakobyan/OpenTV-Remote) (MIT), independently
+implemented.
+
 Reconnect design references: Home Assistant Core (Apache-2.0),
 androidtvremote2 (Apache-2.0), PolyAI iOS SDK (Apache-2.0), and
 dev-tunnels-swift (MIT). Repository licenses were checked; Orbit retains its

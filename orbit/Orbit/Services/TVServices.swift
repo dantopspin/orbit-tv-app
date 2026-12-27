@@ -613,6 +613,7 @@ final class DeviceStore {
             platform: device.platform,
             deviceID: device.id
         )
+        TVKeyPin.remove(platform: device.platform, deviceID: device.id)
         persist()
     }
 
