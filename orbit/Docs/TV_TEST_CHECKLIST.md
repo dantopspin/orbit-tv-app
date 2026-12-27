@@ -21,7 +21,68 @@ text. Write down the TV's model and software version yourself.
 
 A crash or a stuck button counts as a failure even when it happens once.
 
+## Getting this version onto the iPhone
+
+1. Connect the iPhone to the Mac and open `Orbit.xcodeproj` in Xcode.
+2. Choose the scheme **Orbit** and your iPhone at the top.
+3. If Xcode shows a signing error, open Signing & Capabilities and choose your
+   team for Orbit, OrbitWidgets and OrbitWatch. Xcode then registers what the
+   widgets and the Watch app need.
+4. Choose Product › Scheme › Edit Scheme › Run and set Build Configuration to
+   **Release**. Debug also contains brands that aren't in the App Store. Don't
+   commit this change.
+5. Press Run.
+
+It takes the place of the App Store version and keeps your TVs. Deleting Orbit
+first, as step 1 of the long list asks, removes them.
+
+A build started from Xcode uses the test store, so nothing you buy there is
+real. Real purchases and Pro ending can only be checked with TestFlight.
+
+## First session: Daewoo, then X96Q PRO (about 30 minutes)
+
+iPhone, TV and box on the same Wi-Fi. No VPN on the iPhone.
+
+**Daewoo** (Beta, no code, no Power button, no typing)
+
+| # | Do this | It passes when |
+|---|---|---|
+| D1 | Find TV | It appears once, as a Vestel TV. If not, enter its address by hand and note that |
+| D2 | Choose it | The remote opens. Or Orbit names the Virtual Remote setting: turn that on and try again |
+| D3 | Press the arrows, OK, Back, Volume, Mute, Channel | The TV does each once. Write down every button that does nothing |
+| D4 | Hold Volume Up for 3 seconds, then let go | It stops when you let go |
+| D5 | Open Apps, start one | It opens. Note which apps are listed |
+| D6 | Go to the Home Screen for 1 minute, come back, press Volume | It works without a wait |
+| D7 | Turn the TV off with its own remote, press a button in Orbit | Orbit says it can't reach the TV, not that it is connected |
+| D8 | Tap Reconnect while it is off | Note whether the TV turns on. It probably won't: iOS needs Apple's multicast permission for this |
+| D9 | Turn the TV on | Orbit connects by itself |
+
+**X96Q PRO** (Android TV, shows a code)
+
+| # | Do this | It passes when |
+|---|---|---|
+| X1 | Find TV | It appears once |
+| X2 | Choose it, type a wrong code | Orbit explains it and asks for the new code |
+| X3 | Type the right code | "Connected", and the remote opens |
+| X4 | Press the arrows, OK, Back, Home, Volume, Mute | Each does its job once |
+| X5 | Hold Down in a long list, then let go | It stops when you let go |
+| X6 | Hold Down and go to the Home Screen | The list stops within a second |
+| X7 | Open a search field on the box and type in Orbit | The text arrives |
+| X8 | Close Orbit fully and open it, 5 times | It connects each time without a code |
+| X9 | Restart the box with Orbit open | Orbit explains the wait, then connects by itself |
+| X10 | Unplug the box | Orbit says so within about 20 seconds |
+
+If the box shows no code, note the exact message in Orbit. Its remote service
+may be missing or stopped, and that message tells which.
+
+**Both** need Orbit Pro. Hold an arrow on one and switch to the other: the
+second one must not move.
+
+Send the text from Share Diagnostics after D9 and after X10.
+
 ## Every TV
+
+Skip steps for something the TV doesn't have, such as a code or Power.
 
 | # | Do this | It passes when |
 |---|---|---|
