@@ -342,14 +342,49 @@ struct OrbitRowDivider: View {
 
 /// The label of a row: an icon, what it is, and what it does.
 struct OrbitRow: View {
-    let icon: String
+    let symbol: OrbitBadge.Symbol
     let title: String
     var detail: String?
     var isPro = false
     /// False inside a Toggle, which brings its own switch.
     var showsChevron = true
+    var chevron = "chevron.right"
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(
+        symbol: OrbitBadge.Symbol,
+        title: String,
+        detail: String? = nil,
+        isPro: Bool = false,
+        showsChevron: Bool = true,
+        chevron: String = "chevron.right"
+    ) {
+        self.symbol = symbol
+        self.title = title
+        self.detail = detail
+        self.isPro = isPro
+        self.showsChevron = showsChevron
+        self.chevron = chevron
+    }
+
+    init(
+        icon: String,
+        title: String,
+        detail: String? = nil,
+        isPro: Bool = false,
+        showsChevron: Bool = true,
+        chevron: String = "chevron.right"
+    ) {
+        self.init(
+            symbol: .icon(icon),
+            title: title,
+            detail: detail,
+            isPro: isPro,
+            showsChevron: showsChevron,
+            chevron: chevron
+        )
+    }
 
     var body: some View {
         // The words need the whole width at accessibility sizes.
@@ -357,7 +392,7 @@ struct OrbitRow: View {
 
         HStack(spacing: 12) {
             if !isLarge {
-                OrbitBadge(symbol: .icon(icon), size: 36, fill: .orbitBadge)
+                OrbitBadge(symbol: symbol, size: 36, fill: .orbitBadge)
             }
 
             VStack(alignment: .leading, spacing: 1) {
@@ -381,7 +416,7 @@ struct OrbitRow: View {
             }
 
             if showsChevron {
-                Image(systemName: "chevron.right")
+                Image(systemName: chevron)
                     .font(.footnote.weight(.bold))
                     .foregroundStyle(Color.orbitSecondary)
                     .accessibilityHidden(true)

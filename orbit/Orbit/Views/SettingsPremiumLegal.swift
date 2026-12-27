@@ -287,7 +287,7 @@ private struct SettingsPlanCard: View {
 }
 
 /// A gray text button for the less common action.
-private struct QuietButtonStyle: ButtonStyle {
+struct QuietButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -436,6 +436,24 @@ private struct HelpView: View {
                                 : question.id
                         }
                     }
+                }
+            }
+
+            if let platform = appModel.currentDevice?.platform,
+               let guide = FewerAdsGuide.guide(for: platform) {
+                OrbitGroupTitle("Your TV")
+
+                OrbitGroup {
+                    NavigationLink {
+                        FewerAdsView(guide: guide)
+                    } label: {
+                        OrbitRow(
+                            icon: "checkmark.shield",
+                            title: "Fewer Ads",
+                            detail: "Turn off tracking on your TV"
+                        )
+                    }
+                    .buttonStyle(OrbitRowButtonStyle())
                 }
             }
 

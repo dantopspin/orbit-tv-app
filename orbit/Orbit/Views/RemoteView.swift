@@ -397,8 +397,16 @@ private struct RemoteStatusBar<Trailing: View>: View {
     var detail: String?
     @ViewBuilder let trailing: () -> Trailing
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        HStack(spacing: 8) {
+        // The button goes under very large text instead of squeezing it.
+        let isLarge = dynamicTypeSize.isAccessibilitySize
+        let layout = isLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 8))
+
+        layout {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
@@ -413,7 +421,8 @@ private struct RemoteStatusBar<Trailing: View>: View {
             trailing()
         }
         .padding(.leading, 16)
-        .padding(.trailing, 6)
+        .padding(.trailing, isLarge ? 16 : 6)
+        .padding(.vertical, isLarge ? 12 : 0)
         .frame(minHeight: 44)
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -1026,34 +1035,8 @@ struct RemoteView: View {
     @ViewBuilder
     private var topBar: some View {
         switch appModel.connectionState {
-        case .unavailable:
-            RemoteStatusBar(
-                title: ConnectionProblem(message: appModel.connectionMessage).title
-            ) {
-                if appModel.localNetworkAccessLikelyDenied {
-                    Button("Settings") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
-                        }
-                    }
-                    .buttonStyle(StatusBarButtonStyle(isProminent: true))
-                } else {
-                    Button("Reconnect") {
-                        Haptics.shared.play(.key)
-                        appModel.connectFromUserAction()
-                    }
-                    .buttonStyle(StatusBarButtonStyle(isProminent: true))
-                    .accessibilityLabel(appModel.reconnectButtonTitle)
-                }
-            }
-
-        case .connecting:
-            RemoteStatusBar(
-                title: appModel.connectionMessage ?? "Connecting to your TV…"
-            ) {
-                ProgressView()
-                    .padding(.trailing, 10)
-            }
+        case .unavailable, .connecting:
+            ConnectionStatusBar()
 
         case .connected, .off:
             if let end = trialBannerEnd {
@@ -1315,8 +1298,50 @@ struct RemoteView: View {
     }
 }
 
+/// Says why the TV can't be reached and offers the fix. Empty while
+/// connected.
+struct ConnectionStatusBar: View {
+    @Environment(AppModel.self) private var appModel
+
+    var body: some View {
+        switch appModel.connectionState {
+        case .unavailable:
+            RemoteStatusBar(
+                title: ConnectionProblem(message: appModel.connectionMessage).title
+            ) {
+                if appModel.localNetworkAccessLikelyDenied {
+                    Button("Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(StatusBarButtonStyle(isProminent: true))
+                } else {
+                    Button("Reconnect") {
+                        Haptics.shared.play(.key)
+                        appModel.connectFromUserAction()
+                    }
+                    .buttonStyle(StatusBarButtonStyle(isProminent: true))
+                    .accessibilityLabel(appModel.reconnectButtonTitle)
+                }
+            }
+
+        case .connecting:
+            RemoteStatusBar(
+                title: appModel.connectionMessage ?? "Connecting to your TV…"
+            ) {
+                ProgressView()
+                    .padding(.trailing, 10)
+            }
+
+        case .connected, .off:
+            EmptyView()
+        }
+    }
+}
+
 /// Keys the TV can't receive right now are dimmed and don't respond.
-private struct RemoteControlsEnabled: ViewModifier {
+struct RemoteControlsEnabled: ViewModifier {
     let isEnabled: Bool
 
     func body(content: Content) -> some View {

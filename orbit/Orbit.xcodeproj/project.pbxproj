@@ -14,6 +14,7 @@
 		1234567890ABCDEF12345678 /* SSDPDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 234567890ABCDEF123456789 /* SSDPDiscovery.swift */; };
 		1ABA15102CACF94F435B33D3 /* RokuAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C945E9F82201653704D54FAB /* RokuAdapter.swift */; };
 		2ADF9308758B1CBF7E1E5E41 /* DiscoveryDevicesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4ED7F331D74E7B309EFCDF9B /* DiscoveryDevicesView.swift */; };
+		7E5703010000000000000001 /* FewerAdsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5703020000000000000001 /* FewerAdsView.swift */; };
 		375D069759044896044E0CD4 /* SettingsPremiumLegal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B4363D1B30688A4DF4B6DAC /* SettingsPremiumLegal.swift */; };
 		5979A790DAABF72EEA0A7DE5 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B03F97DB6594A6D4358A5AEF /* OnboardingView.swift */; };
 		598AD026B35881C47DB1EC7A /* OrbitApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E72CF597D46CAD26626176F /* OrbitApp.swift */; };
@@ -26,6 +27,7 @@
 		7E5700E10000000000000001 /* PairingHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5700E20000000000000001 /* PairingHistoryTests.swift */; };
 		7E5700F10000000000000001 /* DiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5700F20000000000000001 /* DiscoveryTests.swift */; };
 		7E5701010000000000000001 /* AndroidBoxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5701020000000000000001 /* AndroidBoxTests.swift */; };
+		7E5704010000000000000001 /* FewerAdsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5704020000000000000001 /* FewerAdsTests.swift */; };
 		8A80902EB8F7C8A2FC199449 /* TVServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C41EFDB57B45D7A3E35C7BE /* TVServices.swift */; };
 		9426581CF18434442C0CCB41 /* OrbitCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6866C3C0EEEF54F436AFA877 /* OrbitCore.swift */; };
 		A1B2C3D4E5F60718293A4B5C /* SamsungTizenAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B6C /* SamsungTizenAdapter.swift */; };
@@ -64,6 +66,7 @@
 		38A007151ABE87CC01A5B6E9 /* Orbit.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Orbit.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		3C28CCE9F6597368C4CE22C6 /* TVModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVModels.swift; sourceTree = "<group>"; };
 		4ED7F331D74E7B309EFCDF9B /* DiscoveryDevicesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryDevicesView.swift; sourceTree = "<group>"; };
+		7E5703020000000000000001 /* FewerAdsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FewerAdsView.swift; sourceTree = "<group>"; };
 		6866C3C0EEEF54F436AFA877 /* OrbitCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbitCore.swift; sourceTree = "<group>"; };
 		7A4FF7F962C7F66B27D6CDC6 /* .gitignore */ = {isa = PBXFileReference; lastKnownFileType = text; path = .gitignore; sourceTree = "<group>"; };
 		7C41EFDB57B45D7A3E35C7BE /* TVServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVServices.swift; sourceTree = "<group>"; };
@@ -74,6 +77,7 @@
 		7E5700E20000000000000001 /* PairingHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingHistoryTests.swift; sourceTree = "<group>"; };
 		7E5700F20000000000000001 /* DiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryTests.swift; sourceTree = "<group>"; };
 		7E5701020000000000000001 /* AndroidBoxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AndroidBoxTests.swift; sourceTree = "<group>"; };
+		7E5704020000000000000001 /* FewerAdsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FewerAdsTests.swift; sourceTree = "<group>"; };
 		8A2BD866C9FC44EB694853FA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		95EF04F3438285B625E2C166 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		95EF04F3438285B625E2C0A2 /* OrbitComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbitComponents.swift; sourceTree = "<group>"; };
@@ -153,6 +157,7 @@
 				7E5700E20000000000000001 /* PairingHistoryTests.swift */,
 				7E5700F20000000000000001 /* DiscoveryTests.swift */,
 				7E5701020000000000000001 /* AndroidBoxTests.swift */,
+				7E5704020000000000000001 /* FewerAdsTests.swift */,
 				7E5700D20000000000000001 /* TVNetworkDiagnosticsTests.swift */,
 			);
 			path = OrbitTests;
@@ -216,6 +221,7 @@
 			isa = PBXGroup;
 			children = (
 				4ED7F331D74E7B309EFCDF9B /* DiscoveryDevicesView.swift */,
+				7E5703020000000000000001 /* FewerAdsView.swift */,
 				B03F97DB6594A6D4358A5AEF /* OnboardingView.swift */,
 				345E31AC92F25E7ACC109B95 /* RemoteView.swift */,
 				95EF04F3438285B625E2C166 /* RootView.swift */,
@@ -345,6 +351,7 @@
 				7E5700E10000000000000001 /* PairingHistoryTests.swift in Sources */,
 				7E5700F10000000000000001 /* DiscoveryTests.swift in Sources */,
 				7E5701010000000000000001 /* AndroidBoxTests.swift in Sources */,
+				7E5704010000000000000001 /* FewerAdsTests.swift in Sources */,
 				7E5700D10000000000000001 /* TVNetworkDiagnosticsTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -372,6 +379,7 @@
 				8A80902EB8F7C8A2FC199449 /* TVServices.swift in Sources */,
 				7E5700C10000000000000001 /* TVNetworkDiagnostics.swift in Sources */,
 				2ADF9308758B1CBF7E1E5E41 /* DiscoveryDevicesView.swift in Sources */,
+				7E5703010000000000000001 /* FewerAdsView.swift in Sources */,
 				5979A790DAABF72EEA0A7DE5 /* OnboardingView.swift in Sources */,
 				CFD84E76CD1F72F1A9CB495C /* RemoteView.swift in Sources */,
 				7DB08CDD46EE6DF5CF517ABD /* RootView.swift in Sources */,
