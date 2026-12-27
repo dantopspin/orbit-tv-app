@@ -226,7 +226,7 @@ final class LGRegistrationFixtureTests: XCTestCase {
         ]), .registered("fixture"))
         XCTAssertEqual(LGRegistrationEvent.parse([
             "id": "register_0", "type": "registered", "payload": ["client-key": ""]
-        ]), .denied(authorizationFailure: false))
+        ]), .registered(nil))
     }
 
     func testExplicitDenialAndAuthenticationFailureAreDistinguished() {

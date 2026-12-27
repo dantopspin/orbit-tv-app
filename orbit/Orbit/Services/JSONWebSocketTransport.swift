@@ -94,6 +94,8 @@ final class JSONWebSocketTransport {
         self.channel = channel
     }
 
+    var isOpen: Bool { webSocketTask != nil }
+
     func start() {
         guard webSocketTask == nil,
               !invalidated else {

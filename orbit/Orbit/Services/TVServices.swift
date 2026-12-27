@@ -2474,6 +2474,8 @@ final class AppModel {
     @ObservationIgnored private var repairRequiredDeviceID: String?
     @ObservationIgnored private var lastRecovery: [String: Date] = [:]
     @ObservationIgnored private var requestedWakeDeviceID: String?
+    /// The TV that is asking its viewer to allow Orbit, though it was paired.
+    private var approvalPromptDeviceID: String?
     @ObservationIgnored private var lastWakeAttempt: [String: Date] = [:]
     @ObservationIgnored private var isForeground = true
     @ObservationIgnored private var connectingDeviceID: String?
@@ -2497,6 +2499,7 @@ final class AppModel {
 
     private func invalidateSession() {
         sessionEpoch += 1
+        approvalPromptDeviceID = nil
         pairingAttempt = nil
         commandQueue.cancel()
         nativeHoldGestures.removeAll()
@@ -2693,6 +2696,8 @@ final class AppModel {
               let device = currentDevice else {
             return false
         }
+
+        if approvalPromptDeviceID == device.id { return true }
 
         switch device.platform {
         case .samsung:
@@ -3265,6 +3270,13 @@ final class AppModel {
         connectingDeviceID = deviceID
         connectionState = .connecting
         lastControlError = nil
+
+        if let lg = adapter as? LGWebOSAdapter {
+            lg.onApprovalPrompt = { [weak self, weak lg] in
+                guard let self, let lg, self.ownsSession(lg, epoch: epoch) else { return }
+                self.approvalPromptDeviceID = deviceID
+            }
+        }
 
         connectTask = Task { @MainActor [weak self, adapter] in
             do {
@@ -4335,6 +4347,7 @@ final class AppModel {
         if lowered.contains("network connection was lost") ||
             lowered.contains("could not connect") ||
             lowered.contains("cannot connect") ||
+            lowered.contains("socket is not connected") ||
             lowered.contains("not connected to the internet") ||
             lowered.contains("connection reset") ||
             lowered.contains("connection refused") {
