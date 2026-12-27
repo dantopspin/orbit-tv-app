@@ -85,8 +85,10 @@ final class AndroidTVAdapter: TVControlling {
             let refused = error == .notPaired || error == .closed(beforeFirstMessage: true)
             guard refused || !wasPaired else { throw Self.controlError(for: error) }
 
+            // A TV that just refused is there, so a slow answer is not a no:
+            // giving up early hides the code from a new user.
             let canPair = await LocalTCPProbe.isReachable(
-                host: device.host, port: ports.pairing, timeout: 1.0
+                host: device.host, port: ports.pairing, timeout: refused ? 4.0 : 1.0
             )
             guard lifecycleGeneration == generation else { throw CancellationError() }
             try Task.checkCancellation()
