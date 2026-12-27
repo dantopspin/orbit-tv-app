@@ -243,11 +243,19 @@ struct DiscoveryView: View {
                     title: "Works with",
                     detail: "Samsung, LG, Google TV and Android TV"
                 )
-                OrbitFact(
-                    symbol: .icon("xmark"),
-                    title: "Not yet",
-                    detail: "Many Vestel, JVC and Daewoo TVs"
-                )
+                if let name = discovery.unsupportedTVName {
+                    OrbitFact(
+                        symbol: .icon("xmark"),
+                        title: "Found your \(name)",
+                        detail: "It’s made by Vestel. Orbit can’t control those yet"
+                    )
+                } else {
+                    OrbitFact(
+                        symbol: .icon("xmark"),
+                        title: "Not yet",
+                        detail: "Many Vestel, JVC and Daewoo TVs"
+                    )
+                }
             }
 
         case .denied:
@@ -1280,7 +1288,7 @@ private struct TVDetailsView: View {
 
     /// Only a TV Orbit knows for certain may be woken.
     private func canWake(_ device: TVDevice) -> Bool {
-        appModel.hasConnectedBefore(device.id) &&
+        device.platform != .vestel && appModel.hasConnectedBefore(device.id) &&
             TVReconnectIdentity.expectedID(for: device) == device.id
     }
 

@@ -9,6 +9,7 @@ enum TVPlatform: String, Codable, CaseIterable, Hashable, Sendable {
     case vidaa
     case vizio
     case philips
+    case vestel
     case unknown
 
     var displayName: String {
@@ -21,6 +22,7 @@ enum TVPlatform: String, Codable, CaseIterable, Hashable, Sendable {
         case .vidaa: return "VIDAA"
         case .vizio: return "Vizio"
         case .philips: return "Philips"
+        case .vestel: return "Vestel"
         case .unknown: return "Smart TV"
         }
     }
@@ -342,13 +344,15 @@ enum TVReconnectIdentity {
         case .androidTV: prefix = "androidtv-"
         case .vizio: prefix = "vizio-"
         case .philips: prefix = "philips-"
+        case .vestel: prefix = "vestel-"
         default: return nil
         }
         guard device.id.hasPrefix(prefix) else { return nil }
         let suffix = String(device.id.dropFirst(prefix.count))
         guard !suffix.isEmpty, suffix.lowercased() != device.host.lowercased() else { return nil }
-        if [.androidTV, .vizio, .philips].contains(device.platform) {
-            guard suffix.count == (device.platform == .androidTV ? 32 : 64),
+        let hexLengths: [TVPlatform: Int] = [.androidTV: 32, .vizio: 64, .philips: 64, .vestel: 12]
+        if let length = hexLengths[device.platform] {
+            guard suffix.count == length,
                   suffix.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
         } else {
             // Old manual candidates may still contain a previous IP.

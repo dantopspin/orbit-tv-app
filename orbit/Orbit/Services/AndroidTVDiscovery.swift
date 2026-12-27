@@ -552,6 +552,9 @@ enum TVReconnectDiscovery {
             let adapter = PhilipsJointSpaceV1Adapter(device: probe, expectedIdentity: expectedID)
             identified = try? await adapter.identify()
             await adapter.disconnect()
+        case .vestel:
+            probe.id = "vestel-\(candidate.host)"
+            identified = try? await VestelTVAdapter(device: probe, expectedIdentity: expectedID).identify()
         case .vizio:
             probe.id = "vizio-\(candidate.host)"
             let adapter = VizioSmartCastAdapter(device: probe, expectedIdentity: expectedID)
@@ -576,6 +579,23 @@ enum TVReconnectDiscovery {
                 for await device in TVBonjourScanner.stream(timeout: 3) { report(device) }
             })
         #if DEBUG
+        case .vestel:
+            // The hardware address finds the TV again at its new address.
+            return await TVDiscoveryStream.first(where: {
+                TVReconnectIdentity.matches(expectedID: expectedID, platform: .vestel, candidate: $0)
+            }, from: { report in
+                let (replies, continuation) = AsyncStream<SSDPResponse>.makeStream()
+                async let search: Void = {
+                    _ = await SSDPScanner.scan(timeout: 3) { continuation.yield($0) }
+                    continuation.finish()
+                }()
+                var checked: Set<String> = [saved.host]
+                for await reply in replies where VestelTVReader.isWorthReading(reply) {
+                    guard let host = reply.location.host, checked.insert(host).inserted else { continue }
+                    if let tv = await VestelTVReader.read(reply) { report(tv.device) }
+                }
+                await search
+            })
         case .vizio:
             let devices = await VizioBonjourScanner.scan(timeout: 3)
             return devices.first { $0.host != saved.host && TVReconnectIdentity.matches(expectedID: expectedID, platform: .vizio, candidate: $0) }
