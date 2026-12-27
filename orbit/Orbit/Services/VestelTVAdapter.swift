@@ -62,6 +62,8 @@ enum VestelWire {
 final class VestelTVAdapter: TVControlling {
     static let virtualRemoteHelp =
         "Your TV isn’t accepting a phone remote. In the TV’s Settings, turn on Virtual Remote. It’s under Devices, Network or System. Then try again."
+    static let noButtonsHelp =
+        "This TV doesn’t take buttons from a phone. In the TV’s Settings, look for Virtual Remote under Devices, Network or System, and turn it on. If it isn’t there, Orbit can’t control this TV."
 
     private(set) var device: TVDevice
     private let expectedIdentity: String?
@@ -70,6 +72,9 @@ final class VestelTVAdapter: TVControlling {
     private var address: VestelButtonAddress?
     private var generation = 0
     private var lastPress: Task<Void, Never>?
+    private let eventEmitter = TVAdapterEventEmitter()
+
+    var events: AsyncStream<TVAdapterEvent> { eventEmitter.stream }
 
     init(
         device: TVDevice, expectedIdentity: String? = nil, http: VestelHTTP = VestelHTTP(),
@@ -148,13 +153,14 @@ final class VestelTVAdapter: TVControlling {
             await previous?.value
             try check(epoch)
             guard let address else { throw TVControlError.unreachable }
-            let reply = try await send(VestelWire.press(code, at: address, host: device.host))
+            let reply = try await press(VestelWire.press(code, at: address, host: device.host))
             try check(epoch)
             // The TV says OK even to presses it ignores. So OK means the
             // press arrived, and Orbit reports nothing about what it did.
             switch reply.status {
             case 200..<300: return
-            case 401, 403: throw TVControlError.permissionDenied(Self.virtualRemoteHelp)
+            case 401, 403: throw noLongerControllable(Self.virtualRemoteHelp)
+            case 404: throw noLongerControllable(Self.noButtonsHelp)
             default: throw TVControlError.rejected(status: reply.status, message: "Your TV didn’t accept that button.")
             }
         }
@@ -173,20 +179,46 @@ final class VestelTVAdapter: TVControlling {
         guard epoch == generation else { throw CancellationError() }
     }
 
+    /// A TV without a working button address can still look fine when Orbit
+    /// connects, because the older address can't be checked safely. The first
+    /// press tells. Orbit then stops saying it's connected, and doesn't
+    /// reconnect by itself, until the user tries again.
+    private func noLongerControllable(_ help: String) -> TVControlError {
+        address = nil
+        eventEmitter.yield(.pairingRevoked(message: help))
+        return .permissionDenied(help)
+    }
+
+    /// Some of these TVs stop taking buttons until their description is read
+    /// again. It also shows whether this is still the same TV.
+    private func press(_ request: URLRequest) async throws -> VestelHTTP.Reply {
+        try await send(request) { [self] in
+            guard let port = device.port, let url = URL(string: "http://\(device.host):\(port)/dd.xml"),
+                  let reply = try? await http.send(URLRequest(url: url), timeout: 2.5),
+                  let tv = VestelTV(host: device.host, port: port, reply: reply) else { return }
+            if tv.id != device.id { throw TVControlError.unreachable }
+        }
+    }
+
     /// Sends again only when the TV refused the connection, because then
     /// nothing arrived. After a timeout it may have, and one press must never
     /// become two.
-    private func send(_ request: URLRequest) async throws -> VestelHTTP.Reply {
+    private func send(
+        _ request: URLRequest, beforeRetry prepare: @MainActor () async throws -> Void = {}
+    ) async throws -> VestelHTTP.Reply {
         do {
             do {
                 return try await http.send(request, timeout: 4)
             } catch let error as URLError where error.code == .cannotConnectToHost {
                 // These TVs refuse for a moment after answering.
                 try await Task.sleep(nanoseconds: 400_000_000)
+                try await prepare()
+                try Task.checkCancellation()
                 return try await http.send(request, timeout: 4)
             }
         } catch {
             try Task.checkCancellation()
+            if let error = error as? TVControlError { throw error }
             switch (error as? URLError)?.code {
             case .cannotConnectToHost: throw TVControlError.permissionDenied(Self.virtualRemoteHelp)
             case .cancelled: throw CancellationError()

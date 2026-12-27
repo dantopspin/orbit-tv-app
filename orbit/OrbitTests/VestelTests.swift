@@ -147,11 +147,24 @@ final class VestelDescriptionTests: XCTestCase {
         XCTAssertEqual(VestelFixtures.tv(VestelFixtures.newer(friendlyName: "Kitchen TV"))?.name, "Kitchen TV")
     }
 
+    /// A Haier made by Vestel: no maker named, and two different hardware addresses.
+    func testATVThatLeavesOutItsMakerIsStillRecognised() {
+        let xml = VestelFixtures.newer(
+            friendlyName: "HAIER_70:54:b4:01:02:03", manufacturer: " ",
+            extra: "<tv_version>MB130_VESTEL</tv_version><mac>70:54:B4:0A:0B:0C</mac>")
+        let tv = VestelFixtures.tv(xml)
+        XCTAssertEqual(tv?.name, "HAIER TV")
+        XCTAssertEqual(tv?.id, "vestel-7054b40a0b0c")
+    }
+
     func testOtherDevicesAreNotVestel() {
         let chromecast = VestelFixtures.newer(friendlyName: "Bedroom", manufacturer: "Google Inc.", extra: "")
         XCTAssertNil(VestelFixtures.tv(chromecast))
         let other = VestelFixtures.newer(manufacturer: "Other", extra: "<mac>48:6D:BB:01:02:03</mac>")
         XCTAssertNil(VestelFixtures.tv(other))
+        let hisense = VestelFixtures.newer(friendlyName: "Smart TV", manufacturer: "Hisense",
+                                           extra: "<tv_version>1</tv_version><mac>48:6D:BB:01:02:03</mac>")
+        XCTAssertNil(VestelFixtures.tv(hisense), "Hisense publishes a similar page")
         XCTAssertNil(VestelFixtures.tv("<!DOCTYPE root>" + VestelFixtures.newer()))
         XCTAssertNil(VestelFixtures.tv("<root><manufacturer>Vestel"))
         XCTAssertNil(VestelFixtures.tv(""))
@@ -334,11 +347,40 @@ final class VestelButtonTests: XCTestCase {
         state.refusals = 1
         try await remote.send(.volumeUp)
         XCTAssertEqual(state.presses.count, 2, "One refused, one delivered")
+        XCTAssertEqual(state.requests.suffix(3).map { $0.url!.path }, ["/apps/SmartCenter", "/dd.xml", "/apps/SmartCenter"],
+                       "The description is read again before the second try")
 
         state.pressError = .timedOut
         let failure = await message { try await remote.send(.volumeUp) }
         XCTAssertNotNil(failure)
         XCTAssertEqual(state.presses.count, 3, "A press that may have arrived isn't sent again")
+    }
+
+    func testAPressIsNotRepeatedOnAnotherTV() async throws {
+        let state = FakeVestelTV.State(.newer, host: "192.168.1.71")
+        let remote = adapter(state, "192.168.1.71")
+        _ = try await remote.connect()
+        state.description = VestelFixtures.older
+        state.refusals = 1
+        let failure = await message { try await remote.send(.volumeUp) }
+        XCTAssertNotNil(failure)
+        XCTAssertEqual(state.presses.count, 1)
+    }
+
+    func testATVWithoutButtonsStopsSayingConnected() async throws {
+        for (status, help) in [(404, VestelTVAdapter.noButtonsHelp), (403, VestelTVAdapter.virtualRemoteHelp)] {
+            let state = FakeVestelTV.State(.middle, host: "192.168.1.72")
+            state.pressStatus = status
+            let remote = adapter(state, "192.168.1.72")
+            _ = try await remote.connect()
+            var events = remote.events.makeAsyncIterator()
+            let failure = await message { try await remote.send(.up) }
+            XCTAssertEqual(failure, help)
+            let event = await events.next()
+            XCTAssertEqual(event, .pairingRevoked(message: help))
+            _ = await message { try await remote.send(.up) }
+            XCTAssertEqual(state.presses.count, 1, "Later presses wait until the user tries again")
+        }
     }
 
     func testADifferentTVAtTheSavedAddressIsRefused() async {

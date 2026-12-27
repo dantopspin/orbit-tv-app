@@ -123,6 +123,8 @@ struct VestelTV: Equatable, Sendable {
     /// question. Only Vestel's name or Vestel's own extra fields count.
     private static func isVestel(_ fields: [String: String]) -> Bool {
         let makers = ["manufacturer", "modelname", "name", "tv_version"]
+        // Hisense TVs publish a similar page at the same address.
+        if (makers + ["friendlyname"]).contains(where: { fields[$0]?.lowercased().contains("hisense") == true }) { return false }
         if makers.contains(where: { fields[$0]?.lowercased().contains("vestel") == true }) { return true }
         return fields["tv_version"] != nil && (fields["software_version"] != nil || fields["mac"] != nil)
     }
