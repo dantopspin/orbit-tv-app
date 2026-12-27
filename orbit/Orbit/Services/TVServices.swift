@@ -1174,6 +1174,15 @@ struct DiscoverySources: Sendable {
         guard await LocalTCPProbe.isReachable(host: $0, port: UInt16(PanasonicTV.port), timeout: 1) else { return nil }
         return await PanasonicReader.find(host: $0)
     }
+    var vizioAddress: @MainActor @Sendable (_ host: String) async -> TVDevice? = { await VizioSmartCastAdapter.probe(host: $0) }
+    var philipsAddress: @MainActor @Sendable (_ host: String) async -> TVDevice? = {
+        await PhilipsJointSpaceV1Adapter.probe(host: $0)
+    }
+    #if DEBUG
+    /// Fire TV and Roku, which only Debug builds know.
+    var triesUnfinishedBrands = true
+    #endif
+    var diagnose: @Sendable (_ host: String) async -> TVDiagnosticsReport = { await TVNetworkDiagnostics.probe(host: $0) }
 }
 
 @MainActor
@@ -1464,7 +1473,7 @@ final class DiscoveryService {
         if androidReachable { return addManualAndroidTV(host: trimmed) }
 
         #if DEBUG
-        if TVPlatformAvailability.isEnabled(.fireTV) {
+        if sources.triesUnfinishedBrands, TVPlatformAvailability.isEnabled(.fireTV) {
             let fireCandidate = TVDevice(
                 id: "firetv-\(trimmed)",
                 name: "Fire TV",
@@ -1614,14 +1623,14 @@ final class DiscoveryService {
         }
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
 
-        if let vizio = await VizioSmartCastAdapter.probe(host: trimmed) {
+        if let vizio = await sources.vizioAddress(trimmed) {
             guard searchEpoch == epoch, !Task.isCancelled else { return nil }
             devices.removeAll { $0.id == vizio.id }
             devices.append(vizio)
             return vizio
         }
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
-        if let philips = await PhilipsJointSpaceV1Adapter.probe(host: trimmed) {
+        if let philips = await sources.philipsAddress(trimmed) {
             guard searchEpoch == epoch, !Task.isCancelled else { return nil }
             devices.removeAll { $0.id == philips.id }
             devices.append(philips)
@@ -1630,7 +1639,7 @@ final class DiscoveryService {
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
 
         #if DEBUG
-        if TVPlatformAvailability.isEnabled(.roku) {
+        if sources.triesUnfinishedBrands, TVPlatformAvailability.isEnabled(.roku) {
             let rokuCandidate = TVDevice(
                 id: "roku-\(trimmed)",
                 name: "Roku TV",
@@ -1669,7 +1678,7 @@ final class DiscoveryService {
         // every protocol Orbit knows about and report what answered, so an
         // unsupported TV (Vestel/Daewoo, Roku, Fire TV, a legacy Android
         // box) is explained instead of failing silently.
-        let report = await TVNetworkDiagnostics.probe(host: trimmed)
+        let report = await sources.diagnose(trimmed)
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
         lastDiagnostics = report
         lastError = report.headline
@@ -1851,22 +1860,38 @@ final class PurchaseManager {
     var errorMessage: String?
 
     @ObservationIgnored private var updatesTask: Task<Void, Never>?
-    @ObservationIgnored private var entitlementRefreshTask: Task<Void, Never>?
+    /// The newest question to the App Store, and the newest one answered.
+    @ObservationIgnored private var asked = 0
+    @ObservationIgnored private var published = 0
+    /// The App Store's last answer, for when it doesn't give a new one.
+    @ObservationIgnored private var lastAnswer: [OwnedPurchase]?
+    /// Apple's list has no time limit of its own.
+    @ObservationIgnored private let answerLimit: TimeInterval
     @ObservationIgnored var onEntitlementsChanged: (() -> Void)?
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
     @ObservationIgnored private let owned: @MainActor () async -> [OwnedPurchase]
+    /// The newest purchase of one product, also when it was refunded.
+    @ObservationIgnored private let latest: @MainActor (String) async -> OwnedPurchase?
     /// What was just bought. Apple can take a moment to list it.
     @ObservationIgnored private var justBought: OwnedPurchase?
 
     init() {
         owned = Self.ownedPurchases
+        latest = Self.latestPurchase
+        answerLimit = 10
         updatesTask = observeTransactions()
         Task { await refresh() }
     }
 
     /// For tests, which say what is owned instead of asking the App Store.
-    init(owned: @escaping @MainActor () async -> [OwnedPurchase]) {
+    init(
+        answerLimit: TimeInterval = 10,
+        latest: @escaping @MainActor (String) async -> OwnedPurchase? = { _ in nil },
+        owned: @escaping @MainActor () async -> [OwnedPurchase]
+    ) {
         self.owned = owned
+        self.latest = latest
+        self.answerLimit = answerLimit
     }
 
     deinit {
@@ -1986,29 +2011,69 @@ final class PurchaseManager {
     }
 
     func refreshEntitlements() async {
-        // Serialize snapshots. A foreground refresh begun before a
-        // purchase/revocation must not publish after the newer snapshot.
-        let previous = entitlementRefreshTask
-        let task = Task { @MainActor [weak self] in
-            await previous?.value
-            await self?.readCurrentEntitlements()
+        // Questions don't wait for each other: one that is never answered
+        // would hold up every later one. An older answer never replaces a
+        // newer one, such as one from before a purchase or a refund.
+        asked += 1
+        let question = asked
+        let answer = await answerInTime()
+        guard question > published else { return }
+        guard let answer else {
+            // Silence is not a no. What ran out since then still ends.
+            OrbitDiagnostics.shared.recordPurchaseFailure(operation: "entitlements_timeout")
+            if let lastAnswer { publish(lastAnswer, isNew: false) }
+            return
         }
-        entitlementRefreshTask = task
-        await task.value
+        published = question
+        lastAnswer = answer
+        publish(answer, isNew: true)
+    }
+
+    private func everythingOwned() async -> [OwnedPurchase] {
+        let before = lastAnswer ?? []
+        var answer = await owned()
+        // Something that was owned a moment ago and simply isn't listed: Apple
+        // is asked about it by name, so a gap in the list doesn't end Pro.
+        let listed = Set(answer.map(\.productID))
+        for old in before where !listed.contains(old.productID) && ProAccess([old], at: .now).isPro {
+            if let still = await latest(old.productID) { answer.append(still) }
+        }
+        return answer
+    }
+
+    private func answerInTime() async -> [OwnedPurchase]? {
+        let question = Task { await everythingOwned() }
+        return await withCheckedContinuation { continuation in
+            var waiting: CheckedContinuation<[OwnedPurchase]?, Never>? = continuation
+            let limit = Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(answerLimit)) } catch { return }
+                question.cancel()
+                waiting?.resume(returning: nil)
+                waiting = nil
+            }
+            Task { @MainActor in
+                let answer = await question.value
+                limit.cancel()
+                waiting?.resume(returning: answer)
+                waiting = nil
+            }
+        }
     }
 
     /// Keeps a purchase Apple just verified until Apple lists it itself.
     func bought(_ purchase: OwnedPurchase) async {
         justBought = purchase
+        // Apple signed it. The customer doesn't wait for the full list.
+        publish(lastAnswer ?? [], isNew: false)
         await refreshEntitlements()
     }
 
-    private func readCurrentEntitlements() async {
+    private func publish(_ answer: [OwnedPurchase], isNew: Bool) {
         let wasPremium = isPremium
         let wasResolved = entitlementsResolved
-        var purchases = await owned()
+        var purchases = answer
         if let justBought {
-            if purchases.contains(where: { $0.productID == justBought.productID }) {
+            if isNew, purchases.contains(where: { $0.productID == justBought.productID }) {
                 self.justBought = nil
             } else {
                 purchases.append(justBought)
@@ -2083,6 +2148,12 @@ final class PurchaseManager {
             purchases.append(await purchase(transaction, besidesLifetime: hasLifetime))
         }
         return purchases
+    }
+
+    private static func latestPurchase(of productID: String) async -> OwnedPurchase? {
+        guard let result = await Transaction.latest(for: productID),
+              let transaction = try? verified(result) else { return nil }
+        return await purchase(transaction)
     }
 
     private static func purchase(
@@ -2609,6 +2680,19 @@ final class AppModel {
     @ObservationIgnored var checkAddress: @Sendable (String, UInt16) async -> TVAddressAnswer = {
         await LocalTCPProbe.answer(host: $0, port: $1, timeout: 0.8)
     }
+    /// Asks a TV who it is: at a new address, anywhere, or before choosing it.
+    @ObservationIgnored var identifySaved: @MainActor (TVDevice, String) async -> TVDevice? = {
+        await TVReconnectDiscovery.identify(candidate: $0, expectedID: $1)
+    }
+    @ObservationIgnored var findMoved: @MainActor (TVDevice, String) async -> TVDevice? = {
+        await TVReconnectDiscovery.find(saved: $0, expectedID: $1)
+    }
+    @ObservationIgnored var identifyNew: @MainActor (TVDevice) async -> TVDevice? = {
+        await TVReconnectDiscovery.identify($0)
+    }
+    @ObservationIgnored var wake: @Sendable ([String]) async -> TVWakeResult = {
+        await TVWakeOnLAN.shared.wake(addresses: $0)
+    }
     @ObservationIgnored private var requestedWakeDeviceID: String?
     /// The TV that is asking its viewer to allow Orbit, though it was paired.
     private var approvalPromptDeviceID: String?
@@ -2629,7 +2713,19 @@ final class AppModel {
     @ObservationIgnored private let shortcutSession = TVShortcutSession()
 
     /// The app and its shortcuts share one model, whichever starts first.
-    static let shared = AppModel()
+    static let shared: AppModel = {
+        #if DEBUG
+        // Tests start the app itself, too. It must not reach for the real App
+        // Store: the test store only works when it is the first one asked.
+        if isUnderTest { return AppModel(purchases: PurchaseManager(owned: { [] })) }
+        #endif
+        return AppModel()
+    }()
+
+    #if DEBUG
+    nonisolated static let isUnderTest = ["XCTestConfigurationFilePath", "XCTestBundlePath"]
+        .contains { ProcessInfo.processInfo.environment[$0] != nil }
+    #endif
     @ObservationIgnored private var nativeHoldGestures: [UUID: RemoteCommand] = [:]
     /// A press held longer than this has lost its finger. No list or volume
     /// takes that long, and nothing may repeat forever.
@@ -2929,7 +3025,7 @@ final class AppModel {
             expectedIdentity(for: $0) != nil && deviceStore.matchesStoredDevice(device, id: $0.id)
         }), saved.host != device.host,
            let expected = expectedIdentity(for: saved) {
-            let identified = await TVReconnectDiscovery.identify(candidate: device, expectedID: expected)
+            let identified = await identifySaved(device, expected)
             guard !Task.isCancelled, isForeground, selectionRequest == request else { return false }
             if let identified {
                 deviceStore.updateVerifiedEndpoint(savedID: saved.id, candidate: identified)
@@ -2952,52 +3048,7 @@ final class AppModel {
             return select(device)
         }
 
-        let identified: TVDevice?
-
-        switch device.platform {
-        case .samsung:
-            identified =
-                try? await SamsungTizenAdapter(
-                    device: device
-                ).identify()
-
-        case .androidTV:
-            identified =
-                try? await AndroidTVAdapter(
-                    device: device
-                ).identifyForSelection()
-
-        case .lgWebOS:
-            identified =
-                try? await LGWebOSAdapter(
-                    device: device
-                ).identify()
-
-        case .vestel:
-            identified = try? await VestelTVAdapter(device: device).identify()
-        case .panasonic:
-            identified = try? await PanasonicVieraAdapter(device: device).identify()
-        case .philips:
-            let probe = PhilipsJointSpaceV1Adapter(device: device)
-            identified = try? await probe.identify()
-            await probe.disconnect()
-        case .vizio:
-            let probe = VizioSmartCastAdapter(device: device)
-            identified = try? await probe.identify()
-            await probe.disconnect()
-
-        #if DEBUG
-        case .roku:
-            identified =
-                try? await RokuAdapter(
-                    device: device
-                ).identify()
-        #endif
-
-        default:
-            identified = nil
-        }
-
+        let identified = await identifyNew(device)
         guard !Task.isCancelled, isForeground, selectionRequest == request else { return false }
         if let identified {
             guard identified.id == freeID ||
@@ -3558,7 +3609,7 @@ final class AppModel {
                     self.requestedWakeDeviceID = nil
                     if self.networkAvailable != false,
                        self.shouldAttemptWake(error: error, device: device) {
-                        let result = await TVWakeOnLAN.shared.wake(addresses: device.wakeAddresses)
+                        let result = await self.wake(device.wakeAddresses)
                         guard self.ownsSession(adapter, epoch: epoch),
                               self.currentDevice?.id == deviceID else { return }
                         switch result {
@@ -3580,7 +3631,7 @@ final class AppModel {
                    self.deviceStore.devices.contains(where: { $0.id == deviceID }),
                    self.networkAvailable != false,
                    self.shouldSearchForEndpoint(error: error, deviceID: deviceID) {
-                    if let recovered = await TVReconnectDiscovery.find(saved: device, expectedID: expected),
+                    if let recovered = await findMoved(device, expected),
                        self.ownsSession(adapter, epoch: epoch),
                        self.currentDevice?.id == deviceID,
                        self.deviceStore.updateVerifiedEndpoint(savedID: deviceID, candidate: recovered) {

@@ -341,6 +341,7 @@ jobs:
           echo "Using $ORBIT_SIM_DEVICE ($ORBIT_SIM_RUNTIME): $SIMULATOR_ID"
 
       - name: Build Orbit for testing
+        id: tests
         run: >
           xcodebuild
           -project Orbit.xcodeproj
@@ -352,6 +353,7 @@ jobs:
           DEVELOPMENT_TEAM=
           build-for-testing
 
+      # No network, no App Store: these give the same answer every time.
       - name: Run Orbit unit tests
         run: >
           xcodebuild
@@ -365,7 +367,39 @@ jobs:
           -test-timeouts-enabled YES
           -default-test-execution-time-allowance 60
           -maximum-test-execution-time-allowance 60
+          -resultBundlePath "$RUNNER_TEMP/results/unit.xcresult"
+          -skip-testing:OrbitTests/StoreKitFlowTests
           test-without-building
+
+      # Apple's test store only works when it is the first store an app talks
+      # to, so these get an app of their own. Each step inside has its own
+      # shorter limit, which says what hung before this one ends the test.
+      - name: Run Orbit purchase tests
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        run: >
+          xcodebuild
+          -project Orbit.xcodeproj
+          -scheme Orbit
+          -configuration Debug
+          -destination "platform=iOS Simulator,id=$SIMULATOR_ID"
+          CODE_SIGN_IDENTITY=-
+          CODE_SIGN_STYLE=Manual
+          DEVELOPMENT_TEAM=
+          -test-timeouts-enabled YES
+          -default-test-execution-time-allowance 120
+          -maximum-test-execution-time-allowance 120
+          -resultBundlePath "$RUNNER_TEMP/results/purchases.xcresult"
+          -only-testing:OrbitTests/StoreKitFlowTests
+          test-without-building
+
+      - name: Keep the test results of a failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Build Orbit Release
         run: >

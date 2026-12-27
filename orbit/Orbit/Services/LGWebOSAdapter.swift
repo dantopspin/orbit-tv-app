@@ -25,7 +25,9 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     private var transport: JSONWebSocketTransport?
     private var connectionGeneration = 0
     private var pointerSession: URLSession?
-    private var pointerTask: URLSessionWebSocketTask?
+    private var pointerTask: (any JSONWebSocketChannel)?
+    /// For tests, which bring their own arrow-key connection.
+    var makePointer: ((URL) -> any JSONWebSocketChannel)?
     private var pointerReaderTask: Task<Void, Never>?
     private var pointerPingTask: Task<Void, Never>?
     private var requestCounter = 0
@@ -642,27 +644,22 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             throw TVControlError.invalidResponse
         }
 
-        let configuration =
-            URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 60
-        configuration.timeoutIntervalForResource = 0
-        configuration.waitsForConnectivity = false
-
-        let session = URLSession(
-            configuration: configuration,
-            delegate:
-                url.scheme == "wss"
-                ? trustDelegate
-                : nil,
-            delegateQueue: nil
-        )
-
-        pointerSession = session
-
-        let task = session.webSocketTask(
-            with: url
-        )
-        task.maximumMessageSize = TVMessageLimit.pointer
+        let task: any JSONWebSocketChannel
+        if let makePointer {
+            task = makePointer(url)
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 60
+            configuration.timeoutIntervalForResource = 0
+            configuration.waitsForConnectivity = false
+            let session = URLSession(
+                configuration: configuration,
+                delegate: url.scheme == "wss" ? trustDelegate : nil,
+                delegateQueue: nil
+            )
+            pointerSession = session
+            task = URLSessionJSONWebSocketChannel(task: session.webSocketTask(with: url), atMost: TVMessageLimit.pointer)
+        }
         pointerTask = task
         task.resume()
 
@@ -725,7 +722,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     }
 
     private func sendPing(
-        on task: URLSessionWebSocketTask
+        on task: any JSONWebSocketChannel
     ) async throws {
         let gate = AdapterCallbackGate<Void>()
         try await gate.wait {

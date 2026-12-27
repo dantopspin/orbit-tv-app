@@ -89,7 +89,7 @@ final class DiscoveryServiceScanTests: XCTestCase {
         _ searches: [OpenSearch],
         broadcasts: @escaping @Sendable (@escaping @Sendable (SSDPResponse) -> Void) async -> Bool = { _ in true }
     ) -> DiscoveryService {
-        var sources = DiscoverySources()
+        var sources = DiscoverySources.offline
         sources.broadcasts = broadcasts
         sources.services = searches.map { search in { search.stream } }
         sources.savedTV = { _ in nil }
@@ -122,14 +122,14 @@ final class DiscoveryServiceScanTests: XCTestCase {
     }
 
     func testAnAddressIsNotBlamedWhileLocalNetworkIsOff() async {
-        var sources = DiscoverySources()
+        var sources = DiscoverySources.offline
         sources.isReachable = { _, _, _ in false }
         sources.vestelAddress = { _ in nil }
         sources.panasonicAddress = { _ in nil }
         sources.isDenied = { true }
         let discovery = DiscoveryService(sources: sources)
         // Nothing listens here, so the brands without a stand-in fail at once.
-        let device = await discovery.addManualTV(host: "169.254.255.254")
+        let device = await discovery.addManualTV(host: "192.168.77.77")
 
         XCTAssertNil(device)
         XCTAssertTrue(discovery.localNetworkDenied)
@@ -201,7 +201,7 @@ final class ManualAddressTests: XCTestCase {
 
     private func service(_ log: PortLog, answers: @escaping @Sendable ([UInt16], TimeInterval) -> Bool,
                          identified: TVDevice?) -> DiscoveryService {
-        var sources = DiscoverySources()
+        var sources = DiscoverySources.offline
         sources.isReachable = { _, ports, timeout in
             log.add(ports, timeout)
             return answers(ports, timeout)

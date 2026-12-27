@@ -136,6 +136,7 @@ final class LGCodePairingTests: XCTestCase {
             self?.channels.append(channel)
             return JSONWebSocketTransport(channel: channel)
         }
+        adapter.makePointer = { _ in FaultyChannel() }
         self.adapter = adapter
     }
 

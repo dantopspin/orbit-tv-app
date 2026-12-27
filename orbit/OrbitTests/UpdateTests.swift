@@ -49,7 +49,7 @@ final class UpdateTests: XCTestCase {
         KeychainStore.prepareForCurrentInstall { clearedKeys = true }
         XCTAssertFalse(clearedKeys, "An update must not remove saved pairing keys")
 
-        let model = AppModel(purchases: PurchaseManager(owned: { [] }))
+        let model = AppModel.offline()
         XCTAssertEqual(model.deviceStore.devices.map(\.id), [samsungID, boxID])
         XCTAssertEqual(model.deviceStore.devices.map(\.name), ["Living Room TV", "X96Q"])
         XCTAssertEqual(model.currentDevice?.roomName, "Living Room")
@@ -70,7 +70,7 @@ final class UpdateTests: XCTestCase {
         writeOldRecords()
         UserDefaults.standard.removeObject(forKey: "orbit.lastConnectedAt")
         UserDefaults.standard.set(boxID, forKey: "orbit.freeDeviceID")
-        let model = AppModel(purchases: PurchaseManager(owned: { [] }))
+        let model = AppModel.offline()
         let other = try XCTUnwrap(model.deviceStore.devices.first { $0.id == samsungID })
         XCTAssertFalse(model.canChoose(other))
     }

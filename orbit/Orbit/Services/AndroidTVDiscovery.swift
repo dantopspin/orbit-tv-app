@@ -615,6 +615,32 @@ enum VizioBonjourScanner {
 /// A narrow, read-only scan for the current saved TV. The normal
 /// discovery UI and Free/Pro selection flow remain separate.
 enum TVReconnectDiscovery {
+    /// Asks a TV that isn't saved yet who it is.
+    @MainActor
+    static func identify(_ device: TVDevice) async -> TVDevice? {
+        switch device.platform {
+        case .samsung: return try? await SamsungTizenAdapter(device: device).identify()
+        case .androidTV: return try? await AndroidTVAdapter(device: device).identifyForSelection()
+        case .lgWebOS: return try? await LGWebOSAdapter(device: device).identify()
+        case .vestel: return try? await VestelTVAdapter(device: device).identify()
+        case .panasonic: return try? await PanasonicVieraAdapter(device: device).identify()
+        case .philips:
+            let probe = PhilipsJointSpaceV1Adapter(device: device)
+            let identified = try? await probe.identify()
+            await probe.disconnect()
+            return identified
+        case .vizio:
+            let probe = VizioSmartCastAdapter(device: device)
+            let identified = try? await probe.identify()
+            await probe.disconnect()
+            return identified
+        #if DEBUG
+        case .roku: return try? await RokuAdapter(device: device).identify()
+        #endif
+        default: return nil
+        }
+    }
+
     @MainActor
     static func identify(candidate: TVDevice, expectedID: String) async -> TVDevice? {
         guard !Task.isCancelled else { return nil }

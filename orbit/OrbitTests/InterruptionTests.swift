@@ -86,7 +86,7 @@ final class InterruptionTests: XCTestCase {
         store.owned = owning
         UserDefaults.standard.set(first.id, forKey: AppSettings.Keys.freeDeviceID)
         let store = store!
-        model = AppModel(purchases: PurchaseManager(owned: { await store.answer() }))
+        model = AppModel.offline { await store.answer() }
         model.checkAddress = { _, _ in .silent }
         model.makeAdapter = { [unowned self] device, _ in
             let tv = PretendTV(device)
@@ -108,6 +108,63 @@ final class InterruptionTests: XCTestCase {
     }
 
     // MARK: Purchases
+
+    func testAStoreThatNeverAnswersHoldsNobodyUp() async {
+        let store = PretendStore()
+        store.owned = [lifetime]
+        let purchases = PurchaseManager(answerLimit: 0.05, owned: { await store.answer() })
+        await purchases.refreshEntitlements()
+        XCTAssertTrue(purchases.hasLifetime)
+
+        store.isSlow = true
+        store.owned = []
+        await purchases.refreshEntitlements()
+        XCTAssertTrue(purchases.hasLifetime, "Silence isn't a refund")
+        store.isSlow = false
+        await purchases.refreshEntitlements()
+        XCTAssertFalse(purchases.isPremium, "The real answer counts")
+    }
+
+    func testAnOlderAnswerNeverReplacesANewerOne() async {
+        var waiting: [CheckedContinuation<[OwnedPurchase], Never>] = []
+        let purchases = PurchaseManager(owned: { await withCheckedContinuation { waiting.append($0) } })
+        let before = Task { await purchases.refreshEntitlements() }
+        await eventually("The first question") { waiting.count == 1 }
+        let after = Task { await purchases.refreshEntitlements() }
+        await eventually("The second question") { waiting.count == 2 }
+
+        waiting[1].resume(returning: [lifetime])
+        await after.value
+        XCTAssertTrue(purchases.hasLifetime)
+        waiting[0].resume(returning: [])
+        await before.value
+        XCTAssertTrue(purchases.hasLifetime)
+    }
+
+    func testAGapInTheListKeepsProButARefundEndsIt() async {
+        var listed = [lifetime], byName: OwnedPurchase? = lifetime
+        let purchases = PurchaseManager(latest: { _ in byName }, owned: { listed })
+        await purchases.refreshEntitlements()
+        listed = []
+        await purchases.refreshEntitlements()
+        XCTAssertTrue(purchases.hasLifetime)
+
+        byName?.isRevoked = true
+        await purchases.refreshEntitlements()
+        XCTAssertFalse(purchases.isPremium)
+    }
+
+    func testABoughtPlanCountsAtOnceEvenWhenTheListIsOldAndSlow() async {
+        let store = PretendStore()
+        store.owned = [OwnedPurchase(productID: "orbit.weekly", expires: .now - 60)]
+        let purchases = PurchaseManager(answerLimit: 0.05, owned: { await store.answer() })
+        await purchases.refreshEntitlements()
+        XCTAssertFalse(purchases.isPremium)
+        store.isSlow = true
+        await purchases.bought(OwnedPurchase(productID: "orbit.weekly", expires: .now + 3600))
+        XCTAssertEqual(purchases.activeProductID, "orbit.weekly")
+        store.isSlow = false
+    }
 
     func testASubscriptionThatEndsWhileOrbitIsOpenEndsPro() async {
         await start(owning: [OwnedPurchase(productID: "orbit.weekly", expires: .now + 0.4)], on: second)
