@@ -85,6 +85,24 @@ enum JointSpaceV1Wire {
         }.sorted { $0.id < $1.id }
     }
 
+    /// The number as the TV shows it. One outside its own scale is nonsense.
+    static func sound(_ data: Data) -> (volume: Int, muted: Bool)? {
+        guard data.count <= 4096,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let current = root["current"] as? Int, let muted = root["muted"] as? Bool else { return nil }
+        let lowest = root["min"] as? Int ?? 0
+        let highest = root["max"] as? Int ?? 100
+        guard lowest <= highest, (lowest...highest).contains(current) else { return nil }
+        return (current, muted)
+    }
+
+    static func currentSource(_ data: Data) -> String? {
+        guard data.count <= 4096,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = root["id"] as? String, !id.isEmpty, id.utf8.count <= 64 else { return nil }
+        return id
+    }
+
     // Older public v1 endpoints acknowledge writes with an empty JSON
     // object or literal “Ok”. A generic HTML portal page isn't an ack.
     static func validateAcknowledgement(_ data: Data) throws {
@@ -195,6 +213,21 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
         try JointSpaceV1Wire.validateAcknowledgement(await request("input/key", body: ["key": key]))
     }
 
+    var delivery: TVDelivery { .acknowledged }
+
+    /// Says nothing about power: a TV on standby may answer or not.
+    func readState() async -> TVLiveState? {
+        guard connected, (try? await verifyConnectedIdentity()) != nil else { return nil }
+        let epoch = generation
+        var state = TVLiveState()
+        if let sound = (try? await request("audio/volume")).flatMap(JointSpaceV1Wire.sound) {
+            state.volume = sound.volume
+            state.muted = sound.muted
+        }
+        state.inputID = (try? await request("sources/current")).flatMap(JointSpaceV1Wire.currentSource)
+        return generation == epoch ? state : nil
+    }
+
     func send(text: String) async throws { throw TVControlError.unsupported }
     func apps() async throws -> [TVApp] { [] }
     func launch(app: TVApp) async throws { throw TVControlError.unsupported }
@@ -238,7 +271,7 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
         let epoch = generation
         try check(epoch)
         guard TVEndpointAddress.isPrivateIPv4(device.host),
-              ["system", "sources", "input/key", "sources/current"].contains(path),
+              ["system", "sources", "input/key", "sources/current", "audio/volume"].contains(path),
               let url = URL(string: "http://\(device.host):1925/1/\(path)") else {
             throw TVControlError.invalidResponse
         }

@@ -42,6 +42,10 @@ enum TVShortcutAction: Equatable {
         if case .press(.power, _) = self { true } else { false }
     }
 
+    var opensApp: Bool {
+        if case .open = self { true } else { false }
+    }
+
     /// Opening apps is Pro in the app, so it is here too.
     var proName: String? {
         if case .open = self { "Opening apps" } else { nil }
@@ -118,6 +122,11 @@ final class TVShortcutSession {
 
     /// Connected, but only in case another press follows.
     var isIdle: Bool { idleTask != nil }
+
+    /// A forgotten TV keeps no connection.
+    func close(for deviceID: String) async {
+        if link?.device.id == deviceID { await close() }
+    }
 
     func close() async {
         idleTask?.cancel()

@@ -11,6 +11,8 @@
 		7E5706010000000000000001 /* VestelTVAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5706020000000000000001 /* VestelTVAdapter.swift */; };
 		7E5705010000000000000001 /* VestelDescription.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5705020000000000000001 /* VestelDescription.swift */; };
 		7E57F1010000000000000001 /* PanasonicVieraAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F1020000000000000001 /* PanasonicVieraAdapter.swift */; };
+		7E57F4010000000000000001 /* AndroidTVVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F4020000000000000001 /* AndroidTVVoice.swift */; };
+		7E57F3010000000000000001 /* TVSoundReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F3020000000000000001 /* TVSoundReader.swift */; };
 		7E5708010000000000000001 /* SamsungApps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5708020000000000000001 /* SamsungApps.swift */; };
 		7E570A010000000000000001 /* TVShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570A020000000000000001 /* TVShortcuts.swift */; };
 		7E570C010000000000000001 /* LocalTVTrust.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570C020000000000000001 /* LocalTVTrust.swift */; };
@@ -35,6 +37,7 @@
 		7E5701010000000000000001 /* AndroidBoxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5701020000000000000001 /* AndroidBoxTests.swift */; };
 		7E5707010000000000000001 /* VestelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5707020000000000000001 /* VestelTests.swift */; };
 		7E57F2010000000000000001 /* EngineFaultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F2020000000000000001 /* EngineFaultTests.swift */; };
+		7E57F5010000000000000001 /* EngineStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F5020000000000000001 /* EngineStateTests.swift */; };
 		7E5709010000000000000001 /* SamsungAppsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5709020000000000000001 /* SamsungAppsTests.swift */; };
 		7E570B010000000000000001 /* TVShortcutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570B020000000000000001 /* TVShortcutTests.swift */; };
 		7E570E010000000000000001 /* SwipeAndTrustTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570E020000000000000001 /* SwipeAndTrustTests.swift */; };
@@ -44,6 +47,7 @@
 		8A80902EB8F7C8A2FC199449 /* TVServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C41EFDB57B45D7A3E35C7BE /* TVServices.swift */; };
 		9426581CF18434442C0CCB41 /* OrbitCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6866C3C0EEEF54F436AFA877 /* OrbitCore.swift */; };
 		7E570D010000000000000001 /* SwipeSteps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570D020000000000000001 /* SwipeSteps.swift */; };
+		7E57F6010000000000000001 /* TVKnownState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F6020000000000000001 /* TVKnownState.swift */; };
 		A1B2C3D4E5F60718293A4B5C /* SamsungTizenAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B6C /* SamsungTizenAdapter.swift */; };
 		A7D91F4E12B34010A0000001 /* AndroidTVIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7D91F4E12B34010A0000011 /* AndroidTVIdentity.swift */; };
 		7E5702010000000000000001 /* AndroidTVLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5702020000000000000001 /* AndroidTVLink.swift */; };
@@ -132,6 +136,8 @@
 		7E5706020000000000000001 /* VestelTVAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VestelTVAdapter.swift; sourceTree = "<group>"; };
 		7E5705020000000000000001 /* VestelDescription.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VestelDescription.swift; sourceTree = "<group>"; };
 		7E57F1020000000000000001 /* PanasonicVieraAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanasonicVieraAdapter.swift; sourceTree = "<group>"; };
+		7E57F4020000000000000001 /* AndroidTVVoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AndroidTVVoice.swift; sourceTree = "<group>"; };
+		7E57F3020000000000000001 /* TVSoundReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVSoundReader.swift; sourceTree = "<group>"; };
 		7E5708020000000000000001 /* SamsungApps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SamsungApps.swift; sourceTree = "<group>"; };
 		7E570A020000000000000001 /* TVShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVShortcuts.swift; sourceTree = "<group>"; };
 		7E570C020000000000000001 /* LocalTVTrust.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalTVTrust.swift; sourceTree = "<group>"; };
@@ -149,6 +155,7 @@
 		7E5703020000000000000001 /* FewerAdsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FewerAdsView.swift; sourceTree = "<group>"; };
 		6866C3C0EEEF54F436AFA877 /* OrbitCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbitCore.swift; sourceTree = "<group>"; };
 		7E570D020000000000000001 /* SwipeSteps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeSteps.swift; sourceTree = "<group>"; };
+		7E57F6020000000000000001 /* TVKnownState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVKnownState.swift; sourceTree = "<group>"; };
 		7A4FF7F962C7F66B27D6CDC6 /* .gitignore */ = {isa = PBXFileReference; lastKnownFileType = text; path = .gitignore; sourceTree = "<group>"; };
 		7C41EFDB57B45D7A3E35C7BE /* TVServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVServices.swift; sourceTree = "<group>"; };
 		7E5700020000000000000001 /* OrbitCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbitCoreTests.swift; sourceTree = "<group>"; };
@@ -160,6 +167,7 @@
 		7E5701020000000000000001 /* AndroidBoxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AndroidBoxTests.swift; sourceTree = "<group>"; };
 		7E5707020000000000000001 /* VestelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VestelTests.swift; sourceTree = "<group>"; };
 		7E57F2020000000000000001 /* EngineFaultTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineFaultTests.swift; sourceTree = "<group>"; };
+		7E57F5020000000000000001 /* EngineStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineStateTests.swift; sourceTree = "<group>"; };
 		7E5709020000000000000001 /* SamsungAppsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SamsungAppsTests.swift; sourceTree = "<group>"; };
 		7E570B020000000000000001 /* TVShortcutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVShortcutTests.swift; sourceTree = "<group>"; };
 		7E570E020000000000000001 /* SwipeAndTrustTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeAndTrustTests.swift; sourceTree = "<group>"; };
@@ -257,6 +265,8 @@
 				7E5706020000000000000001 /* VestelTVAdapter.swift */,
 				7E5705020000000000000001 /* VestelDescription.swift */,
 				7E57F1020000000000000001 /* PanasonicVieraAdapter.swift */,
+				7E57F4020000000000000001 /* AndroidTVVoice.swift */,
+				7E57F3020000000000000001 /* TVSoundReader.swift */,
 				7E5708020000000000000001 /* SamsungApps.swift */,
 				7E570A020000000000000001 /* TVShortcuts.swift */,
 				7E57120E0000000000000001 /* OrbitCompanions.swift */,
@@ -273,6 +283,7 @@
 			children = (
 				6866C3C0EEEF54F436AFA877 /* OrbitCore.swift */,
 				7E570D020000000000000001 /* SwipeSteps.swift */,
+				7E57F6020000000000000001 /* TVKnownState.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -287,6 +298,7 @@
 				7E5701020000000000000001 /* AndroidBoxTests.swift */,
 				7E5707020000000000000001 /* VestelTests.swift */,
 				7E57F2020000000000000001 /* EngineFaultTests.swift */,
+				7E57F5020000000000000001 /* EngineStateTests.swift */,
 				7E5709020000000000000001 /* SamsungAppsTests.swift */,
 				7E570B020000000000000001 /* TVShortcutTests.swift */,
 				7E570E020000000000000001 /* SwipeAndTrustTests.swift */,
@@ -588,6 +600,7 @@
 				7E5701010000000000000001 /* AndroidBoxTests.swift in Sources */,
 				7E5707010000000000000001 /* VestelTests.swift in Sources */,
 				7E57F2010000000000000001 /* EngineFaultTests.swift in Sources */,
+				7E57F5010000000000000001 /* EngineStateTests.swift in Sources */,
 				7E5709010000000000000001 /* SamsungAppsTests.swift in Sources */,
 				7E570B010000000000000001 /* TVShortcutTests.swift in Sources */,
 				7E570E010000000000000001 /* SwipeAndTrustTests.swift in Sources */,
@@ -608,6 +621,7 @@
 				7E5712130000000000000001 /* TVWidgetIntents.swift in Sources */,
 				7E5712140000000000000001 /* OrbitCompanions.swift in Sources */,
 				7E570D010000000000000001 /* SwipeSteps.swift in Sources */,
+				7E57F6010000000000000001 /* TVKnownState.swift in Sources */,
 				B46191C88860464B549D4323 /* TVModels.swift in Sources */,
 				598AD026B35881C47DB1EC7A /* OrbitApp.swift in Sources */,
 				1ABA15102CACF94F435B33D3 /* RokuAdapter.swift in Sources */,
@@ -616,6 +630,8 @@
 				7E5706010000000000000001 /* VestelTVAdapter.swift in Sources */,
 				7E5705010000000000000001 /* VestelDescription.swift in Sources */,
 				7E57F1010000000000000001 /* PanasonicVieraAdapter.swift in Sources */,
+				7E57F4010000000000000001 /* AndroidTVVoice.swift in Sources */,
+				7E57F3010000000000000001 /* TVSoundReader.swift in Sources */,
 				7E5708010000000000000001 /* SamsungApps.swift in Sources */,
 				7E570A010000000000000001 /* TVShortcuts.swift in Sources */,
 				7E570C010000000000000001 /* LocalTVTrust.swift in Sources */,

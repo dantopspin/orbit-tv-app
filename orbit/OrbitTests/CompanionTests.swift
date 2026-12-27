@@ -128,7 +128,7 @@ final class StayingConnectedTests: XCTestCase {
 final class CompanionTests: XCTestCase {
     func testWatchMessagesSurviveTheTrip() {
         let app = OrbitSnapshot.App(id: "a\"|/ü", name: "Ünï")
-        for request in [WatchRequest.refresh, .press("volumeUp"), .open(app, tvID: "samsung-1")] {
+        for request in [WatchRequest.refresh, .press("volumeUp", tvID: "samsung-1"), .open(app, tvID: "samsung-1")] {
             XCTAssertEqual(WatchWire.decode(WatchRequest.self, from: WatchWire.encode(request)), request)
         }
         let reply = WatchReply(
@@ -194,8 +194,26 @@ final class CompanionTests: XCTestCase {
         XCTAssertEqual(other.message, "Open Orbit and connect to TV first.")
     }
 
-    /// The App Store turns the update down if these differ.
+    /// The version is set in one place for all three apps. A second one would
+    /// make them differ, whatever way the app is built.
+    func testTheVersionIsSetOnce() throws {
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Orbit.xcodeproj/project.pbxproj")
+        guard let text = try? String(contentsOf: project, encoding: .utf8) else {
+            throw XCTSkip("The project isn't next to these tests.")
+        }
+        for key in ["MARKETING_VERSION", "CURRENT_PROJECT_VERSION"] {
+            let values = text.components(separatedBy: .newlines).filter { $0.contains("\(key) = ") }
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            XCTAssertFalse(values.isEmpty)
+            XCTAssertEqual(Set(values).count, 1, "\(values)")
+        }
+    }
+
+    /// The App Store turns the update down if these differ. Only the finished
+    /// app can be checked. For a build without tests: check-package.sh.
     func testWidgetsAndWatchAppCarryTheAppsVersion() throws {
+        try XCTSkipUnless(Bundle.main.bundleIdentifier == "com.dantopspin.orbitremote", "These tests don't run inside Orbit.")
         let plugIns = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
         let inside = [
             plugIns.appendingPathComponent("OrbitWidgets.appex"),

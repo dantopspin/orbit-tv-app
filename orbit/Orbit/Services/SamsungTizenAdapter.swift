@@ -15,6 +15,8 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     private let eventEmitter = TVAdapterEventEmitter()
     /// Lets tests stand in for the TV without a network.
     var makeTransport: ((URL) -> JSONWebSocketTransport)?
+    var soundReader = TVSoundReader.samsung
+    private var openedApp: String?
 
     private var transport: JSONWebSocketTransport?
     private var connectionGeneration = 0
@@ -227,6 +229,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     func disconnect() async {
         connectionGeneration += 1
         knownApps = nil
+        openedApp = nil
         let oldTransport = transport
         transport = nil
         let held = pressed.drain()
@@ -313,6 +316,31 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     func launch(app: TVApp) async throws {
         guard transport != nil else { throw TVControlError.unreachable }
         try await appClient.launch(id: app.id)
+        openedApp = app.id
+    }
+
+    /// These TVs report nothing by themselves. Each question is optional:
+    /// some models have no answer to it.
+    func readState() async -> TVLiveState? {
+        guard transport != nil else { return nil }
+        let generation = connectionGeneration
+        guard let metadata = try? await fetchMetadata(),
+              connectionGeneration == generation,
+              // Another TV may have this address by now.
+              resolvedDevice(from: metadata).id == device.id else { return nil }
+        async let sound = soundReader.read(host: device.host)
+        async let app = visibleApp()
+        var state = TVLiveState()
+        (state.volume, state.muted) = await sound
+        state.foregroundAppID = await app
+        if metadata.powerState != nil { state.powerState = metadata.isPoweredOff ? .off : .connected }
+        return connectionGeneration == generation ? state : nil
+    }
+
+    /// The TV can't be asked what is open, only whether one app is.
+    private func visibleApp() async -> String? {
+        guard let openedApp, await appClient.isVisible(id: openedApp) else { return nil }
+        return openedApp
     }
 
     private var appClient: SamsungAppClient {

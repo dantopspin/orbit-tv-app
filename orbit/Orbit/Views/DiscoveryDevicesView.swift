@@ -1359,7 +1359,7 @@ private struct TVDetailsView: View {
 
     /// Only a TV Orbit knows for certain may be woken.
     private func canWake(_ device: TVDevice) -> Bool {
-        ![.vestel, .panasonic].contains(device.platform) && appModel.hasConnectedBefore(device.id) &&
+        device.platform != .panasonic && appModel.hasConnectedBefore(device.id) &&
             TVReconnectIdentity.expectedID(for: device) == device.id
     }
 

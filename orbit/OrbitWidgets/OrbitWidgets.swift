@@ -172,7 +172,7 @@ private struct WidgetKey: View {
     var body: some View {
         let hasButton = entry.snapshot.has(button)
 
-        Button(intent: TVWidgetPressIntent(button)) {
+        Button(intent: TVWidgetPressIntent(button, tvID: entry.snapshot.tvID)) {
             Image(systemName: symbol)
                 .font(.system(size: 19, weight: .semibold))
                 .modifier(KeyShape(isPower: isPower && hasButton))
@@ -240,7 +240,7 @@ private struct LockKey: View {
                 icon
             } else {
                 let hasButton = entry.snapshot.has(button)
-                Button(intent: TVWidgetPressIntent(button)) { icon }
+                Button(intent: TVWidgetPressIntent(button, tvID: entry.snapshot.tvID)) { icon }
                     .buttonStyle(.plain)
                     .disabled(!hasButton)
                     .opacity(hasButton ? 1 : 0.35)
@@ -290,7 +290,7 @@ private struct VolumeWidgetView: View {
     }
 
     private func key(_ button: String, _ symbol: String, _ label: String) -> some View {
-        Button(intent: TVWidgetPressIntent(button)) {
+        Button(intent: TVWidgetPressIntent(button, tvID: entry.snapshot.tvID)) {
             Image(systemName: symbol)
                 .font(.system(size: 18, weight: .semibold))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

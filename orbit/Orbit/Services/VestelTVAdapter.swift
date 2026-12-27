@@ -219,6 +219,8 @@ final class VestelTVAdapter: TVControlling {
         return try await withTaskCancellationHandler { try await sending.value } onCancel: { sending.cancel() }
     }
 
+    var delivery: TVDelivery { .acknowledged }
+
     func send(text: String) async throws { throw TVControlError.unsupported }
 
     /// Only the apps this TV says it has.

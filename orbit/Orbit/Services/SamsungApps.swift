@@ -109,6 +109,15 @@ struct SamsungAppClient: Sendable {
         }
     }
 
+    /// Whether the app is the one on screen.
+    func isVisible(id: String) async -> Bool {
+        guard let url = url(for: id),
+              let (data, response) = try? await session.data(for: URLRequest(url: url), atMost: 65_536),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let app = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return app["visible"] as? Bool == true
+    }
+
     private func ask(about id: String) async throws -> Answer {
         guard let url = url(for: id) else { return .notInstalled }
         do {

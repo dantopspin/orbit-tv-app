@@ -42,7 +42,7 @@ final class WatchRemote: NSObject {
         // TV would all arrive late.
         guard unanswered.count < 6 else { return }
         WKInterfaceDevice.current().play(.click)
-        send(.press(button))
+        send(.press(button, tvID: snapshot.tvID))
     }
 
     func playPause() {
@@ -79,7 +79,7 @@ final class WatchRemote: NSObject {
         }
         let id = UUID()
         unanswered.insert(id)
-        session.sendMessageData(WatchWire.encode(request)) { [weak self] data in
+        session.sendMessageData(WatchWire.encode(WatchEnvelope(id: id, request: request))) { [weak self] data in
             Task { @MainActor in self?.receive(WatchWire.decode(WatchReply.self, from: data), to: id) }
         } errorHandler: { [weak self] _ in
             Task { @MainActor in self?.giveUp(on: id) }
@@ -103,6 +103,7 @@ final class WatchRemote: NSObject {
         unanswered.remove(id)
         guard let reply else { return show(.other("Update Orbit on your iPhone.")) }
         keep(reply.snapshot)
+        if let isPlaying = reply.isPlaying { nextIsPlay = !isPlaying }
         switch reply.problem {
         case nil:
             problem = nil

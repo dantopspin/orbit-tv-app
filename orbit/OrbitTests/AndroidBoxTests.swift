@@ -26,6 +26,8 @@ final class FakeAndroidBox {
         /// Says that it can take text.
         var takesText = true
         var refusesApps = false
+        /// How the box reacts to the voice key.
+        var hears = true
     }
 
     var habits: Habits
@@ -33,6 +35,8 @@ final class FakeAndroidBox {
     private(set) var typed: [[UInt8]] = []
     private(set) var appsAsked = 0
     private(set) var pongs = 0
+    /// The voice messages that arrived: 30 start, 31 sound, 32 end.
+    private(set) var voice: [Int] = []
     private(set) var pairingsStarted = 0
     private(set) var remoteConnections = 0
     private(set) var remotePort: UInt16 = 0
@@ -165,7 +169,11 @@ final class FakeAndroidBox {
                     send(field([0x92, 0x03], volume), on: connection)
                 }
             case 0x4a: pongs += 1
-            case 0x52: keysPressed += 1
+            case 0x52:
+                keysPressed += 1
+                if message.dropFirst(2).first == 0x08, message.dropFirst(3).first == 84, habits.hears { startListening() }
+            case 0xf2, 0xfa: voice.append(message.first == 0xf2 ? 30 : 31)
+            case 0x82: voice.append(32)
             case 0xaa: typed.append(message)
             case 0xd2:
                 appsAsked += 1
@@ -175,6 +183,12 @@ final class FakeAndroidBox {
             default: break
             }
         }
+    }
+
+    /// Session 7, in field 30.
+    func startListening() {
+        guard let connection = connections.last else { return }
+        send(field([0xf2, 0x01], [0x08, 0x07]), on: connection)
     }
 
     // MARK: The pairing service
@@ -229,10 +243,19 @@ final class FakeAndroidBox {
         }
     }
 
-    private func read(_ connection: NWConnection, handle: @escaping @MainActor @Sendable ([UInt8]) -> Void) {
+    private func read(
+        _ connection: NWConnection, before: Int = 0, shift: Int = 0,
+        handle: @escaping @MainActor @Sendable ([UInt8]) -> Void
+    ) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] length, _, _, _ in
             MainActor.assumeIsolated {
-                guard let count = length?.first.map(Int.init), count > 0 else { return }
+                guard let byte = length?.first.map(Int.init), before + byte > 0 else { return }
+                // Long messages give their length in several steps of 7 bits.
+                let count = before + (byte & 0x7f) << shift
+                guard byte < 0x80 else {
+                    self?.read(connection, before: count, shift: shift + 7, handle: handle)
+                    return
+                }
                 connection.receive(minimumIncompleteLength: count, maximumLength: count) { [weak self] body, _, _, _ in
                     MainActor.assumeIsolated {
                         guard let body else { return }
@@ -417,6 +440,35 @@ final class AndroidBoxTests: XCTestCase {
             return
         }
         XCTFail("The loss was never reported")
+    }
+
+    // MARK: Voice
+
+    func testSpokenWordsReachTheBox() async throws {
+        try await start { $0.isPaired = true }
+        let adapter = makeAdapter()
+        _ = try await adapter.connect()
+        let voice = try await adapter.startVoice()
+        do {
+            _ = try await adapter.startVoice()
+            XCTFail("Two questions at once")
+        } catch {}
+        voice.send(Data(count: 9_000))
+        voice.send(Data(count: 500))
+        voice.finish()
+        try await eventually("The box didn't hear everything") { box.voice == [30, 31, 31, 32] }
+    }
+
+    func testABoxThatListensTooLateIsToldToStop() async throws {
+        try await start { $0.isPaired = true; $0.hears = false }
+        let adapter = makeAdapter()
+        _ = try await adapter.connect()
+        do {
+            _ = try await adapter.startVoice()
+            XCTFail("Nobody was listening")
+        } catch TVControlError.rejected {}
+        box.startListening()
+        try await eventually("The box was left listening") { box.voice == [32] }
     }
 
     // MARK: What the box reports

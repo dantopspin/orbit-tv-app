@@ -106,6 +106,23 @@ struct SmartCastEnvelope {
         return (Self.text(item["value"])?.lowercased(), hash)
     }
 
+    /// One setting, such as the volume or whether the TV is on.
+    func number(_ name: String) -> Int? {
+        Self.integer(items.first { ($0["cname"] as? String)?.lowercased() == name }?["value"])
+    }
+
+    func isOn(_ name: String) -> Bool? {
+        guard let value = items.first(where: { ($0["cname"] as? String)?.lowercased() == name })?["value"] else { return nil }
+        if let text = value as? String {
+            switch text.lowercased() {
+            case "on", "true", "1": return true
+            case "off", "false", "0": return false
+            default: return nil
+            }
+        }
+        return (value as? NSNumber)?.boolValue
+    }
+
     private static func text(_ value: Any?) -> String? {
         value as? String ?? (value as? [String: Any])?["name"] as? String
     }
@@ -168,7 +185,16 @@ enum SmartCastWire {
              .digit5, .digit6, .digit7, .digit8, .digit9:
             throw TVControlError.unsupported
         }
-        return ["KEYLIST": [["CODESET": code.0, "CODE": code.1, "ACTION": "KEYPRESS"]]]
+        return press(code.0, code.1)
+    }
+
+    /// Says "off" or "on" instead of "the other one", so a repeated press
+    /// can't undo the first.
+    static func power(isOn: Bool) -> [String: Any] { press(11, isOn ? 0 : 1) }
+    static func mute(isMuted: Bool) -> [String: Any] { press(5, isMuted ? 2 : 3) }
+
+    private static func press(_ set: Int, _ code: Int) -> [String: Any] {
+        ["KEYLIST": [["CODESET": set, "CODE": code, "ACTION": "KEYPRESS"]]]
     }
 }
 
@@ -286,7 +312,9 @@ final class VizioSmartCastAdapter: TVControlling {
             do {
                 _ = try await request("/menu_native/dynamic/tv_settings", token: saved.token)
                 credential = saved
-                return TVConnectionInfo(capabilities: device.capabilities)
+                return TVConnectionInfo(
+                    state: await isTVOn() == false ? .off : .connected, capabilities: device.capabilities
+                )
             } catch let error as TVControlError {
                 guard case .permissionDenied = error else { throw error }
                 // The identity and prior pin both matched; require a fresh
@@ -336,8 +364,44 @@ final class VizioSmartCastAdapter: TVControlling {
     }
 
     func send(_ command: RemoteCommand) async throws {
-        let key = try SmartCastWire.key(command)
+        var key = try SmartCastWire.key(command)
+        if command == .power, let isOn = await isTVOn() {
+            key = SmartCastWire.power(isOn: isOn)
+        } else if command == .mute, let isMuted = await isTVMuted() {
+            key = SmartCastWire.mute(isMuted: isMuted)
+        }
         _ = try await authorized { try await self.request("/key_command/", method: "PUT", body: key, token: $0) }
+    }
+
+    var delivery: TVDelivery { .acknowledged }
+
+    /// Each answer is optional. A refused one isn't a removed pairing.
+    func readState() async -> TVLiveState? {
+        guard let credential else { return nil }
+        let epoch = generation
+        var state = TVLiveState()
+        guard let isOn = await isTVOn() else { return nil }
+        state.powerState = isOn ? .connected : .off
+        if isOn {
+            state.volume = try? await request(Self.audioPath + "volume", token: credential.token).number("volume")
+            state.muted = await isTVMuted()
+            if let current = try? await request(Self.currentInputPath, token: credential.token).currentInput(),
+               let inputs = try? await request(Self.inputsPath, token: credential.token).inputs() {
+                state.inputID = inputs.first { $0.names.contains(current.name ?? "") }?.input.id
+            }
+        }
+        return generation == epoch ? state : nil
+    }
+
+    private static let audioPath = "/menu_native/dynamic/tv_settings/audio/"
+
+    private func isTVOn() async -> Bool? {
+        try? await request("/state/device/power_mode").isOn("power_mode")
+    }
+
+    private func isTVMuted() async -> Bool? {
+        guard let credential else { return nil }
+        return try? await request(Self.audioPath + "mute", token: credential.token).isOn("mute")
     }
 
     func send(text: String) async throws { throw TVControlError.unsupported }
@@ -357,12 +421,21 @@ final class VizioSmartCastAdapter: TVControlling {
         try await authorized { token in
             guard let target = try await self.request(Self.inputsPath, token: token).inputs()
                 .first(where: { $0.input.id == input.id }) else { throw TVControlError.unsupported }
-            let current = try await self.request(Self.currentInputPath, token: token).currentInput()
-            if let name = current.name, target.names.contains(name) { return }
-            _ = try await self.request(Self.currentInputPath, method: "PUT", body: [
-                "REQUEST": "MODIFY", "VALUE": target.input.id, "HASHVAL": current.hash
-            ], token: token)
+            do {
+                try await self.switchInput(to: target, token: token)
+            } catch TVControlError.rejected {
+                // The TV may have renewed the number in between.
+                try await self.switchInput(to: target, token: token)
+            }
         }
+    }
+
+    private func switchInput(to target: SmartCastInput, token: String) async throws {
+        let current = try await request(Self.currentInputPath, token: token).currentInput()
+        if let name = current.name, target.names.contains(name) { return }
+        _ = try await request(Self.currentInputPath, method: "PUT", body: [
+            "REQUEST": "MODIFY", "VALUE": target.input.id, "HASHVAL": current.hash
+        ], token: token)
     }
 
     private func authorized<Value>(_ work: (String) async throws -> Value) async throws -> Value {

@@ -64,6 +64,27 @@ final class SonyBraviaSupplement {
         return Identity(model: model, serial: serial, macAddress: mac)
     }
 
+    /// Whether the TV is on. Nil when it answers something else.
+    func isOn() async throws -> Bool? {
+        let result = try await request(method: "getPowerStatus")
+        switch (result.first as? [String: Any])?["status"] as? String {
+        case "active": return true
+        case "standby": return false
+        default: return nil
+        }
+    }
+
+    /// The speaker's volume. Many models ask for a key first, which this
+    /// probe never sends.
+    func sound() async throws -> (volume: Int, muted: Bool)? {
+        let result = try await request(method: "getVolumeInformation", service: "audio")
+        let outputs = result.first as? [[String: Any]] ?? []
+        let output = outputs.first { $0["target"] as? String == "speaker" } ?? outputs.first
+        guard let volume = output?["volume"] as? Int, let muted = output?["mute"] as? Bool,
+              (0...100).contains(volume) else { return nil }
+        return (volume, muted)
+    }
+
     /// Dynamic IRCC table only. No fallback or privileged IRCC writes.
     func remoteCodes() async throws -> [String: String] {
         let result = try await request(method: "getRemoteControllerInfo")
@@ -80,7 +101,7 @@ final class SonyBraviaSupplement {
         return mapped
     }
 
-    private func request(method: String) async throws -> [Any] {
+    private func request(method: String, service: String = "system") async throws -> [Any] {
         guard !closed, ownsAndroidSession(), !Task.isCancelled else { throw CancellationError() }
         // Reject rather than queue work for a potentially retired session.
         guard !busy else { throw TVControlError.unreachable }
@@ -88,7 +109,7 @@ final class SonyBraviaSupplement {
         defer { busy = false }
         requestID += 1
         let id = requestID
-        guard let url = URL(string: "http://\(host)/sony/system") else { throw TVControlError.invalidResponse }
+        guard let url = URL(string: "http://\(host)/sony/\(service)") else { throw TVControlError.invalidResponse }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

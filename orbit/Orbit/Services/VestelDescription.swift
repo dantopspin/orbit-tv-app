@@ -90,8 +90,8 @@ struct VestelTV: Equatable, Sendable {
     }
 
     var device: TVDevice {
-        // The hardware address stays out of `macAddresses`, which is for
-        // waking a TV. Orbit can't do that here.
+        // The hardware address is already in the ID, where
+        // `TVDevice.wakeAddresses` finds it.
         var capabilities: Set<TVCapability> = [
             .directionalNavigation, .touchpad, .volume, .mute, .channels, .playback, .inputSelection
         ]

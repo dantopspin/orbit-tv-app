@@ -364,7 +364,8 @@ actor TVWakeOnLAN {
         if let wifiBroadcast = Self.wifiBroadcast() { destinations.insert(wifiBroadcast) }
         var sent = false
         var denied = false
-        for packet in packets {
+        // Wi-Fi loses such messages, and nothing answers them.
+        for packet in packets + packets + packets {
             for address in destinations {
                 guard !Task.isCancelled else { return .cancelled }
                 var target = sockaddr_in()
