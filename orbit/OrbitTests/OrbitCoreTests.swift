@@ -1734,7 +1734,8 @@ final class CrossPlatformReconnectContractTests: XCTestCase {
             (.androidTV, "androidtv-" + String(repeating: "a", count: 32), "androidtv-" + String(repeating: "b", count: 32)),
             (.vizio, "vizio-" + String(repeating: "a", count: 64), "vizio-" + String(repeating: "b", count: 64)),
             (.philips, "philips-" + String(repeating: "a", count: 64), "philips-" + String(repeating: "b", count: 64)),
-            (.vestel, "vestel-486dbb010203", "vestel-486dbb010204")
+            (.vestel, "vestel-486dbb010203", "vestel-486dbb010204"),
+            (.panasonic, "panasonic-4d454930-0200-1000-8001-020304050607", "panasonic-4d454930-0200-1000-8001-020304050608")
         ]
         for (platform, sameID, otherID) in identities {
             let recovered = TVDevice(id: sameID, name: "TV", platform: platform, host: "192.168.1.42")

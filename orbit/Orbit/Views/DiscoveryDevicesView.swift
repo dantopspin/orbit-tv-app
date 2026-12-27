@@ -256,7 +256,7 @@ struct DiscoveryView: View {
                 OrbitFact(
                     symbol: .icon("info.circle"),
                     title: "In Beta",
-                    detail: "Vizio, older Philips, and Vestel-made TVs such as Daewoo"
+                    detail: "Vizio, older Philips and Panasonic, and Vestel-made TVs such as Daewoo"
                 )
                 OrbitFact(
                     symbol: .icon("xmark"),
@@ -1359,7 +1359,7 @@ private struct TVDetailsView: View {
 
     /// Only a TV Orbit knows for certain may be woken.
     private func canWake(_ device: TVDevice) -> Bool {
-        device.platform != .vestel && appModel.hasConnectedBefore(device.id) &&
+        ![.vestel, .panasonic].contains(device.platform) && appModel.hasConnectedBefore(device.id) &&
             TVReconnectIdentity.expectedID(for: device) == device.id
     }
 

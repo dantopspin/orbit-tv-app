@@ -459,6 +459,8 @@ final class DeviceStore {
             return 1925
         case .vestel:
             return 56_790
+        case .panasonic:
+            return PanasonicTV.port
         default:
             return nil
         }
@@ -514,7 +516,8 @@ final class DeviceStore {
             .roku: "roku-",
             .samsung: "samsung-",
             .lgWebOS: "lg-",
-            .fireTV: "firetv-"
+            .fireTV: "firetv-",
+            .panasonic: "panasonic-"
         ]
 
         guard let prefix = prefixes[platform],
@@ -574,6 +577,8 @@ final class DeviceStore {
             prefix = "philips"
         case .vestel:
             prefix = "vestel"
+        case .panasonic:
+            prefix = "panasonic"
         default:
             return false
         }
@@ -714,13 +719,13 @@ final class TVAdapterEventEmitter {
 protocol TVControlling: AnyObject {
     var device: TVDevice { get }
     var events: AsyncStream<TVAdapterEvent> { get }
+    /// What the TV has reported by itself so far. Empty when it reports nothing.
+    var liveState: TVLiveState { get }
 
     func connect() async throws -> TVConnectionInfo
     func disconnect() async
 
     func pairingRequirement() async throws -> TVPairingRequirement
-    /// What the TV has reported by itself so far. Empty when it reports nothing.
-    var liveState: TVLiveState { get }
     func pair(using response: TVPairingResponse) async throws
 
     func send(_ command: RemoteCommand) async throws
@@ -738,13 +743,13 @@ protocol TVControlling: AnyObject {
 }
 
 extension TVControlling {
+    var liveState: TVLiveState { TVLiveState() }
+
     var events: AsyncStream<TVAdapterEvent> {
         AsyncStream { continuation in
             continuation.finish()
         }
     }
-    var liveState: TVLiveState { TVLiveState() }
-
 
     func disconnect() async {}
 
@@ -814,7 +819,7 @@ enum TVPlatformAvailability {
 
         case .samsung, .lgWebOS, .androidTV: return true
         // Not tried on enough real TVs yet; Orbit says so before connecting.
-        case .vizio, .philips, .vestel: return true
+        case .vizio, .philips, .vestel, .panasonic: return true
         default: return false
         }
     }
@@ -842,6 +847,8 @@ enum TVAdapterFactory {
             return AndroidTVAdapter(device: device, expectedIdentity: expectedIdentity)
         case .vestel:
             return VestelTVAdapter(device: device, expectedIdentity: expectedIdentity)
+        case .panasonic:
+            return PanasonicVieraAdapter(device: device, expectedIdentity: expectedIdentity)
         case .philips:
             return PhilipsJointSpaceV1Adapter(device: device, expectedIdentity: expectedIdentity)
         case .vizio:
@@ -1033,7 +1040,7 @@ private enum LastReachedTVProbe {
     static func run(record: LastReachedTVRecord?) async -> TVDevice? {
         guard let record, let device = LastReachedTVStore.makeDevice(from: record) else { return nil }
         // SmartCast previews come from verified Bonjour/manual discovery, not a port-only saved hint.
-        guard ![.vizio, .philips, .vestel].contains(device.platform), await LastReachedTVStore.isReachable(record) else { return nil }
+        guard ![.vizio, .philips, .vestel, .panasonic].contains(device.platform), await LastReachedTVStore.isReachable(record) else { return nil }
         return device
     }
 
@@ -1151,6 +1158,10 @@ struct DiscoverySources: Sendable {
     /// Reads what a device says about itself, to recognise a Vestel TV.
     var vestelReply: @Sendable (SSDPResponse) async -> VestelTV? = { await VestelTVReader.read($0) }
     var vestelAddress: @Sendable (_ host: String) async -> VestelTV? = { await VestelTVReader.read(host: $0) }
+    var panasonicAddress: @Sendable (_ host: String) async -> TVDevice? = {
+        guard await LocalTCPProbe.isReachable(host: $0, port: UInt16(PanasonicTV.port), timeout: 1) else { return nil }
+        return await PanasonicReader.find(host: $0)
+    }
 }
 
 @MainActor
@@ -1195,7 +1206,7 @@ final class DiscoveryService {
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var searchEpoch = 0
     /// One look per device, so several replies don't ask the same TV twice.
-    @ObservationIgnored private var vestelLooks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var looks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var onDevicesUpdated:
         (([TVDevice]) -> Void)?
 
@@ -1209,7 +1220,7 @@ final class DiscoveryService {
         lastError = nil
         lastDiagnostics = nil
         sawNetworkResponders = false
-        cancelVestelLooks()
+        cancelLooks()
         devices = []
 
         found = DiscoveredTVList()
@@ -1239,7 +1250,7 @@ final class DiscoveryService {
             }
 
             let couldBroadcast = await broadcastSent
-            for look in self?.vestelLooks.values.map({ $0 }) ?? [] { await look.value }
+            for look in self?.looks.values.map({ $0 }) ?? [] { await look.value }
             self?.finishScan(couldBroadcast: couldBroadcast, epoch: epoch)
         }
     }
@@ -1252,28 +1263,35 @@ final class DiscoveryService {
         guard isCurrentScan(epoch) else { return }
         sawNetworkResponders = true
 
-        guard let device = device(from: response) else { return lookForVestel(response, epoch: epoch) }
+        guard let device = device(from: response) else { return lookCloser(response, epoch: epoch) }
         guard TVPlatformAvailability.isEnabled(device.platform) else { return }
         found.addBroadcast(device, response: response)
         showFoundDevices()
     }
 
-    private func lookForVestel(_ response: SSDPResponse, epoch: Int) {
-        guard VestelTVReader.isWorthReading(response), let host = response.location.host,
-              vestelLooks[host] == nil, vestelLooks.count < 8 else { return }
-        let read = sources.vestelReply
-        vestelLooks[host] = Task { [weak self] in
-            let tv = await read(response)
-            guard let self, let tv, isCurrentScan(epoch),
-                  !found.devices.contains(where: { $0.host == tv.host }) else { return }
-            found.addService(tv.device)
+    /// Vestel and Panasonic TVs are only recognised by what they say about
+    /// themselves.
+    private func lookCloser(_ response: SSDPResponse, epoch: Int) {
+        let mayBePanasonic = PanasonicReader.isWorthReading(response)
+        guard mayBePanasonic || VestelTVReader.isWorthReading(response),
+              let host = response.location.host else { return }
+        let key = "\(mayBePanasonic ? "panasonic" : "vestel")|\(host)"
+        guard looks[key] == nil, looks.count < 8 else { return }
+        let sources = sources
+        looks[key] = Task { [weak self] in
+            let device = mayBePanasonic
+                ? await sources.panasonicAddress(host)
+                : await sources.vestelReply(response)?.device
+            guard let self, let device, isCurrentScan(epoch),
+                  !found.devices.contains(where: { $0.host == device.host }) else { return }
+            found.addService(device)
             showFoundDevices()
         }
     }
 
-    private func cancelVestelLooks() {
-        vestelLooks.values.forEach { $0.cancel() }
-        vestelLooks = [:]
+    private func cancelLooks() {
+        looks.values.forEach { $0.cancel() }
+        looks = [:]
     }
 
     private func receive(_ device: TVDevice, epoch: Int) {
@@ -1315,7 +1333,7 @@ final class DiscoveryService {
         searchEpoch += 1
         scanTask?.cancel()
         scanTask = nil
-        cancelVestelLooks()
+        cancelLooks()
         isSearching = false
     }
 
@@ -1563,6 +1581,14 @@ final class DiscoveryService {
             devices.removeAll { $0.id == vestel.id }
             devices.append(vestel.device)
             return vestel.device
+        }
+        guard searchEpoch == epoch, !Task.isCancelled else { return nil }
+
+        if let panasonic = await sources.panasonicAddress(trimmed) {
+            guard searchEpoch == epoch, !Task.isCancelled else { return nil }
+            devices.removeAll { $0.id == panasonic.id }
+            devices.append(panasonic)
+            return panasonic
         }
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
 
@@ -2276,11 +2302,22 @@ final class RemoteCommandQueue {
         Set<RemoteCommand> = []
     private var generation = 0
     private var cancellations: [UUID: () -> Void] = [:]
+    private let now: () -> TimeInterval
 
+    /// A press the TV gets much later does something nobody asked for by then.
+    static let longestWait: TimeInterval = 4
+
+    init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.now = now
+    }
+
+    /// Drops the press if it is still waiting after `expiresAfter`. Releases
+    /// of held buttons never expire.
     @discardableResult
     func enqueue(
         command: RemoteCommand,
         coalescing: Bool,
+        expiresAfter: TimeInterval? = nil,
         _ operation: @escaping @MainActor () async -> Void
     ) -> Bool {
         // Only long-press repeat ticks are coalesced. Normal taps are kept,
@@ -2300,24 +2337,14 @@ final class RemoteCommandQueue {
 
         let previous = tail
         let currentGeneration = generation
+        let deadline = expiresAfter.map { now() + $0 }
 
         let id = UUID()
-    private let now: () -> TimeInterval
         let next = Task { @MainActor [weak self] in
-    /// A press the TV gets much later does something nobody asked for by then.
-    static let longestWait: TimeInterval = 4
-
-    init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        self.now = now
-    }
-
-    /// Drops the press if it is still waiting after `expiresAfter`. Releases
-    /// of held buttons never expire.
             if let previous {
                 await previous.value
             }
 
-        expiresAfter: TimeInterval? = nil,
             guard let self else { return }
 
             defer {
@@ -2336,8 +2363,8 @@ final class RemoteCommandQueue {
                     currentGeneration else {
                 return
             }
+            if let deadline, self.now() > deadline { return }
 
-        let deadline = expiresAfter.map { now() + $0 }
             await operation()
         }
 
@@ -2363,7 +2390,6 @@ final class RemoteCommandQueue {
             }
 
             guard !Task.isCancelled,
-            if let deadline, self.now() > deadline { return }
                   self.generation == currentGeneration else {
                 return .failure(CancellationError())
             }
@@ -2822,6 +2848,8 @@ final class AppModel {
 
         case .vestel:
             identified = try? await VestelTVAdapter(device: device).identify()
+        case .panasonic:
+            identified = try? await PanasonicVieraAdapter(device: device).identify()
         case .philips:
             let probe = PhilipsJointSpaceV1Adapter(device: device)
             identified = try? await probe.identify()
@@ -3664,7 +3692,9 @@ final class AppModel {
                   nativeHoldGestures[token] == nil else { return }
             let epoch = sessionEpoch
             nativeHoldGestures[token] = command
-            commandQueue.enqueue(command: command, coalescing: false) { [weak self, adapter] in
+            commandQueue.enqueue(
+                command: command, coalescing: false, expiresAfter: RemoteCommandQueue.longestWait
+            ) { [weak self, adapter] in
                 guard let self, self.ownsSession(adapter, epoch: epoch),
                       self.nativeHoldGestures[token] == command else { return }
                 do {
@@ -3681,9 +3711,7 @@ final class AppModel {
             guard nativeHoldGestures.removeValue(forKey: token) == command,
                   let adapter else { return }
             let epoch = sessionEpoch
-            commandQueue.enqueue(
-                command: command, coalescing: false, expiresAfter: RemoteCommandQueue.longestWait
-            ) { [weak self, adapter] in
+            commandQueue.enqueue(command: command, coalescing: false) { [weak self, adapter] in
                 guard let self, self.ownsSession(adapter, epoch: epoch) else { return }
                 // Release isn't gated by connectionState, because the TV
                 // could have received Press immediately before a drop.

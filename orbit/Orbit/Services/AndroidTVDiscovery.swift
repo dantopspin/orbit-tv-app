@@ -552,6 +552,9 @@ enum TVReconnectDiscovery {
         case .vestel:
             probe.id = "vestel-\(candidate.host)"
             identified = try? await VestelTVAdapter(device: probe, expectedIdentity: expectedID).identify()
+        case .panasonic:
+            probe.id = "panasonic-\(candidate.host)"
+            identified = try? await PanasonicVieraAdapter(device: probe, expectedIdentity: expectedID).identify()
         case .vizio:
             probe.id = "vizio-\(candidate.host)"
             let adapter = VizioSmartCastAdapter(device: probe, expectedIdentity: expectedID)
@@ -588,6 +591,22 @@ enum TVReconnectDiscovery {
                 for await reply in replies where VestelTVReader.isWorthReading(reply) {
                     guard let host = reply.location.host, checked.insert(host).inserted else { continue }
                     if let tv = await VestelTVReader.read(reply) { report(tv.device) }
+                }
+                await search
+            })
+        case .panasonic:
+            return await TVDiscoveryStream.first(where: {
+                TVReconnectIdentity.matches(expectedID: expectedID, platform: .panasonic, candidate: $0)
+            }, from: { report in
+                let (replies, continuation) = AsyncStream<SSDPResponse>.makeStream()
+                async let search: Void = {
+                    _ = await SSDPScanner.scan(timeout: 3) { continuation.yield($0) }
+                    continuation.finish()
+                }()
+                var checked: Set<String> = [saved.host]
+                for await reply in replies where PanasonicReader.isWorthReading(reply) {
+                    guard let host = reply.location.host, checked.insert(host).inserted else { continue }
+                    if let device = await PanasonicReader.find(host: host) { report(device) }
                 }
                 await search
             })

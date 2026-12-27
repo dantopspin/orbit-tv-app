@@ -10,6 +10,7 @@ enum TVPlatform: String, Codable, CaseIterable, Hashable, Sendable {
     case vizio
     case philips
     case vestel
+    case panasonic
     case unknown
 
     var displayName: String {
@@ -23,6 +24,7 @@ enum TVPlatform: String, Codable, CaseIterable, Hashable, Sendable {
         case .vizio: return "Vizio"
         case .philips: return "Philips"
         case .vestel: return "Vestel"
+        case .panasonic: return "Panasonic"
         case .unknown: return "Smart TV"
         }
     }
@@ -30,7 +32,7 @@ enum TVPlatform: String, Codable, CaseIterable, Hashable, Sendable {
     /// Support is new, so Orbit says so before connecting.
     var isBeta: Bool {
         switch self {
-        case .vizio, .philips, .vestel: true
+        case .vizio, .philips, .vestel, .panasonic: true
         default: false
         }
     }
@@ -67,7 +69,7 @@ extension TVPlatform {
     /// would appear later than the keys next to it and move them.
     var hasMoreButtons: Bool {
         switch self {
-        case .samsung, .lgWebOS, .androidTV: true
+        case .samsung, .lgWebOS, .androidTV, .panasonic: true
         default: false
         }
     }
@@ -386,6 +388,7 @@ enum TVReconnectIdentity {
         case .vizio: prefix = "vizio-"
         case .philips: prefix = "philips-"
         case .vestel: prefix = "vestel-"
+        case .panasonic: prefix = "panasonic-"
         default: return nil
         }
         guard device.id.hasPrefix(prefix) else { return nil }

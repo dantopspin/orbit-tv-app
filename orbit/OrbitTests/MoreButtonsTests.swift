@@ -35,7 +35,7 @@ final class MoreButtonsTests: XCTestCase {
     func testOnlyTVsWithTheKeysShowMore() {
         XCTAssertEqual(
             Set(TVPlatform.allCases.filter(\.hasMoreButtons)),
-            [.samsung, .lgWebOS, .androidTV]
+            [.samsung, .lgWebOS, .androidTV, .panasonic]
         )
         XCTAssertThrowsError(try JointSpaceV1Wire.key(.digit1))
         XCTAssertThrowsError(try VestelWire.keyCode(.menu))
