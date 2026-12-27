@@ -10,7 +10,8 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     private static let restPort = 8001
     private static let securePort = 8002
 
-    private let restSession: URLSession
+    let restSession: URLSession
+    private let ownsRestSession: Bool
     private let trustDelegate: LocalTVTrust
     private let eventEmitter = TVAdapterEventEmitter()
     /// Lets tests stand in for the TV without a network.
@@ -54,6 +55,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         configuration.timeoutIntervalForResource = 4.0
         configuration.waitsForConnectivity = false
 
+        ownsRestSession = restSession == nil
         self.restSession = restSession ?? URLSession(
             configuration: configuration,
             delegate: SamsungMetadataRedirectDelegate(),
@@ -62,6 +64,12 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         self.trustDelegate = LocalTVTrust(
             host: device.host
         )
+    }
+
+    // iOS keeps a session, and everything it holds, until it is told that the
+    // session is over. Each search and each new connection makes one.
+    deinit {
+        if ownsRestSession { restSession.finishTasksAndInvalidate() }
     }
 
     func identify() async throws -> TVDevice {
@@ -101,7 +109,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         if let expectedIdentity {
             guard let stableID = metadata.stableID, !stableID.isEmpty,
                   identified.id == expectedIdentity else {
-                throw TVControlError.transport("The saved Samsung TV could not be verified at this address.")
+                throw TVControlError.otherDevice
             }
         }
         device = identified

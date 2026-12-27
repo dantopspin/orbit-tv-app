@@ -235,7 +235,7 @@ final class CommandPolicyTests: XCTestCase {
 // MARK: The app model against pretend TVs
 
 @MainActor
-private final class PretendTV: TVControlling {
+final class PretendTV: TVControlling {
     let device: TVDevice
     var info = TVConnectionInfo(
         state: .connected, capabilities: [.appLaunching, .inputSelection, .volume, .power, .nativePressRelease],

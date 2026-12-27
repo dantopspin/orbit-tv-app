@@ -93,6 +93,7 @@ final class DiscoveryServiceScanTests: XCTestCase {
         sources.broadcasts = broadcasts
         sources.services = searches.map { search in { search.stream } }
         sources.savedTV = { _ in nil }
+        sources.isDenied = { false }
         return DiscoveryService(sources: sources)
     }
 
@@ -152,6 +153,8 @@ final class DiscoveryServiceScanTests: XCTestCase {
         blocked.startScan()
         await wait("Finished") { !blocked.isSearching }
         XCTAssertTrue(blocked.automaticSearchLimited)
+        // That alone is no proof that Local Network is off.
+        XCTAssertFalse(blocked.localNetworkDenied)
 
         let search = OpenSearch()
         search.continuation.yield(tv("samsung-real", "10.0.0.1"))

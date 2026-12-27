@@ -37,7 +37,7 @@ final class StayingConnectedTests: XCTestCase {
         _ command: RemoteCommand, _ session: TVShortcutSession, on device: TVDevice? = nil, stays: Bool = true
     ) async throws {
         let device = device ?? self.device
-        try await session.run(.press(command, times: 1), on: device, staysConnected: stays) {
+        try await session.run(.press(command, times: 1), on: device, staysConnected: { stays }) {
             let tv = LinkedTV(device)
             made.append(tv)
             return tv

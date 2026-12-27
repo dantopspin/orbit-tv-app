@@ -258,7 +258,7 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
         let observed = try? JointSpaceV1Identity.parse(data)
         guard connected, observed?.id == device.id else {
             connected = false
-            throw TVControlError.transport("The saved Philips TV could not be verified at this address.")
+            throw TVControlError.otherDevice
         }
     }
 
@@ -282,7 +282,7 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         do {
-            let (data, response) = try await activeSession().data(for: request)
+            let (data, response) = try await activeSession().data(for: request, atMost: 64_000)
             try check(epoch)
             guard let http = response as? HTTPURLResponse, http.url == url,
                   data.count <= 64_000 else { throw TVControlError.invalidResponse }

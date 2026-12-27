@@ -80,7 +80,7 @@ final class TVShortcutSession {
     }
 
     func run(
-        _ action: TVShortcutAction, on device: TVDevice, staysConnected: Bool = false,
+        _ action: TVShortcutAction, on device: TVDevice, staysConnected: @MainActor () -> Bool = { false },
         makeAdapter: () -> TVControlling
     ) async throws {
         idleTask?.cancel()
@@ -111,7 +111,9 @@ final class TVShortcutSession {
         }
 
         // After Power the TV is in another state, so the next press looks again.
-        if staysConnected, !action.isPower {
+        // Asked only now: Orbit may have been opened meanwhile, and then the
+        // remote has its own connection.
+        if staysConnected(), !action.isPower {
             link?.lastUsed = .now
             closeWhenIdle()
         } else {
@@ -214,7 +216,7 @@ final class TVShortcutSession {
         case .permissionDenied: .notPaired(name)
         case .unsupported: .unsupported(name)
         case .rejected(_, let message): .refused(message ?? "\(name) didn’t accept that.")
-        case .unreachable, .transport, .invalidResponse: .unreachable(name)
+        case .unreachable, .transport, .otherDevice, .invalidResponse: .unreachable(name)
         }
     }
 }

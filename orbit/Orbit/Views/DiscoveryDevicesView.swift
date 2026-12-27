@@ -72,7 +72,7 @@ struct DiscoveryView: View {
             isSearching: discovery.isSearching,
             hasDevices: !discovery.devices.isEmpty,
             networkLikelyDenied:
-                discovery.automaticSearchLimited ||
+                discovery.localNetworkDenied ||
                 appModel.localNetworkAccessLikelyDenied,
             sawOtherDevices: discovery.sawNetworkResponders
         )

@@ -622,7 +622,7 @@ final class AndroidBoxTests: XCTestCase {
         do {
             _ = try await makeAdapter(id: other, expecting: other).connect()
             XCTFail("A different box was accepted")
-        } catch TVControlError.transport {}
+        } catch TVControlError.otherDevice {}
         XCTAssertEqual(box.pairingsStarted, 0)
     }
 }

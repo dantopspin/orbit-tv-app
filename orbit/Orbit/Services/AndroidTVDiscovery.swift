@@ -151,10 +151,20 @@ enum LocalTCPProbe {
             port: nwPort
         )
 
-        return await EndpointResolver.resolve(
-            endpoint: endpoint,
-            timeout: timeout
-        ) != nil
+        guard case .open = await EndpointResolver.answer(endpoint: endpoint, timeout: timeout) else { return false }
+        return true
+    }
+
+    /// One look at an address, in the terms Apple documents (TN3179).
+    static func answer(host: String, port: UInt16, timeout: TimeInterval) async -> TVAddressAnswer {
+        guard let port = NWEndpoint.Port(rawValue: port) else { return .silent }
+        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: port)
+        switch await EndpointResolver.answer(endpoint: endpoint, timeout: timeout) {
+        case .open: return .open
+        case .refused: return .refused
+        case .blocked(let reason): return reason
+        case .none: return .silent
+        }
     }
 
     /// Whether a device is there but keeps the port closed. An address
@@ -191,6 +201,28 @@ enum LocalTCPProbe {
 
 }
 
+enum LocalHost {
+    /// The address without the name of the network interface that iOS adds
+    /// ("192.168.1.5%en0"), which no URL accepts. Nil outside the home.
+    static func text(_ host: NWEndpoint.Host) -> String? {
+        switch host {
+        case .ipv4(let address):
+            let bytes = [UInt8](address.rawValue)
+            let isLocal = bytes[0] == 10 || (bytes[0] == 172 && (16...31).contains(bytes[1])) ||
+                (bytes[0] == 192 && bytes[1] == 168) || (bytes[0] == 169 && bytes[1] == 254) ||
+                (bytes[0] == 100 && (64...127).contains(bytes[1]))
+            return isLocal ? bytes.map(String.init).joined(separator: ".") : nil
+        case .ipv6(let address):
+            if let mapped = address.asIPv4 { return text(.ipv4(mapped)) }
+            // A link-local address only means something with its interface.
+            let isPrivate = address.rawValue.first.map { $0 & 0xfe == 0xfc } ?? false
+            return address.isLinkLocal || isPrivate ? String(describing: address) : nil
+        default:
+            return nil
+        }
+    }
+}
+
 private struct ResolvedEndpoint: Sendable {
     let host: String
     let port: UInt16
@@ -200,6 +232,8 @@ private enum EndpointResolver {
     enum Answer: Sendable {
         case open(ResolvedEndpoint?)
         case refused
+        /// iOS didn't let the connection leave the iPhone.
+        case blocked(TVAddressAnswer)
         case none
     }
 
@@ -207,18 +241,31 @@ private enum EndpointResolver {
         endpoint: NWEndpoint,
         timeout: TimeInterval
     ) async -> ResolvedEndpoint? {
+        // A TV often has an IPv6 address as well. That one can change daily
+        // and most TV services don't listen on it, so IPv4 goes first.
+        if case .service = endpoint,
+           case .open(let resolved?) = await answer(endpoint: endpoint, timeout: timeout, version: .v4) {
+            return resolved
+        }
         guard case .open(let resolved) = await answer(endpoint: endpoint, timeout: timeout) else { return nil }
         return resolved
     }
 
-    static func answer(endpoint: NWEndpoint, timeout: TimeInterval) async -> Answer {
+    static func answer(
+        endpoint: NWEndpoint, timeout: TimeInterval, version: NWProtocolIP.Options.Version = .any
+    ) async -> Answer {
         guard !Task.isCancelled else { return .none }
-        let connection = NWConnection(to: endpoint, using: .tcp)
+        let parameters = NWParameters.tcp
+        (parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options)?.version = version
+        let connection = NWConnection(to: endpoint, using: parameters)
         let gate = AdapterCallbackGate<Answer>()
         defer {
             connection.stateUpdateHandler = nil
             connection.cancel()
         }
+        // iOS also says "denied" while its own question is still open, and
+        // carries on by itself after a yes. So this counts only at the end.
+        let blocked = BlockedReason()
         let answer = try? await gate.wait {
             gate.fail(after: timeout, with: TVControlError.unreachable)
             connection.stateUpdateHandler = { state in
@@ -231,13 +278,29 @@ private enum EndpointResolver {
                     gate.succeed(.refused)
                 case .failed, .cancelled:
                     gate.succeed(.none)
+                case .waiting:
+                    blocked.note(connection.currentPath)
                 default:
                     break
                 }
             }
             connection.start(queue: resolveQueue)
         }
-        return answer ?? .none
+        if let answer { return answer }
+        return blocked.reason.map { .blocked($0) } ?? .none
+    }
+
+    private final class BlockedReason: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: TVAddressAnswer?
+        var reason: TVAddressAnswer? { lock.withLock { value } }
+
+        func note(_ path: NWPath?) {
+            guard let path else { return }
+            let reason: TVAddressAnswer? = path.unsatisfiedReason == .localNetworkDenied ? .denied
+                : path.status == .unsatisfied ? .noNetwork : nil
+            lock.withLock { value = reason }
+        }
     }
 
     private static let resolveQueue = DispatchQueue(label: "orbit.discovery.resolve")
@@ -258,10 +321,10 @@ private enum EndpointResolver {
                 let host,
                 let port
             ) = candidate {
-                return ResolvedEndpoint(
-                    host: String(describing: host),
-                    port: port.rawValue
-                )
+                // An announcement can name any address. Only ones inside the
+                // home count.
+                guard let local = LocalHost.text(host) else { return nil }
+                return ResolvedEndpoint(host: local, port: port.rawValue)
             }
         }
 
@@ -336,6 +399,31 @@ enum LocalBonjourBrowse {
         }
 
         return Task.isCancelled ? [] : snapshot.advertisements
+    }
+
+    /// Whether iOS says that Orbit may not search the local network. Silence
+    /// is not a no.
+    static func isDenied(timeout: TimeInterval = 0.6) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        let browser = NWBrowser(for: .bonjour(type: "_androidtvremote2._tcp", domain: nil), using: .tcp)
+        let gate = AdapterCallbackGate<Bool>()
+        defer {
+            browser.stateUpdateHandler = nil
+            browser.cancel()
+        }
+        let denied = try? await gate.wait {
+            gate.fail(after: timeout, with: TVControlError.unreachable)
+            browser.stateUpdateHandler = { state in
+                switch state {
+                case .waiting(.dns(DNSServiceErrorType(kDNSServiceErr_PolicyDenied))),
+                     .failed(.dns(DNSServiceErrorType(kDNSServiceErr_PolicyDenied))):
+                    gate.succeed(true)
+                default: break
+                }
+            }
+            browser.start(queue: browseQueue)
+        }
+        return denied ?? false
     }
 
     private static let browseQueue = DispatchQueue(label: "orbit.discovery.bonjour")

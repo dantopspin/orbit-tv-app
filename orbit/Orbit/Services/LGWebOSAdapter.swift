@@ -152,7 +152,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             let identified = try await identify()
             try checkConnection(generation)
             if let expectedIdentity, identified.id != expectedIdentity {
-                throw TVControlError.transport("The saved LG TV could not be verified at this address.")
+                throw TVControlError.otherDevice
             }
             device = identified
 
@@ -908,8 +908,9 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     /// Moves the TV's own pointer. For a pointer pad, which Orbit doesn't
     /// show yet: Swipe steps through the TV's menus instead.
     func movePointer(dx: Double, dy: Double) {
+        guard pointerTask != nil else { return }
         pointerMotion.add(dx: dx, dy: dy)
-        guard pointerMoveTask == nil, pointerTask != nil else { return }
+        guard pointerMoveTask == nil else { return }
         pointerMoveTask = Task { @MainActor [weak self] in
             while !Task.isCancelled, let self, let step = self.pointerMotion.next() {
                 do {

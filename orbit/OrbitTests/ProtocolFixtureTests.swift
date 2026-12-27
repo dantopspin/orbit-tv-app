@@ -146,7 +146,7 @@ final class SamsungHTTPFixtureTests: XCTestCase {
                 _ = try await adapter.connect()
                 XCTFail("A recycled address must not reach the remote handshake.")
             } catch let error as TVControlError {
-                guard case .transport = error else { return XCTFail("Expected identity mismatch") }
+                guard case .otherDevice = error else { return XCTFail("Expected identity mismatch") }
                 XCTAssertEqual(adapter.device.id, "samsung-fixture-tv-a")
             } catch { XCTFail("Unexpected error: \(error)") }
             XCTAssertEqual(TVHTTPFixtureProtocol.requests(host: host).count, 1)
@@ -325,7 +325,7 @@ final class PhilipsJointSpaceV1FixtureTests: XCTestCase {
             _ = try await adapter.connect()
             do { try await adapter.send(.power); XCTFail("Wrong TV should not receive a command") }
             catch let error as TVControlError {
-                guard case .transport = error else { return XCTFail("Expected identity mismatch") }
+                guard case .otherDevice = error else { return XCTFail("Expected identity mismatch") }
             }
             let requests = TVHTTPFixtureProtocol.requests(host: host)
             XCTAssertEqual(requests.count, 3)

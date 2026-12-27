@@ -38,6 +38,8 @@
 		7E5707010000000000000001 /* VestelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5707020000000000000001 /* VestelTests.swift */; };
 		7E57F2010000000000000001 /* EngineFaultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F2020000000000000001 /* EngineFaultTests.swift */; };
 		7E57F5010000000000000001 /* EngineStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F5020000000000000001 /* EngineStateTests.swift */; };
+		7E57FA010000000000000001 /* StoreKitFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FA020000000000000001 /* StoreKitFlowTests.swift */; };
+		7E57F8010000000000000001 /* InterruptionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F8020000000000000001 /* InterruptionTests.swift */; };
 		7E5709010000000000000001 /* SamsungAppsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5709020000000000000001 /* SamsungAppsTests.swift */; };
 		7E570B010000000000000001 /* TVShortcutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570B020000000000000001 /* TVShortcutTests.swift */; };
 		7E570E010000000000000001 /* SwipeAndTrustTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570E020000000000000001 /* SwipeAndTrustTests.swift */; };
@@ -48,6 +50,8 @@
 		9426581CF18434442C0CCB41 /* OrbitCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6866C3C0EEEF54F436AFA877 /* OrbitCore.swift */; };
 		7E570D010000000000000001 /* SwipeSteps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570D020000000000000001 /* SwipeSteps.swift */; };
 		7E57F6010000000000000001 /* TVKnownState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F6020000000000000001 /* TVKnownState.swift */; };
+		7E57F9010000000000000001 /* TVEventLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F9020000000000000001 /* TVEventLog.swift */; };
+		7E57F7010000000000000001 /* ProAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F7020000000000000001 /* ProAccess.swift */; };
 		A1B2C3D4E5F60718293A4B5C /* SamsungTizenAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B6C /* SamsungTizenAdapter.swift */; };
 		A7D91F4E12B34010A0000001 /* AndroidTVIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7D91F4E12B34010A0000011 /* AndroidTVIdentity.swift */; };
 		7E5702010000000000000001 /* AndroidTVLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5702020000000000000001 /* AndroidTVLink.swift */; };
@@ -156,6 +160,8 @@
 		6866C3C0EEEF54F436AFA877 /* OrbitCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbitCore.swift; sourceTree = "<group>"; };
 		7E570D020000000000000001 /* SwipeSteps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeSteps.swift; sourceTree = "<group>"; };
 		7E57F6020000000000000001 /* TVKnownState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVKnownState.swift; sourceTree = "<group>"; };
+		7E57F9020000000000000001 /* TVEventLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVEventLog.swift; sourceTree = "<group>"; };
+		7E57F7020000000000000001 /* ProAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProAccess.swift; sourceTree = "<group>"; };
 		7A4FF7F962C7F66B27D6CDC6 /* .gitignore */ = {isa = PBXFileReference; lastKnownFileType = text; path = .gitignore; sourceTree = "<group>"; };
 		7C41EFDB57B45D7A3E35C7BE /* TVServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVServices.swift; sourceTree = "<group>"; };
 		7E5700020000000000000001 /* OrbitCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbitCoreTests.swift; sourceTree = "<group>"; };
@@ -168,6 +174,8 @@
 		7E5707020000000000000001 /* VestelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VestelTests.swift; sourceTree = "<group>"; };
 		7E57F2020000000000000001 /* EngineFaultTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineFaultTests.swift; sourceTree = "<group>"; };
 		7E57F5020000000000000001 /* EngineStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineStateTests.swift; sourceTree = "<group>"; };
+		7E57FA020000000000000001 /* StoreKitFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreKitFlowTests.swift; sourceTree = "<group>"; };
+		7E57F8020000000000000001 /* InterruptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterruptionTests.swift; sourceTree = "<group>"; };
 		7E5709020000000000000001 /* SamsungAppsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SamsungAppsTests.swift; sourceTree = "<group>"; };
 		7E570B020000000000000001 /* TVShortcutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVShortcutTests.swift; sourceTree = "<group>"; };
 		7E570E020000000000000001 /* SwipeAndTrustTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeAndTrustTests.swift; sourceTree = "<group>"; };
@@ -284,6 +292,8 @@
 				6866C3C0EEEF54F436AFA877 /* OrbitCore.swift */,
 				7E570D020000000000000001 /* SwipeSteps.swift */,
 				7E57F6020000000000000001 /* TVKnownState.swift */,
+				7E57F9020000000000000001 /* TVEventLog.swift */,
+				7E57F7020000000000000001 /* ProAccess.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -299,6 +309,8 @@
 				7E5707020000000000000001 /* VestelTests.swift */,
 				7E57F2020000000000000001 /* EngineFaultTests.swift */,
 				7E57F5020000000000000001 /* EngineStateTests.swift */,
+				7E57FA020000000000000001 /* StoreKitFlowTests.swift */,
+				7E57F8020000000000000001 /* InterruptionTests.swift */,
 				7E5709020000000000000001 /* SamsungAppsTests.swift */,
 				7E570B020000000000000001 /* TVShortcutTests.swift */,
 				7E570E020000000000000001 /* SwipeAndTrustTests.swift */,
@@ -601,6 +613,8 @@
 				7E5707010000000000000001 /* VestelTests.swift in Sources */,
 				7E57F2010000000000000001 /* EngineFaultTests.swift in Sources */,
 				7E57F5010000000000000001 /* EngineStateTests.swift in Sources */,
+				7E57FA010000000000000001 /* StoreKitFlowTests.swift in Sources */,
+				7E57F8010000000000000001 /* InterruptionTests.swift in Sources */,
 				7E5709010000000000000001 /* SamsungAppsTests.swift in Sources */,
 				7E570B010000000000000001 /* TVShortcutTests.swift in Sources */,
 				7E570E010000000000000001 /* SwipeAndTrustTests.swift in Sources */,
@@ -622,6 +636,8 @@
 				7E5712140000000000000001 /* OrbitCompanions.swift in Sources */,
 				7E570D010000000000000001 /* SwipeSteps.swift in Sources */,
 				7E57F6010000000000000001 /* TVKnownState.swift in Sources */,
+				7E57F9010000000000000001 /* TVEventLog.swift in Sources */,
+				7E57F7010000000000000001 /* ProAccess.swift in Sources */,
 				B46191C88860464B549D4323 /* TVModels.swift in Sources */,
 				598AD026B35881C47DB1EC7A /* OrbitApp.swift in Sources */,
 				1ABA15102CACF94F435B33D3 /* RokuAdapter.swift in Sources */,

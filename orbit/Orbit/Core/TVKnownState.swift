@@ -253,13 +253,66 @@ extension RemoteCommand {
 
 // MARK: Reconnecting
 
-/// Why Orbit has no connection.
-enum TVConnectionProblem: Equatable, Sendable {
+/// Why Orbit has no connection. Only what there is evidence for: when nothing
+/// answers, it stays `unreachable`, because a TV that is off, on another
+/// network or blocked by the router looks the same from here.
+enum TVConnectionProblem: String, Equatable, Sendable {
     /// The TV said it was turning off before it went quiet.
     case asleep
     case unreachable
+    /// The TV answered that Orbit may not connect, or forgot it.
     case notAllowed
     case incompatible
+    /// iOS itself says that Orbit may not use the local network.
+    case localNetworkOff
+    /// The iPhone has no way to reach any address right now.
+    case noNetwork
+    /// Something answers at the TV's address, but not the service Orbit uses.
+    case notReady
+    /// The device at the TV's address proved to be another one.
+    case otherDevice
+
+    static let localNetworkMessage =
+        "Local Network access is off. Enable it in Settings, then return to Orbit."
+    static let noNetworkMessage =
+        "Waiting for network. Orbit will reconnect when the network returns."
+    static let otherDeviceMessage =
+        "Another device answered. Your TV may have a new address. Turn it on and Orbit will look for it."
+
+    /// What to tell the user, when this says more than the error did.
+    var message: String? {
+        switch self {
+        case .localNetworkOff: Self.localNetworkMessage
+        case .noNetwork: Self.noNetworkMessage
+        case .otherDevice: Self.otherDeviceMessage
+        case .notReady:
+            "Your TV isn’t ready. It answered, but its remote service didn’t. It may still be starting or on standby. If this stays, restart the TV."
+        case .asleep, .unreachable, .notAllowed, .incompatible: nil
+        }
+    }
+
+    /// One look at the TV's address says more than a failed connection.
+    /// It never overrules what is already known.
+    func refined(by answer: TVAddressAnswer) -> TVConnectionProblem {
+        guard self == .unreachable || self == .asleep else { return self }
+        switch answer {
+        case .denied: return .localNetworkOff
+        case .noNetwork: return .noNetwork
+        case .open, .refused: return self == .asleep ? .asleep : .notReady
+        case .silent: return self
+        }
+    }
+}
+
+/// What one connection attempt to an address showed.
+enum TVAddressAnswer: Sendable {
+    case open
+    /// A device is there and said no.
+    case refused
+    case denied
+    case noNetwork
+    /// Nothing. This has many reasons, and Orbit can't tell them apart.
+    case silent
 }
 
 /// When to try again. A sleeping TV is tried less often, to save battery.

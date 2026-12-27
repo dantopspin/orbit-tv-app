@@ -204,8 +204,12 @@ struct RepeatableRemoteButton<Label: View>: View {
                 return
             }
 
-            while !Task.isCancelled {
-                action(true)
+            // With accessibility text sizes this is the first press of the touch.
+            var isRepeat = !dynamicTypeSize.isAccessibilitySize
+            let end = ContinuousClock.now + .seconds(AppModel.longestHold)
+            while !Task.isCancelled, ContinuousClock.now < end {
+                action(isRepeat)
+                isRepeat = true
                 try? await Task.sleep(for: .milliseconds(120))
             }
         }
