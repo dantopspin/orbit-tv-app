@@ -37,6 +37,7 @@
 		7E570B010000000000000001 /* TVShortcutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570B020000000000000001 /* TVShortcutTests.swift */; };
 		7E570E010000000000000001 /* SwipeAndTrustTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570E020000000000000001 /* SwipeAndTrustTests.swift */; };
 		7E5710010000000000000001 /* MoreButtonsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5710020000000000000001 /* MoreButtonsTests.swift */; };
+		7E5711010000000000000001 /* LGWebOSTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5711020000000000000001 /* LGWebOSTests.swift */; };
 		7E5704010000000000000001 /* FewerAdsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5704020000000000000001 /* FewerAdsTests.swift */; };
 		8A80902EB8F7C8A2FC199449 /* TVServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C41EFDB57B45D7A3E35C7BE /* TVServices.swift */; };
 		9426581CF18434442C0CCB41 /* OrbitCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6866C3C0EEEF54F436AFA877 /* OrbitCore.swift */; };
@@ -101,6 +102,7 @@
 		7E570B020000000000000001 /* TVShortcutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVShortcutTests.swift; sourceTree = "<group>"; };
 		7E570E020000000000000001 /* SwipeAndTrustTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeAndTrustTests.swift; sourceTree = "<group>"; };
 		7E5710020000000000000001 /* MoreButtonsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoreButtonsTests.swift; sourceTree = "<group>"; };
+		7E5711020000000000000001 /* LGWebOSTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LGWebOSTests.swift; sourceTree = "<group>"; };
 		7E5704020000000000000001 /* FewerAdsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FewerAdsTests.swift; sourceTree = "<group>"; };
 		8A2BD866C9FC44EB694853FA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		95EF04F3438285B625E2C166 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
@@ -192,6 +194,7 @@
 				7E570B020000000000000001 /* TVShortcutTests.swift */,
 				7E570E020000000000000001 /* SwipeAndTrustTests.swift */,
 				7E5710020000000000000001 /* MoreButtonsTests.swift */,
+				7E5711020000000000000001 /* LGWebOSTests.swift */,
 				7E5704020000000000000001 /* FewerAdsTests.swift */,
 				7E5700D20000000000000001 /* TVNetworkDiagnosticsTests.swift */,
 			);
@@ -392,6 +395,7 @@
 				7E570B010000000000000001 /* TVShortcutTests.swift in Sources */,
 				7E570E010000000000000001 /* SwipeAndTrustTests.swift in Sources */,
 				7E5710010000000000000001 /* MoreButtonsTests.swift in Sources */,
+				7E5711010000000000000001 /* LGWebOSTests.swift in Sources */,
 				7E5704010000000000000001 /* FewerAdsTests.swift in Sources */,
 				7E5700D10000000000000001 /* TVNetworkDiagnosticsTests.swift in Sources */,
 			);

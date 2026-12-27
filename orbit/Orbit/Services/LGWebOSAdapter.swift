@@ -21,6 +21,11 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     private var pointerReaderTask: Task<Void, Never>?
     private var pointerPingTask: Task<Void, Never>?
     private var requestCounter = 0
+    private var turnedOffAt: TimeInterval?
+
+    /// Called when the TV asks its viewer to allow Orbit. A saved pairing
+    /// doesn't rule that out: the TV may have forgotten it.
+    var onApprovalPrompt: (() -> Void)?
 
     var events: AsyncStream<TVAdapterEvent> {
         eventEmitter.stream
@@ -184,6 +189,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 
     func disconnect() async {
         connectionGeneration += 1
+        turnedOffAt = nil
         liveSubscriptionTask?.cancel()
         liveSubscriptionTask = nil
         activeSubscriptions.removeAll()
@@ -210,9 +216,11 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     func send(_ command: RemoteCommand) async throws {
         switch command {
         case .power:
-            _ = try await request(
-                uri: "ssap://system/turnOff"
-            )
+            if liveState.powerState == .off {
+                try await turnOn()
+            } else {
+                try await turnOff()
+            }
 
         default:
             try await sendPointerButton(
@@ -223,17 +231,69 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         }
     }
 
+    /// Many TVs hang up while turning off instead of answering, so a closed
+    /// connection right after the request means it worked.
+    private func turnOff() async throws {
+        guard let transport, transport.isOpen else {
+            throw TVControlError.unreachable
+        }
+        turnedOffAt = ProcessInfo.processInfo.systemUptime
+        do {
+            _ = try await request(uri: "ssap://system/turnOff")
+        } catch TVControlError.unreachable where !transport.isOpen {
+            return
+        } catch {
+            turnedOffAt = nil
+            throw error
+        }
+    }
+
+    /// For a TV in standby that still answers. Asking it to turn off again
+    /// would do nothing on some TVs. Those without this request need the same
+    /// wake-up message as a TV that is fully off.
+    private func turnOn() async throws {
+        do {
+            _ = try await request(uri: "ssap://system/turnOn")
+        } catch TVControlError.rejected {
+            guard await TVWakeOnLAN.shared.wake(addresses: device.wakeAddresses) == .sent else {
+                throw TVControlError.rejected(
+                    status: nil,
+                    message: "Turn on your TV with its own remote. Orbit is ready when it’s on."
+                )
+            }
+        }
+    }
+
+    /// Losing the connection is expected just after turning the TV off.
+    static func closeMessage(_ fallback: String?, turnedOffAt: TimeInterval?, now: TimeInterval) -> String? {
+        guard let turnedOffAt, now - turnedOffAt < 15 else { return fallback }
+        return "Your TV is turning off. Orbit will reconnect when it’s back on."
+    }
+
+    private func reportClose(_ message: String?) {
+        eventEmitter.yield(.disconnected(message: Self.closeMessage(
+            message, turnedOffAt: turnedOffAt, now: ProcessInfo.processInfo.systemUptime
+        )))
+    }
+
     func send(text: String) async throws {
         guard !text.isEmpty else { return }
 
-        _ = try await request(
-            uri:
-                "ssap://com.webos.service.ime/insertText",
-            payload: [
-                "text": text,
-                "replace": 0
-            ]
-        )
+        do {
+            _ = try await request(
+                uri:
+                    "ssap://com.webos.service.ime/insertText",
+                payload: [
+                    "text": text,
+                    "replace": 0
+                ]
+            )
+        } catch TVControlError.rejected {
+            throw TVControlError.rejected(
+                status: nil,
+                message: "Your TV didn’t take the text. Open a text box on it first, then try again."
+            )
+        }
     }
 
     func apps() async throws -> [TVApp] {
@@ -343,13 +403,10 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         self.transport = transport
 
         transport.onUnexpectedClose = {
-            [weak eventEmitter] error in
+            [weak self, weak transport] error in
 
-            eventEmitter?.yield(
-                .disconnected(
-                    message: error?.localizedDescription
-                )
-            )
+            guard let self, let transport, self.transport === transport else { return }
+            self.reportClose(error?.localizedDescription)
         }
 
         transport.start()
@@ -391,20 +448,37 @@ final class LGWebOSAdapter: NSObject, TVControlling {
                 if !sawPrompt {
                     sawPrompt = true
                     if usedStoredClientKey { deadline = started + 60 }
+                    onApprovalPrompt?()
                 }
             case .pin:
                 // Do not mistake a PIN-only challenge for a successful prompt.
                 throw TVControlError.permissionDenied("This LG TV requests PIN pairing. Orbit currently supports on-TV approval prompts.")
             case .registered(let clientKey):
-                try PairingCredentialStore.save(
-                    LGCredential(clientKey: clientKey), platform: .lgWebOS, deviceID: device.id
-                )
+                // Some TVs accept a saved pairing without repeating its key.
+                guard let key = clientKey ?? credential?.clientKey else {
+                    throw TVControlError.invalidResponse
+                }
+                if key != credential?.clientKey {
+                    try PairingCredentialStore.save(
+                        LGCredential(clientKey: key), platform: .lgWebOS, deviceID: device.id
+                    )
+                }
                 let connectedDeviceID = device.id
                 transport.onEvent = { [weak self, weak transport] data in
                     guard let self, let transport, self.transport === transport else { return }
                     self.routeLiveEvent(data, connectedDeviceID: connectedDeviceID)
                 }
                 return
+            case .busy:
+                // Says nothing about the pairing, so a saved one is kept and
+                // tried again. A first pairing waits for the user instead: more
+                // requests would keep the TV refusing.
+                if usedStoredClientKey {
+                    throw TVControlError.rejected(status: 503, message: Self.notReady)
+                }
+                throw TVControlError.permissionDenied(
+                    "Your TV isn’t accepting new remotes right now. Wait a minute, then tap Reconnect."
+                )
             case .denied(let authorizationFailure):
                 if authorizationFailure, usedStoredClientKey, !sawPrompt {
                     PairingCredentialStore.remove(platform: .lgWebOS, deviceID: device.id)
@@ -435,11 +509,19 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         return components.url
     }
 
+    private static let notReady = "Your TV isn’t ready yet. Orbit will keep trying."
+
     private func connectPointerSocket(generation: Int) async throws {
-        let payload = try await request(
-            uri:
-                "ssap://com.webos.service.networkinput/getPointerInputSocket"
-        )
+        let payload: [String: Any]
+        do {
+            payload = try await request(
+                uri:
+                    "ssap://com.webos.service.networkinput/getPointerInputSocket"
+            )
+        } catch TVControlError.rejected {
+            // Every TV has this. One that refuses it is usually still starting.
+            throw TVControlError.rejected(status: 503, message: Self.notReady)
+        }
 
         try checkConnection(generation)
         guard let socketPath =
@@ -492,12 +574,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 
                     self.pointerPingTask?.cancel()
                     self.pointerPingTask = nil
-                    self.eventEmitter.yield(
-                        .disconnected(
-                            message:
-                                "LG TV’s navigation connection was interrupted."
-                        )
-                    )
+                    self.reportClose("LG TV’s navigation connection was interrupted.")
                     return
                 }
             }
@@ -530,12 +607,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 
                     self.pointerReaderTask?.cancel()
                     self.pointerReaderTask = nil
-                    self.eventEmitter.yield(
-                        .disconnected(
-                            message:
-                                "LG TV’s navigation connection stopped responding."
-                        )
-                    )
+                    self.reportClose("LG TV’s navigation connection stopped responding.")
                     return
                 }
             }
@@ -604,10 +676,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 
         // Only a registration-level authorization failure is evidence that
         // the client key is invalid. Uncorrelated request errors are not.
-        guard id == "register_0", root["type"] as? String == "error",
-              let message = root["error"] as? String else { return }
-        let lowered = message.lowercased()
-        guard lowered.contains("401") || lowered.contains("403") || lowered.contains("unauthorized") else { return }
+        guard LGRegistrationEvent.parse(root) == .denied(authorizationFailure: true) else { return }
         liveSubscriptionTask?.cancel()
         activeSubscriptions.removeAll()
         PairingCredentialStore.remove(platform: .lgWebOS, deviceID: connectedDeviceID)
@@ -729,12 +798,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         } catch {
             if Task.isCancelled || error is CancellationError { throw CancellationError() }
             if pointerTask === task {
-                eventEmitter.yield(
-                    .disconnected(
-                        message:
-                            "LG TV’s navigation connection was interrupted."
-                    )
-                )
+                reportClose("LG TV’s navigation connection was interrupted.")
             }
 
             throw TVControlError.unreachable
@@ -859,7 +923,10 @@ enum LGRegistrationEvent: Equatable {
     case ignore
     case prompt
     case pin
-    case registered(String)
+    /// The key is missing when the TV accepts the saved one without repeating it.
+    case registered(String?)
+    /// The TV refuses for now, such as while it starts.
+    case busy
     case denied(authorizationFailure: Bool)
 
     static func parse(_ root: [String: Any]) -> LGRegistrationEvent {
@@ -867,8 +934,8 @@ enum LGRegistrationEvent: Equatable {
         let payload = root["payload"] as? [String: Any] ?? [:]
         switch root["type"] as? String {
         case "registered":
-            guard let key = payload["client-key"] as? String,
-                  !key.isEmpty, key.utf8.count <= 4096 else { return .denied(authorizationFailure: false) }
+            guard let key = payload["client-key"] as? String, !key.isEmpty else { return .registered(nil) }
+            guard key.utf8.count <= 4096 else { return .denied(authorizationFailure: false) }
             return .registered(key)
         case "response":
             if payload["returnValue"] as? Bool == false { return .denied(authorizationFailure: false) }
@@ -879,6 +946,8 @@ enum LGRegistrationEvent: Equatable {
             }
         case "error":
             let message = (root["error"] as? String ?? "").lowercased()
+            // Both seen from TVs that accept the same pairing moments later.
+            if message.contains("too many") || message.contains("prevent registering") { return .busy }
             return .denied(authorizationFailure: message.contains("401") || message.contains("403") || message.contains("unauthorized"))
         default: return .ignore
         }
@@ -919,6 +988,13 @@ enum LGStateReducer {
         guard payload["returnValue"] as? Bool != false else { return false }
         switch subscription {
         case .power:
+            // A TV says it is active until it is gone, and announces turning
+            // off only here.
+            let step = (payload["processing"] as? String)?.lowercased() ?? ""
+            if ["power off", "active standby", "suspend"].contains(where: step.contains) {
+                state.powerState = .off
+                break
+            }
             switch (payload["state"] as? String)?.lowercased() {
             case "active", "screen off": state.powerState = .connected
             case "power off", "suspend", "active standby": state.powerState = .off
