@@ -173,9 +173,9 @@ struct SettingsView: View {
         OrbitGroup {
             link("Help", icon: "questionmark.circle") { HelpView() }
             OrbitRowDivider()
-            link("Privacy Policy", icon: "hand.raised") { PrivacyPolicyView() }
+            webLink("Privacy Policy", icon: "hand.raised", url: OrbitLegal.privacy)
             OrbitRowDivider()
-            link("Terms of Service", icon: "doc.text") { TermsOfServiceView() }
+            webLink("Terms of Use", icon: "doc.text", url: OrbitLegal.terms)
             OrbitRowDivider()
             link("Acknowledgements", icon: "shippingbox") { AcknowledgementsView() }
         }
@@ -188,6 +188,13 @@ struct SettingsView: View {
     ) -> some View {
         NavigationLink(destination: destination) {
             OrbitRow(icon: icon, title: title)
+        }
+        .buttonStyle(OrbitRowButtonStyle())
+    }
+
+    private func webLink(_ title: String, icon: String, url: URL) -> some View {
+        Link(destination: url) {
+            OrbitRow(icon: icon, title: title, chevron: "arrow.up.right")
         }
         .buttonStyle(OrbitRowButtonStyle())
     }
@@ -1288,17 +1295,10 @@ struct PremiumView: View {
             }
             .disabled(purchases.isPurchasing)
 
-            NavigationLink {
-                TermsOfServiceView()
-            } label: {
-                linkLabel("Terms")
-            }
-
-            NavigationLink {
-                PrivacyPolicyView()
-            } label: {
-                linkLabel("Privacy")
-            }
+            Link(destination: OrbitLegal.terms) { linkLabel("Terms") }
+                .accessibilityLabel("Terms of Use")
+            Link(destination: OrbitLegal.privacy) { linkLabel("Privacy") }
+                .accessibilityLabel("Privacy Policy")
         }
         .buttonStyle(.plain)
         .padding(.top, -6)
@@ -1487,78 +1487,12 @@ private struct LifetimeCelebrationView: View {
     }
 }
 
-struct PrivacyPolicyView: View {
-    var body: some View {
-        OrbitPage {
-            LegalDocument(
-                updated: "October 6, 2026",
-                sections: [
-                    (
-                        "Overview",
-                        "Orbit is designed to control supported televisions on your local network. Orbit does not require an Orbit account."
-                    ),
-                    (
-                        "Local Network Access",
-                        "Orbit uses local network access to discover supported televisions and send remote-control commands. These commands stay on your local network and are not routed through an Orbit remote-control server."
-                    ),
-                    (
-                        "Information We Do Not Collect",
-                        "Orbit does not require your name, profile, or account to use the core remote. Device pairing credentials, when required, are stored on your device."
-                    ),
-                    (
-                        "Purchases",
-                        "Subscriptions are processed by Apple through the App Store and StoreKit. Orbit does not receive your full payment-card information."
-                    ),
-                    (
-                        "Support",
-                        "If you contact Orbit through Settings → Help, information you voluntarily send may be used to respond to your request."
-                    ),
-                    (
-                        "Controller",
-                        "Controller: the Orbit developer identified on the App Store product page.\nSupport: use Settings → Help in Orbit."
-                    )
-                ]
-            )
-        }
-        .navigationTitle("Privacy Policy")
-    }
-}
-
-struct TermsOfServiceView: View {
-    var body: some View {
-        OrbitPage {
-            LegalDocument(
-                updated: "October 6, 2026",
-                sections: [
-                    (
-                        "Acceptance of Terms",
-                        "By using Orbit, you agree to these Terms of Service."
-                    ),
-                    (
-                        "Description of Service",
-                        "Orbit provides local remote-control functionality for compatible smart televisions and streaming TV devices on your Wi-Fi network."
-                    ),
-                    (
-                        "Compatibility",
-                        "Compatibility can vary by manufacturer, model, firmware, television settings, and local network configuration."
-                    ),
-                    (
-                        "Subscriptions",
-                        "Paid subscriptions are offered through Apple’s App Store. Available pricing and billing terms are shown before purchase. Orbit offers weekly, monthly, and yearly subscription options and a one-time lifetime purchase where available. Payment is charged to your Apple Account. Subscriptions renew automatically unless canceled at least 24 hours before renewal. Manage or cancel them in App Store Subscriptions."
-                    ),
-                    (
-                        "Availability",
-                        "Local network conditions and television state can affect whether commands are delivered. Orbit cannot guarantee continuous connectivity to third-party television software."
-                    ),
-                    (
-                        "Contact",
-                        "Controller: the Orbit developer identified on the App Store product page.\nSupport: use Settings → Help in Orbit."
-                    )
-                ]
-            )
-        }
-        .navigationTitle("Terms of Service")
-    }
+/// The same pages App Store Connect names. Apple requires working links to
+/// both next to a subscription.
+enum OrbitLegal {
+    /// Apple's standard agreement, which is the one Orbit uses.
+    static let terms = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
+    static let privacy = URL(string: "https://darymooo.notion.site/Privacy-Policy-for-Orbit-iOS-App-3f4eb9d071378113b9ccc01a5f912dfc")!
 }
 
 private struct AcknowledgementsView: View {
@@ -1609,30 +1543,5 @@ private struct AcknowledgementsView: View {
 
         THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
         """
-    }
-}
-
-private struct LegalDocument: View {
-    let updated: String
-    let sections: [(String, String)]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text("Last updated: \(updated)")
-                .font(.footnote)
-                .foregroundStyle(Color.orbitSecondary)
-
-            ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(section.0)
-                        .font(.headline)
-                        .accessibilityAddTraits(.isHeader)
-
-                    Text(section.1)
-                        .foregroundStyle(Color.orbitSecondary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            }
-        }
     }
 }
