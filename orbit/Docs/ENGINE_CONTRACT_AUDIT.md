@@ -144,3 +144,15 @@ forward compatibility and the non-destructive unreadable-record guard.
   in the test target only.
 
 Not covered: real Wi-Fi loss, sleep and wake, and real TVs. These need hardware.
+
+## Engine phase two, December 2026
+
+- `TVControlling.delivery` says what a finished `send` proves: `transmitted`
+  for sockets, `acknowledged` for TVs that answer each request. Only a matching
+  report within 3 seconds makes a press `verified`.
+- `readState()` returns nil when the TV can't be asked. That is never "off".
+- A TV either reports by itself or answers questions. `TVKnownState.report`
+  relies on that: a repeated value counts as old news.
+- `AppModel.makeAdapter` lets tests stand in for TVs. The app never sets it.
+- `RemoteCommandPolicy` replaces the single 4-second limit. Releases of held
+  buttons never expire.

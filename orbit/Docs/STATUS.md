@@ -29,6 +29,21 @@ Orbit is in release-candidate stabilization. Feature scope for 1.0 is frozen.
 - Release builds compile Roku and Fire TV adapters out; those platforms remain experimental/debug-only
 - Debug build, unit tests and Release simulator build in CI
 
+### Engine phase two (December 2026)
+
+- One record of what is known about the TV (`TVKnownState`): each value is
+  confirmed, estimated, stale or unknown. A lost connection is never "off".
+- Each kind of press has its own time limit and queue length. Power never waits
+  twice and isn't offered again after an uncertain failure.
+- Watch and widget presses name their TV, count once, expire, and are reported
+  as done only once they were sent.
+- An Android TV voice engine without any button or microphone request. It
+  waits for an approved design.
+- `check-package.sh` checks a finished app: versions, widgets, Watch app, and
+  no test code inside.
+
+All of this was tested with pretend TVs only. No real TV has confirmed it.
+
 ## Remaining before internal TestFlight
 
 Items requiring repository work:
