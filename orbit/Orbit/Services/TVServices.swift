@@ -1872,8 +1872,8 @@ final class PurchaseManager {
     @ObservationIgnored private let owned: @MainActor () async -> [OwnedPurchase]
     /// The newest purchase of one product, also when it was refunded.
     @ObservationIgnored private let latest: @MainActor (String) async -> OwnedPurchase?
-    /// What was just bought. Apple can take a moment to list it.
-    @ObservationIgnored private var justBought: OwnedPurchase?
+    /// What was just bought, by product. Apple can take a moment to list it.
+    @ObservationIgnored private var justBought: [String: OwnedPurchase] = [:]
 
     init() {
         owned = Self.ownedPurchases
@@ -2010,61 +2010,73 @@ final class PurchaseManager {
         }
     }
 
+    /// Returns with the App Store's answer, or without one after `answerLimit`.
     func refreshEntitlements() async {
         // Questions don't wait for each other: one that is never answered
-        // would hold up every later one. An older answer never replaces a
-        // newer one, such as one from before a purchase or a refund.
+        // would hold up every later one.
         asked += 1
-        let question = asked
-        let answer = await answerInTime()
-        guard question > published else { return }
-        guard let answer else {
-            // Silence is not a no. What ran out since then still ends.
-            OrbitDiagnostics.shared.recordPurchaseFailure(operation: "entitlements_timeout")
-            if let lastAnswer { publish(lastAnswer, isNew: false) }
-            return
-        }
-        published = question
-        lastAnswer = answer
-        publish(answer, isNew: true)
-    }
-
-    private func everythingOwned() async -> [OwnedPurchase] {
-        let before = lastAnswer ?? []
-        var answer = await owned()
-        // Something that was owned a moment ago and simply isn't listed: Apple
-        // is asked about it by name, so a gap in the list doesn't end Pro.
-        let listed = Set(answer.map(\.productID))
-        for old in before where !listed.contains(old.productID) && ProAccess([old], at: .now).isPro {
-            if let still = await latest(old.productID) { answer.append(still) }
-        }
-        return answer
-    }
-
-    private func answerInTime() async -> [OwnedPurchase]? {
+        let number = asked
         let question = Task { await everythingOwned() }
-        return await withCheckedContinuation { continuation in
-            var waiting: CheckedContinuation<[OwnedPurchase]?, Never>? = continuation
+        await withCheckedContinuation { continuation in
+            var waiting: CheckedContinuation<Void, Never>? = continuation
             let limit = Task { @MainActor in
                 do { try await Task.sleep(for: .seconds(answerLimit)) } catch { return }
-                question.cancel()
-                waiting?.resume(returning: nil)
+                if number > published {
+                    // Silence is not a no. What ran out since then still ends.
+                    OrbitDiagnostics.shared.recordPurchaseFailure(operation: "entitlements_timeout")
+                    if let lastAnswer { publish(lastAnswer, isNew: false) }
+                }
+                waiting?.resume()
                 waiting = nil
+                // Nobody waits any longer, but a late answer still counts.
+                do { try await Task.sleep(for: .seconds(answerLimit * 5)) } catch { return }
+                question.cancel()
             }
             Task { @MainActor in
                 let answer = await question.value
                 limit.cancel()
-                waiting?.resume(returning: answer)
+                // A cancelled question brings back a list with gaps. An older
+                // answer never replaces a newer one, such as one from before a
+                // purchase or a refund.
+                if !question.isCancelled, number > published {
+                    published = number
+                    lastAnswer = answer
+                    publish(answer, isNew: true)
+                }
+                waiting?.resume()
                 waiting = nil
             }
         }
     }
 
+    private func everythingOwned() async -> [OwnedPurchase] {
+        let before = (lastAnswer ?? []) + justBought.values
+        var answer = await owned()
+        // Something that was owned a moment ago and simply isn't listed: Apple
+        // is asked about it by name, so a gap in the list doesn't end Pro.
+        let listed = Set(answer.map(\.productID))
+        let missing = Set(before.filter { ProAccess([$0], at: .now).isPro }.map(\.productID)).subtracting(listed)
+        for productID in missing {
+            if let still = await latest(productID) { answer.append(still) }
+        }
+        return answer
+    }
+
     /// Keeps a purchase Apple just verified until Apple lists it itself.
     func bought(_ purchase: OwnedPurchase) async {
-        justBought = purchase
+        justBought[purchase.productID] = purchase
         // Apple signed it. The customer doesn't wait for the full list.
         publish(lastAnswer ?? [], isNew: false)
+        await refreshEntitlements()
+    }
+
+    /// Apple reports a purchase made elsewhere, such as one a parent approved,
+    /// a renewal or a refund. It is signed, so Pro starts even when the full
+    /// list stays silent.
+    func heard(of purchase: OwnedPurchase) async {
+        if ProAccess([purchase], at: .now).isPro { return await bought(purchase) }
+        // Refunded, ended, or replaced by another plan.
+        justBought[purchase.productID] = nil
         await refreshEntitlements()
     }
 
@@ -2072,13 +2084,8 @@ final class PurchaseManager {
         let wasPremium = isPremium
         let wasResolved = entitlementsResolved
         var purchases = answer
-        if let justBought {
-            if isNew, purchases.contains(where: { $0.productID == justBought.productID }) {
-                self.justBought = nil
-            } else {
-                purchases.append(justBought)
-            }
-        }
+        if isNew { answer.forEach { justBought[$0.productID] = nil } }
+        purchases += justBought.values
         let access = ProAccess(purchases, at: .now)
 
         var active = access.isPro
@@ -2157,7 +2164,7 @@ final class PurchaseManager {
     }
 
     private static func purchase(
-        _ transaction: StoreKit.Transaction, besidesLifetime: Bool = false
+        _ transaction: StoreKit.Transaction, besidesLifetime: Bool = false, asksForStatus: Bool = true
     ) async -> OwnedPurchase {
         var purchase = OwnedPurchase(
             productID: transaction.productID, expires: transaction.expirationDate,
@@ -2167,7 +2174,7 @@ final class PurchaseManager {
         // Asking for the status can take a while without internet, so nobody
         // waits for it who doesn't need it.
         let hasEnded = transaction.expirationDate.map { $0 <= .now } ?? false
-        guard subscriptionProductIDs.contains(transaction.productID), hasEnded || besidesLifetime,
+        guard asksForStatus, subscriptionProductIDs.contains(transaction.productID), hasEnded || besidesLifetime,
               let status = await transaction.subscriptionStatus,
               // Unknown counts as renewing: a needless warning beats a surprise charge.
               case .verified(let renewal) = status.renewalInfo else { return purchase }
@@ -2186,12 +2193,7 @@ final class PurchaseManager {
                 guard let self else { return }
                 if let transaction = try? Self.verified(update),
                    Self.proProductIDs.contains(transaction.productID) {
-                    // Refunded, or replaced by another plan.
-                    if self.justBought?.productID == transaction.productID,
-                       transaction.revocationDate != nil || transaction.isUpgraded {
-                        self.justBought = nil
-                    }
-                    await self.refreshEntitlements()
+                    await self.heard(of: Self.purchase(transaction, asksForStatus: false))
                     await transaction.finish()
                     if self.pendingProductID == transaction.productID {
                         self.pendingProductID = nil

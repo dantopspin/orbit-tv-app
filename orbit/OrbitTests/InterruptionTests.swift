@@ -154,6 +154,44 @@ final class InterruptionTests: XCTestCase {
         XCTAssertFalse(purchases.isPremium)
     }
 
+    /// Seen on a slow test machine: Apple's list took 20 seconds.
+    func testAnAnswerThatComesAfterTheLimitStillCounts() async {
+        var waiting: [CheckedContinuation<[OwnedPurchase], Never>] = []
+        let purchases = PurchaseManager(answerLimit: 0.05, owned: {
+            await withCheckedContinuation { waiting.append($0) }
+        })
+        await purchases.refreshEntitlements()
+        await purchases.refreshEntitlements()
+        XCTAssertFalse(purchases.entitlementsResolved)
+
+        waiting[1].resume(returning: [lifetime])
+        await eventually("The late answer was thrown away") { purchases.hasLifetime }
+        // The older question's answer is even later, and out of date.
+        waiting[0].resume(returning: [])
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(purchases.hasLifetime)
+    }
+
+    func testAReportedPurchaseCountsWhileTheListIsSilentAndEndsWhenAppleSaysSo() async {
+        var byName: OwnedPurchase? = lifetime, isSilent = true
+        let purchases = PurchaseManager(answerLimit: 0.05, latest: { _ in byName }, owned: {
+            if isSilent { try? await Task.sleep(for: .seconds(1)) }
+            return []
+        })
+        await purchases.heard(of: lifetime)
+        XCTAssertTrue(purchases.hasLifetime)
+        // A report about another plan takes nothing away.
+        await purchases.heard(of: OwnedPurchase(productID: "orbit.weekly", expires: .now + 3600))
+        XCTAssertTrue(purchases.hasLifetime)
+        XCTAssertTrue(purchases.hasActiveSubscription)
+
+        // It was refunded before the list ever showed it.
+        isSilent = false
+        byName?.isRevoked = true
+        await purchases.refreshEntitlements()
+        XCTAssertFalse(purchases.hasLifetime)
+    }
+
     func testABoughtPlanCountsAtOnceEvenWhenTheListIsOldAndSlow() async {
         let store = PretendStore()
         store.owned = [OwnedPurchase(productID: "orbit.weekly", expires: .now - 60)]
