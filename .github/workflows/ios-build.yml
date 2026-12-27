@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# A newer push makes the older run of the same pull request pointless, and
+# Macs are scarce. Every version of main still gets its own run.
+concurrency:
+  group: ios-build-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   static:
     runs-on: ubuntu-24.04
@@ -356,6 +362,9 @@ jobs:
           CODE_SIGN_IDENTITY=-
           CODE_SIGN_STYLE=Manual
           DEVELOPMENT_TEAM=
+          -test-timeouts-enabled YES
+          -default-test-execution-time-allowance 60
+          -maximum-test-execution-time-allowance 60
           test-without-building
 
       - name: Build Orbit Release
