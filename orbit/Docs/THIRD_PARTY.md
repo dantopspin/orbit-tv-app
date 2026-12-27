@@ -162,3 +162,16 @@ Swift code is Orbit's own; no source was copied and no package was added.
 swift-clocks, swift-property-based, toxiproxy and swift-protobuf were
 considered and not added. The tests use a small clock and a repeatable random
 generator of their own, and Orbit reads only a few protobuf fields.
+
+## Engine phase three references, December 2026
+
+No code was copied and no package was added. Read for comparison:
+
+- CreatureSurvive/LocalNetworkAccess (MIT, 2dba296b70ce): that a "denied" while
+  iOS still shows its question isn't an answer yet.
+- casperboone/homey-samsung-smart-tv, `samsung.md`: reference only.
+- Apple TN3179, "Understanding local network privacy".
+
+Looked at and not needed: danielsaidi/GestureButton,
+dropbox/StoreKitTestHelpers, avnerbarr/FlockKit and apple/swift-async-algorithms.
+Apple's StoreKitTest and the project's own test helpers cover the same ground.

@@ -27,7 +27,7 @@ Orbit is in release-candidate stabilization. Feature scope for 1.0 is frozen.
 - Vizio, Philips, Vestel and older Panasonic Viera adapters, marked Beta in the app until they pass on real TVs
 - Home Screen and Lock Screen widgets, Control Center buttons (iOS 18 and later) and an Apple Watch app. Basic buttons are free, favorite apps need Pro
 - Release builds compile Roku and Fire TV adapters out; those platforms remain experimental/debug-only
-- Debug build, unit tests and Release simulator build in CI
+- Debug build, unit tests and Release iPhone build with package check in CI
 
 ### Engine phase two (December 2026)
 
@@ -43,6 +43,23 @@ Orbit is in release-candidate stabilization. Feature scope for 1.0 is frozen.
   no test code inside.
 
 All of this was tested with pretend TVs only. No real TV has confirmed it.
+
+### Engine phase three (December 2026)
+
+- Pro ends when the subscription does, even while Orbit stays open. It lasts
+  through Apple's payment grace period, and only Apple's verified transactions
+  decide (`ProAccess`).
+- A held button stops after 30 seconds at the latest, never repeats on another
+  TV, and gets a few seconds to let go when the user leaves Orbit.
+- Orbit says that Local Network is off only when iOS says so.
+- A search reply only counts when the device points at itself.
+- Every finished Release build is checked in CI with `check-package.sh`.
+- `TV_TEST_CHECKLIST.md` is ready for real TVs. None has been checked yet.
+
+Measured on a MacBook Air M4 against a pretend TV that answers at once:
+Orbit's own part of a press takes 0.06 ms, changing TVs 1 ms. Each Samsung
+search or connection used to leave 6.6 KB behind, now 0.3 KB. Discovery,
+pairing, battery and real delays can only be measured on an iPhone.
 
 ## Remaining before internal TestFlight
 
@@ -62,6 +79,8 @@ Items requiring Apple/developer-account setup:
 ## Hardware validation required
 
 Do not advertise a TV platform as production-supported until it passes the hardware matrix.
+
+The steps are in [TV_TEST_CHECKLIST.md](TV_TEST_CHECKLIST.md).
 
 Priority matrix:
 1. Samsung Tizen — at least two model years

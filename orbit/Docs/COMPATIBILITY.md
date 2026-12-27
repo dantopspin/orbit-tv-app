@@ -260,3 +260,12 @@ Orbit doesn't ask on a timer.
   the TV. There is no design for that. Debug builds can read power and volume.
 - Newer Panasonic and Philips protocols: they need secrets taken from the
   makers' apps.
+- **Samsung's current input** (`MainTVAgent2`, `GetCurrentExternalSource`, port
+  7676): the only evidence is from a 2013 model, which Orbit doesn't support.
+  Nothing shows that TVs from 2016 on answer it, so the input stays unknown.
+  The checklist asks for the answer from a real TV.
+- **Waking a Vestel TV:** Orbit sends one round of wake messages, each three
+  times, for a saved TV it has connected to before. This happens only when the
+  user asks to connect, at most every 30 seconds. Whether the TV listens
+  depends on the model and its settings, and iOS may not let the message out
+  without Apple's multicast permission.
