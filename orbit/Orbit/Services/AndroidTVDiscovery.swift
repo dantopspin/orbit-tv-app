@@ -120,6 +120,8 @@ enum AndroidTVBonjourScanner {
             port: Int(resolved.port),
             capabilities: [
                 .directionalNavigation,
+                .keyboard,
+                .appLaunching,
                 .touchpad,
                 .power,
                 .volume,

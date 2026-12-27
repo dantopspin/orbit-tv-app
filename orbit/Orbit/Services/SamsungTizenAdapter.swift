@@ -18,6 +18,8 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     private var connectionGeneration = 0
     private var pressed = NativePressLedger()
     private var metadata: SamsungTVMetadata?
+    /// Kept until this connection ends.
+    private var knownApps: [TVApp]?
 
     var events: AsyncStream<TVAdapterEvent> {
         eventEmitter.stream
@@ -204,6 +206,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
 
     func disconnect() async {
         connectionGeneration += 1
+        knownApps = nil
         let oldTransport = transport
         transport = nil
         let held = pressed.drain()
@@ -267,7 +270,14 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     }
 
     func apps() async throws -> [TVApp] {
-        []
+        guard transport != nil else { throw TVControlError.unreachable }
+        if let knownApps { return knownApps }
+        let generation = connectionGeneration
+        let found = try await appClient.installed()
+        guard connectionGeneration == generation else { throw CancellationError() }
+        // An empty answer isn't kept, so Try Again really asks again.
+        if !found.isEmpty { knownApps = found }
+        return found
     }
 
     func inputs() async throws -> [TVInput] {
@@ -281,7 +291,12 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     }
 
     func launch(app: TVApp) async throws {
-        throw TVControlError.unsupported
+        guard transport != nil else { throw TVControlError.unreachable }
+        try await appClient.launch(id: app.id)
+    }
+
+    private var appClient: SamsungAppClient {
+        SamsungAppClient(host: device.host, port: Self.restPort, session: restSession)
     }
 
     func select(input: TVInput) async throws {
@@ -370,6 +385,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
                 .volume,
                 .mute,
                 .inputSelection,
+                .appLaunching,
                 .playback,
                 .channels
             ],

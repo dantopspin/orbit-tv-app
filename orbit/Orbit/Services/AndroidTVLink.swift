@@ -229,11 +229,53 @@ final class AndroidTVLink {
     }
 }
 
+/// Which text field is open on the TV. The TV ignores typing that doesn't
+/// carry its latest counters (behavior documented by androidtvremote2).
+struct AndroidTVTextField {
+    private var app = 0
+    private var field = 0
+    private var hasApp = false
+    private var hasField = false
+
+    mutating func read(_ message: AndroidTVMessage) {
+        if let inject = message.bytes(20).flatMap(AndroidTVMessage.init) {
+            app = Self.counter(inject.bytes(1))
+            field = Self.counter(inject.bytes(2))
+            hasApp = app != 0
+            hasField = field != 0
+        } else if let show = message.bytes(22).flatMap(AndroidTVMessage.init), let status = show.bytes(2) {
+            field = Self.counter(status)
+            hasField = true
+        } else if let edit = message.bytes(21).flatMap(AndroidTVMessage.init) {
+            // An echo of an edit. Only useful when nothing better was sent.
+            if !hasApp { app = edit.number(1) ?? 0 }
+            if !hasField { field = edit.number(2) ?? 0 }
+        }
+    }
+
+    /// Inserts the text and leaves the cursor behind it.
+    func message(typing text: String) -> [UInt8] {
+        // Android counts text in UTF-16 units.
+        let end = UInt(text.utf16.count)
+        let value = AndroidTVWire.number(1, end) + AndroidTVWire.number(2, end) + AndroidTVWire.text(3, text)
+        let edit = AndroidTVWire.number(1, 1) + AndroidTVWire.bytes(2, value)
+        var body = AndroidTVWire.number(1, UInt(bitPattern: app))
+        body += AndroidTVWire.number(2, UInt(bitPattern: field))
+        body += AndroidTVWire.bytes(3, edit)
+        return AndroidTVWire.bytes(21, body)
+    }
+
+    private static func counter(_ bytes: [UInt8]?) -> Int {
+        bytes.flatMap(AndroidTVMessage.init)?.number(1) ?? 0
+    }
+}
+
 /// The remote-control service: introduces Orbit, then carries key presses.
 @MainActor
 final class AndroidTVRemoteSession {
     /// The features Orbit asks for, as it always has.
     private static let features: UInt = 622
+    private static let typingFeature = 4
     /// How long a box may stay silent after it accepted Orbit. Some never
     /// say that they started, but already take key presses.
     private static let startGrace: TimeInterval = 1.5
@@ -245,6 +287,9 @@ final class AndroidTVRemoteSession {
     private let gate = AdapterCallbackGate<Void>()
     private var graceTask: Task<Void, Never>?
     private var isStarted = false
+    private var textField = AndroidTVTextField()
+    /// False only when the TV says that it can't take text.
+    private(set) var canType = true
 
     init(link: AndroidTVLink) {
         self.link = link
@@ -266,6 +311,8 @@ final class AndroidTVRemoteSession {
 
     func send(_ message: Data) { link.send(Array(message)) }
 
+    func type(_ text: String) { link.send(textField.message(typing: text)) }
+
     func close() {
         graceTask?.cancel()
         onDisconnect = nil
@@ -274,10 +321,15 @@ final class AndroidTVRemoteSession {
     }
 
     private func handle(_ message: AndroidTVMessage) {
+        textField.read(message)
+
         if let ping = message.bytes(8) {
             let value = AndroidTVMessage(ping)?.number(1) ?? 0
             link.send(AndroidTVWire.bytes(9, AndroidTVWire.number(1, UInt(bitPattern: value))))
-        } else if message.has(1) {
+        } else if let introduction = message.bytes(1) {
+            if let offered = AndroidTVMessage(introduction)?.number(1) {
+                canType = offered & Self.typingFeature != 0
+            }
             link.send(Self.introduction)
         } else if message.has(2) {
             link.send(AndroidTVWire.bytes(2, AndroidTVWire.number(1, Self.features)))

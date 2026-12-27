@@ -953,9 +953,11 @@ struct PremiumView: View {
         if hideWeekly {
             return PaywallText.trialEnding(purchases.trialEndDate)
         }
-        if feature != nil { return "Part of Orbit Pro." }
+        if let feature {
+            return feature == .swipe ? "Part of Orbit Pro." : "Part of Orbit Pro. Varies by TV."
+        }
         if secondTVName != nil { return "Free includes one TV. Pro adds them all." }
-        return "More ways to control every TV."
+        return "More control. Apps and typing vary by TV."
     }
 
     // MARK: Features
@@ -1574,6 +1576,17 @@ private struct AcknowledgementsView: View {
                 )
                 .font(.body)
                 .foregroundStyle(Color.orbitSecondary)
+
+                Text("samsung-tv-mcp")
+                    .font(.headline)
+
+                Text("Copyright © 2026 Marcelo Alvarenga Junior")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.orbitSecondary)
+
+                Text("Orbit’s way of finding and opening apps on Samsung TVs, and its list of app IDs, are based on samsung-tv-mcp, distributed under the MIT License.")
+                    .font(.body)
+                    .foregroundStyle(Color.orbitSecondary)
 
                 Text(mitLicense)
                     .font(.footnote.monospaced())

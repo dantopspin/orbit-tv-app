@@ -1152,6 +1152,44 @@ private actor AsyncGate {
     }
 }
 
+final class HeldPressesTests: XCTestCase {
+    func testFreshPressesAreSentOnceInOrder() {
+        var presses = HeldPresses()
+        XCTAssertTrue(presses.hold(.up, for: "tv", at: 10))
+        XCTAssertTrue(presses.hold(.select, for: "tv", at: 10.4))
+        XCTAssertEqual(presses.take(for: "tv", at: 11.4), [.up, .select])
+        XCTAssertEqual(presses.take(for: "tv", at: 11.4), [])
+    }
+
+    func testOldPressesAreForgotten() {
+        var presses = HeldPresses()
+        presses.hold(.up, for: "tv", at: 10)
+        presses.hold(.down, for: "tv", at: 11)
+        XCTAssertEqual(presses.take(for: "tv", at: 11.8), [.down])
+    }
+
+    func testOnlyTheLastTwoAreKept() {
+        var presses = HeldPresses()
+        for command in [RemoteCommand.up, .left, .home] { presses.hold(command, for: "tv", at: 10) }
+        XCTAssertEqual(presses.take(for: "tv", at: 10), [.left, .home])
+    }
+
+    func testPowerIsNeverHeld() {
+        var presses = HeldPresses()
+        XCTAssertFalse(presses.hold(.power, for: "tv", at: 10))
+        XCTAssertEqual(presses.take(for: "tv", at: 10), [])
+    }
+
+    func testAnotherTVNeverGetsThem() {
+        var presses = HeldPresses()
+        presses.hold(.up, for: "tv", at: 10)
+        XCTAssertEqual(presses.take(for: "other", at: 10), [])
+        presses.hold(.up, for: "tv", at: 10)
+        presses.hold(.down, for: "other", at: 10)
+        XCTAssertEqual(presses.take(for: "other", at: 10), [.down])
+    }
+}
+
 
 final class InstallationCredentialMigrationTests: XCTestCase {
     func testExistingNativeStatePreservesCredentialsWhenMarkerIsMissing() throws {

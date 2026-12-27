@@ -841,17 +841,17 @@ struct RemoteView: View {
                     } else {
                         topBar
 
-                        if appModel.connectionState == .unavailable {
+                        if appModel.connectionState == .unavailable, !appModel.isBrieflyLost {
                             connectionAdvice
                         }
 
                         pad
                             .frame(maxWidth: 312, maxHeight: scrolls ? nil : 312)
                             .frame(maxHeight: scrolls ? nil : .infinity)
-                            .modifier(RemoteControlsEnabled(isEnabled: controlsEnabled))
+                            .modifier(RemoteControlsEnabled(isEnabled: controlsEnabled || takesEarlyPresses, isDimmed: !controlsEnabled))
 
                         keyRows(height: keyHeight, spacing: spacing)
-                            .modifier(RemoteControlsEnabled(isEnabled: controlsEnabled))
+                            .modifier(RemoteControlsEnabled(isEnabled: controlsEnabled || takesEarlyPresses, isDimmed: !controlsEnabled))
                     }
                 }
                 .padding(.horizontal, OrbitLayout.margin)
@@ -1024,6 +1024,9 @@ struct RemoteView: View {
             }
         )
     }
+
+    /// Orbit is about to be back, so a press is kept for a moment.
+    private var takesEarlyPresses: Bool { appModel.takesPressesWhileReconnecting }
 
     private var controlsEnabled: Bool {
         appModel.connectionState == .connected ||
@@ -1242,7 +1245,7 @@ struct RemoteView: View {
                                     : .orbitSecondary
                                 )
                                 .frame(width: 8, height: 8)
-                            Text(appModel.connectionState.label)
+                            Text((appModel.isBrieflyLost ? TVConnectionState.connecting : appModel.connectionState).label)
                                 .font(.footnote)
                                 .foregroundStyle(Color.orbitSecondary)
                                 .lineLimit(1)
@@ -1305,6 +1308,12 @@ struct ConnectionStatusBar: View {
 
     var body: some View {
         switch appModel.connectionState {
+        case .unavailable where appModel.isBrieflyLost:
+            RemoteStatusBar(title: "Reconnecting to your TV…") {
+                ProgressView()
+                    .padding(.trailing, 10)
+            }
+
         case .unavailable:
             RemoteStatusBar(
                 title: ConnectionProblem(message: appModel.connectionMessage).title
@@ -1343,12 +1352,13 @@ struct ConnectionStatusBar: View {
 /// Keys the TV can't receive right now are dimmed and don't respond.
 struct RemoteControlsEnabled: ViewModifier {
     let isEnabled: Bool
+    var isDimmed: Bool?
 
     func body(content: Content) -> some View {
         content
             .disabled(!isEnabled)
             .allowsHitTesting(isEnabled)
-            .opacity(isEnabled ? 1 : 0.38)
+            .opacity(isDimmed ?? !isEnabled ? 0.38 : 1)
     }
 }
 
@@ -1772,6 +1782,14 @@ struct AppsInputsView: View {
         )
     }
 
+    private var noAppsMessage: String {
+        guard request.isSupported, appModel.connectionState == .connected,
+              appModel.currentDevice?.platform == .samsung else {
+            return "Make sure the TV is connected, then try again."
+        }
+        return "Your Samsung TV didn’t name any apps Orbit knows. Press Home on the remote to open them on the TV."
+    }
+
     private var showsShortcuts: Bool {
         appModel.currentCapabilities.contains(.appShortcuts)
     }
@@ -1802,8 +1820,7 @@ struct AppsInputsView: View {
                     if !request.isSupported || apps.isEmpty {
                         emptyState(
                             title: "No apps available",
-                            message:
-                                "Make sure the TV is connected, then try again."
+                            message: noAppsMessage
                         )
                     } else {
                         if showsShortcuts {

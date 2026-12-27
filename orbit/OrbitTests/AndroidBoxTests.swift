@@ -23,10 +23,15 @@ final class FakeAndroidBox {
         var isPaired = false
         /// Accepts pairing codes on its pairing port.
         var allowsPairing = true
+        /// Says that it can take text.
+        var takesText = true
+        var refusesApps = false
     }
 
     var habits: Habits
     private(set) var keysPressed = 0
+    private(set) var typed: [[UInt8]] = []
+    private(set) var appsAsked = 0
     private(set) var pongs = 0
     private(set) var pairingsStarted = 0
     private(set) var remoteConnections = 0
@@ -61,6 +66,12 @@ final class FakeAndroidBox {
 
     func ping(_ value: UInt8) {
         connections.last.map { send([0x42, 0x02, 0x08, value], on: $0) }
+    }
+
+    /// Opens a text field on the box, the way Android TV announces one.
+    func openTextField(app: UInt8, field number: UInt8) {
+        let body = field([0x0a], [0x08, app]) + field([0x12], [0x08, number])
+        connections.last.map { send(field([0xa2, 0x01], body), on: $0) }
     }
 
     /// The code the box shows: a check byte, then four digits of its choice.
@@ -131,7 +142,8 @@ final class FakeAndroidBox {
         info += text(0x22, "11")
         info += text(0x2a, "com.google.android.tv.remote.service")
         info += text(0x32, "5.0.396643028")
-        send(field([0x0a], [0x08, 0xee, 0x04] + field([0x12], info)), on: connection)
+        let features: [UInt8] = [0x08, habits.takesText ? 0xee : 0xea, 0x04]
+        send(field([0x0a], features + field([0x12], info)), on: connection)
 
         read(connection) { [weak self] message in
             guard let self else { return }
@@ -150,6 +162,12 @@ final class FakeAndroidBox {
                 }
             case 0x4a: pongs += 1
             case 0x52: keysPressed += 1
+            case 0xaa: typed.append(message)
+            case 0xd2:
+                appsAsked += 1
+                if habits.refusesApps {
+                    send(field([0x1a], [0x08, 0x01] + field([0x12], message)), on: connection)
+                }
             default: break
             }
         }
@@ -377,6 +395,61 @@ final class AndroidBoxTests: XCTestCase {
         XCTFail("The loss was never reported")
     }
 
+    // MARK: Typing and apps
+
+    func testTypingCarriesTheOpenTextFieldsCounters() async throws {
+        try await start { $0.isPaired = true }
+        let info = try await makeAdapter().connect()
+        XCTAssertTrue(info.capabilities.contains(.keyboard))
+        box.openTextField(app: 7, field: 9)
+        box.ping(1)
+        try await eventually("Orbit didn't read the text field") { box.pongs == 1 }
+
+        try await adapters[0].send(text: "hé😀")
+        try await eventually("The box never got the text") { box.typed.count == 1 }
+        // "hé😀" is 7 bytes, and 4 of the units Android counts.
+        var expected: [UInt8] = [0xaa, 0x01, 23, 0x08, 7, 0x10, 9, 0x1a, 17, 0x08, 1, 0x12, 13]
+        expected += [0x08, 4, 0x10, 4, 0x1a, 7]
+        expected += Array("hé😀".utf8)
+        XCTAssertEqual(box.typed.first, expected)
+    }
+
+    func testBoxThatCannotTakeTextOffersNoKeyboard() async throws {
+        try await start { $0.isPaired = true; $0.takesText = false }
+        let info = try await makeAdapter().connect()
+        XCTAssertFalse(info.capabilities.contains(.keyboard))
+        do {
+            try await adapters[0].send(text: "a")
+            XCTFail("Text was sent to a box that can't take it")
+        } catch TVControlError.unsupported {}
+    }
+
+    func testButtonsWorkWhileAnAppOpens() async throws {
+        try await start { $0.isPaired = true }
+        let adapter = makeAdapter()
+        _ = try await adapter.connect()
+        let apps = try await adapter.apps()
+        let app = try XCTUnwrap(apps.first)
+
+        let started = ContinuousClock.now
+        try await adapter.launch(app: app)
+        try await adapter.send(.volumeUp)
+        XCTAssertLessThan(started.duration(to: .now), .milliseconds(300))
+        try await eventually("The button waited for the app") { box.keysPressed == 1 && box.appsAsked == 1 }
+        try await adapter.confirmLaunch()
+    }
+
+    func testRefusedAppIsStillReported() async throws {
+        try await start { $0.isPaired = true; $0.refusesApps = true }
+        let adapter = makeAdapter()
+        _ = try await adapter.connect()
+        try await adapter.launch(app: TVApp(id: "netflix", name: "Netflix"))
+        do {
+            try await adapter.confirmLaunch()
+            XCTFail("A refused app was reported as opened")
+        } catch TVControlError.rejected {}
+    }
+
     // MARK: A saved TV
 
     /// Saves the box the way the app does: by connecting to it once.
@@ -445,6 +518,25 @@ final class AndroidBoxTests: XCTestCase {
 }
 
 final class AndroidTVWireTests: XCTestCase {
+    private func message(_ bytes: [UInt8]) throws -> AndroidTVMessage {
+        try XCTUnwrap(AndroidTVMessage(bytes))
+    }
+
+    func testAnEchoedEditNeverReplacesTheRealCounters() throws {
+        let inject: [UInt8] = [0xa2, 0x01, 8, 0x0a, 2, 0x08, 7, 0x12, 2, 0x08, 9]
+        let echo: [UInt8] = [0xaa, 0x01, 4, 0x08, 1, 0x10, 2]
+        let show: [UInt8] = [0xb2, 0x01, 4, 0x12, 2, 0x08, 11]
+
+        var field = AndroidTVTextField()
+        field.read(try message(echo))
+        XCTAssertEqual(Array(field.message(typing: "a")[3..<7]), [0x08, 1, 0x10, 2])
+        field.read(try message(inject))
+        field.read(try message(echo))
+        XCTAssertEqual(Array(field.message(typing: "a")[3..<7]), [0x08, 7, 0x10, 9])
+        field.read(try message(show))
+        XCTAssertEqual(Array(field.message(typing: "a")[3..<7]), [0x08, 7, 0x10, 11])
+    }
+
     func testMessagesSurviveAnySplitOrJoin() throws {
         let first = [UInt8](repeating: 1, count: 200)
         let second: [UInt8] = [8, 2]

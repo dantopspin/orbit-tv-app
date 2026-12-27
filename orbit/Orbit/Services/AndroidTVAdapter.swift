@@ -23,6 +23,7 @@ final class AndroidTVAdapter: TVControlling {
     private var remoteGeneration = 0
     private var pressed = NativePressLedger()
     private var appLinkObserver: AndroidTVAppLinkObserver?
+    private var launchCheck: (token: UUID, observer: AndroidTVAppLinkObserver, generation: Int)?
     private var lifecycleGeneration = 0
 
     init(
@@ -269,7 +270,10 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     func send(text: String) async throws {
-        throw TVControlError.unsupported
+        guard !text.isEmpty else { return }
+        guard let remote else { throw TVControlError.unreachable }
+        guard remote.canType else { throw TVControlError.unsupported }
+        remote.type(text)
     }
 
     func apps() async throws -> [TVApp] {
@@ -294,16 +298,21 @@ final class AndroidTVAdapter: TVControlling {
         guard let link = AndroidTVAppShortcuts.link(for: app.id) else {
             throw TVControlError.unsupported
         }
-        let generation = remoteGeneration
-        let token = observer.begin(link: link)
-        defer { observer.finish(token: token) }
+        launchCheck = (observer.begin(link: link), observer, remoteGeneration)
         // DeepLink is already provided by the pinned MIT package. Only
         // allowlisted ASCII HTTPS URLs are used, not arbitrary intents.
         remote.send(DeepLink(link).data)
-        // The protocol does not affirm that an app opened. Observe explicit
-        // correlated rejections briefly, but never claim an install check.
+    }
+
+    /// The protocol does not affirm that an app opened. Observe explicit
+    /// correlated rejections briefly, but never claim an install check.
+    func confirmLaunch() async throws {
+        guard let (token, observer, generation) = launchCheck else { return }
+        launchCheck = nil
+        defer { observer.finish(token: token) }
+
         try await Task.sleep(nanoseconds: 900_000_000)
-        guard remoteGeneration == generation, self.remote === remote else { throw CancellationError() }
+        guard remoteGeneration == generation, remote != nil else { throw CancellationError() }
         if observer.disconnected { throw TVControlError.unreachable }
         if observer.rejected(token: token) {
             throw TVControlError.rejected(status: nil,
@@ -337,7 +346,8 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     private var capabilities: Set<TVCapability> {
-        [
+        let typing: Set<TVCapability> = remote?.canType == false ? [] : [.keyboard]
+        return typing.union([
             .directionalNavigation,
             .nativePressRelease,
             .appShortcuts,
@@ -349,7 +359,7 @@ final class AndroidTVAdapter: TVControlling {
             .playback,
             .channels,
             .appLaunching
-        ]
+        ])
     }
 
     private var hasPairingMarker: Bool {

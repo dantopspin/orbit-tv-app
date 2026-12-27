@@ -18,6 +18,26 @@ The upstream MIT license is available at:
 https://github.com/odyshewroman/AndroidTVRemoteControl/blob/main/LICENSE.md
 
 
+## samsung-tv-mcp
+
+Repository: [alvarengajr1/samsung-tv-mcp](https://github.com/alvarengajr1/samsung-tv-mcp)
+
+License: MIT
+
+Copyright (c) 2026 Marcelo Alvarenga Junior
+
+`SamsungApps.swift` follows this project's approach of asking a Samsung TV
+about one known app at a time, and uses app IDs from its catalog. The Swift
+code is Orbit's own. The MIT text below under "vizaio MIT notice" applies here
+too, with the copyright line above.
+
+## Android TV typing
+
+The text-field counters and the insert message in `AndroidTVLink.swift` follow
+the behavior documented by
+[androidtvremote2](https://github.com/tronikos/androidtvremote2) (Apache-2.0).
+Orbit's Swift implementation is independent; no source is incorporated.
+
 ## Discovery protocol research
 
 The fixed Bonjour service types and manufacturer TXT-field strategy were
