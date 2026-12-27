@@ -35,7 +35,7 @@ final class StoreKitFlowTests: XCTestCase {
     }
 
     private func buy(_ productID: String) async throws -> UInt64 {
-        nonisolated(unsafe) let session = session!
+        let session = session!
         return try await within(30, "Buying \(productID)") { try await session.buyProduct(identifier: productID).id }
     }
 
@@ -101,6 +101,11 @@ final class StoreKitFlowTests: XCTestCase {
     func testASubscriptionGivesProUntilItExpires() async throws {
         _ = try await buy(PurchaseManager.yearlyID)
         let purchases = await purchases("Yearly gave no Pro") { $0.activeProductID == PurchaseManager.yearlyID }
+        // Pro starts before the test store has finished its own syncing, which
+        // took 20 seconds on a slow machine. Let it finish before the next event.
+        try await within(40, "Listing what the test store sold") {
+            for await _ in Transaction.currentEntitlements {}
+        }
         try session.expireSubscription(productIdentifier: PurchaseManager.yearlyID)
         await wait("An ended subscription kept Pro", purchases) { !$0.isPremium }
     }

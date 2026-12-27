@@ -12,7 +12,7 @@ struct SmartCastEnvelope {
             throw TVControlError.permissionDenied("Vizio pairing is required.")
         }
         guard (200..<300).contains(statusCode), data.count <= 512_000,
-              let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let root = Self.normalize(raw) as? [String: Any],
               let status = root["status"] as? [String: Any],
               let result = status["result"] as? String else {
@@ -217,6 +217,9 @@ private final class SmartCastTrust: NSObject, URLSessionTaskDelegate, @unchecked
     private var pin: String?
 
     init(host: String, port: Int) { self.host = host; self.port = port }
+    #if DEBUG
+    init(host: String, port: Int, testPin: String) { self.host = host; self.port = port; pin = testPin }
+    #endif
 
     var fingerprint: String? {
         lock.lock(); defer { lock.unlock() }
@@ -261,16 +264,31 @@ final class VizioSmartCastAdapter: TVControlling {
     private let expectedIdentity: String?
     private let emitter = TVAdapterEventEmitter()
     var events: AsyncStream<TVAdapterEvent> { emitter.stream }
-    private var transport: URLSession?
+    private var transport: TVRequestSession?
     private var trust: SmartCastTrust?
     private var credential: SmartCastCredential?
     private var challenge: SmartCastPairChallenge?
     private var installationID: String?
     private var generation = 0
+    #if DEBUG
+    /// Stands in for the secure connection and the certificate it showed.
+    var makeTestSession: (() -> (session: URLSession, certificate: String))?
+    #endif
 
     init(device: TVDevice, expectedIdentity: String? = nil) {
         self.device = device
         self.expectedIdentity = expectedIdentity
+    }
+
+    static func configuration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 3
+        configuration.timeoutIntervalForResource = 6
+        configuration.waitsForConnectivity = false
+        configuration.httpShouldSetCookies = false
+        configuration.urlCache = nil
+        configuration.connectionProxyDictionary = [:]
+        return configuration
     }
 
     static func probe(host: String) async -> TVDevice? {
@@ -289,17 +307,18 @@ final class VizioSmartCastAdapter: TVControlling {
         let host = device.host
         let port = device.port ?? 7345
         guard SmartCastWire.validHost(host), [7345, 9000].contains(port) else { throw TVControlError.invalidResponse }
+        #if DEBUG
+        if transport == nil, let test = makeTestSession?() {
+            transport = TVRequestSession(test.session)
+            trust = SmartCastTrust(host: host, port: port, testPin: test.certificate)
+        }
+        #endif
         if transport == nil {
             let delegate = SmartCastTrust(host: host, port: port)
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.timeoutIntervalForRequest = 3
-            configuration.timeoutIntervalForResource = 6
-            configuration.waitsForConnectivity = false
-            configuration.httpShouldSetCookies = false
-            configuration.urlCache = nil
-            configuration.connectionProxyDictionary = [:]
             trust = delegate
-            transport = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+            transport = TVRequestSession(
+                URLSession(configuration: Self.configuration(), delegate: delegate, delegateQueue: nil)
+            )
         }
         let identity = try await request("/state/device/deviceinfo").tvIdentity()
         if let expectedIdentity, expectedIdentity != identity.id { throw TVControlError.otherDevice }
@@ -364,7 +383,7 @@ final class VizioSmartCastAdapter: TVControlling {
 
     func disconnect() async {
         generation += 1
-        transport?.invalidateAndCancel()
+        transport?.close()
         transport = nil
         trust = nil
         credential = nil

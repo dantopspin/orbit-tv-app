@@ -128,7 +128,7 @@ private final class JointSpaceNoRedirect: NSObject, URLSessionTaskDelegate, @unc
 final class PhilipsJointSpaceV1Adapter: TVControlling {
     private(set) var device: TVDevice
     private let expectedIdentity: String?
-    private var session: URLSession?
+    private var requests: TVRequestSession?
     private let injectedSession: URLSession?
     private var generation = 0
     private var connected = false
@@ -136,12 +136,10 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
     init(device: TVDevice, expectedIdentity: String? = nil, session: URLSession? = nil) {
         self.device = device
         self.expectedIdentity = expectedIdentity
-        self.session = session
         self.injectedSession = session
     }
 
-    private func activeSession() -> URLSession {
-        if let session { return session }
+    static func configuration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 2.5
         config.timeoutIntervalForResource = 4
@@ -149,9 +147,16 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.connectionProxyDictionary = [:]
-        let session = URLSession(configuration: config, delegate: JointSpaceNoRedirect(), delegateQueue: nil)
-        self.session = session
-        return session
+        return config
+    }
+
+    private func activeSession() -> TVRequestSession {
+        if let requests { return requests }
+        let requests = injectedSession.map { TVRequestSession($0, isOwned: false) } ?? TVRequestSession(
+            URLSession(configuration: Self.configuration(), delegate: JointSpaceNoRedirect(), delegateQueue: nil)
+        )
+        self.requests = requests
+        return requests
     }
 
     static func probe(host: String) async -> TVDevice? {
@@ -199,7 +204,8 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
     func disconnect() async {
         generation += 1
         connected = false
-        if injectedSession == nil { session?.invalidateAndCancel(); session = nil }
+        requests?.close()
+        requests = nil
     }
 
     func send(_ command: RemoteCommand) async throws {
@@ -255,8 +261,9 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
         guard connected else { throw TVControlError.unreachable }
         let data = try await request("system")
         try check(epoch)
-        let observed = try? JointSpaceV1Identity.parse(data)
-        guard connected, observed?.id == device.id else {
+        // An unreadable answer stops this press, but isn't another device.
+        let observed = try JointSpaceV1Identity.parse(data)
+        guard connected, observed.id == device.id else {
             connected = false
             throw TVControlError.otherDevice
         }

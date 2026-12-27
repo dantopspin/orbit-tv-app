@@ -5,6 +5,7 @@ import XCTest
 private final class LinkedTV: TVControlling {
     let device: TVDevice
     var sendError: Error?
+    var isOpen = true
     var onSend: () async -> Void = {}
     private(set) var log: [String] = []
 
@@ -92,24 +93,27 @@ final class StayingConnectedTests: XCTestCase {
     func testADroppedConnectionIsMadeAgain() async throws {
         let session = session()
         try await press(.up, session)
-        made[0].sendError = TVControlError.unreachable
+        made[0].isOpen = false
         try await press(.down, session)
         XCTAssertEqual(made.map(\.log), [["connect", "up", "disconnect"], ["connect", "down"]])
         await session.close()
     }
 
     /// The first press may have arrived. A second would turn the TV back on.
-    func testPowerIsNotRepeatedAfterADrop() async throws {
-        let session = session()
-        try await press(.up, session)
-        made[0].sendError = TVControlError.unreachable
-        do {
-            try await press(.power, session)
-            XCTFail("Power should fail")
-        } catch {
-            XCTAssertEqual(error as? TVShortcutError, .unreachable("Test TV"))
+    func testAPressThatMayHaveArrivedIsReportedNotRepeated() async throws {
+        for command in [RemoteCommand.power, .mute, .channelUp] {
+            made = []
+            let session = session()
+            try await press(.up, session)
+            made[0].sendError = TVControlError.unreachable
+            do {
+                try await press(command, session)
+                XCTFail("\(command) should fail")
+            } catch {
+                XCTAssertEqual(error as? TVShortcutError, .unreachable("Test TV"))
+            }
+            XCTAssertEqual(made.count, 1, "\(command)")
         }
-        XCTAssertEqual(made.count, 1)
     }
 
     /// The TV was removed, or needs Pro now, in the middle of a press.

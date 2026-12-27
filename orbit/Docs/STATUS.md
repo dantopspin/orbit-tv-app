@@ -68,6 +68,34 @@ Orbit's own part of a press takes 0.06 ms, changing TVs 1 ms. Each Samsung
 search or connection used to leave 6.6 KB behind, now 0.3 KB. Discovery,
 pairing, battery and real delays can only be measured on an iPhone.
 
+### Engine stabilization (December 2026)
+
+The list of brands, rules and fixed faults is in ENGINE_CONTRACT_AUDIT.md.
+Measured on a MacBook Air M4 against pretend TVs that answer at once, so this is
+only Orbit's own part (`EngineSpeedTests` prints it on every run):
+
+| | First connection | Connecting again | One press |
+| --- | --- | --- | --- |
+| Samsung | 7.6 ms | 3.0 ms | 0.03 ms |
+| LG | 0.9 ms | 0.6 ms | 0.02 ms |
+| Vizio | 10.2 ms | 8.4 ms | 2.7 ms |
+| Philips | 6.2 ms | 5.4 ms | 5.6 ms |
+| Panasonic | 6.8 ms | 5.5 ms | 5.4 ms (2.8 before) |
+| Vestel | 6.5 ms | 6.0 ms | 6.1 ms (2.6 before) |
+
+Vizio, Philips, Panasonic and Vestel take a new request per press. Panasonic and
+Vestel now also ask who is there first, so on a real TV a press takes about
+twice as long as its answer; that isn't measured. An announced TV is listed
+within 0.1 ms. A moved Android TV box was found again in 0.2 s. 100 failed
+connections left 1.6 MB (LG) and nothing (the others). An open
+remote that nobody touches used 0.16 % of one processor core. 200 more
+connections added 0.3 MB (Samsung) and 0.7 MB (LG). Battery, Wi-Fi and real
+delays are not measured.
+
+Every pull request runs the unit tests, the purchase tests on their own, and a
+Release build with its package check. `long-run.yml` lives 400 random days once a
+week, or by hand with a chosen number.
+
 ## Remaining before internal TestFlight
 
 Items requiring repository work:

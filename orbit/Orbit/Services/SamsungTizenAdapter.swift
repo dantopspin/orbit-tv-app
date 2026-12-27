@@ -30,6 +30,8 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         eventEmitter.stream
     }
 
+    var isOpen: Bool { transport?.isOpen == true }
+
     static func hasStoredCredential(
         for device: TVDevice
     ) -> Bool {
@@ -50,20 +52,23 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         self.device = device
         self.expectedIdentity = expectedIdentity
 
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 2.5
-        configuration.timeoutIntervalForResource = 4.0
-        configuration.waitsForConnectivity = false
-
         ownsRestSession = restSession == nil
         self.restSession = restSession ?? URLSession(
-            configuration: configuration,
+            configuration: Self.restConfiguration(),
             delegate: SamsungMetadataRedirectDelegate(),
             delegateQueue: nil
         )
         self.trustDelegate = LocalTVTrust(
             host: device.host
         )
+    }
+
+    static func restConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 2.5
+        configuration.timeoutIntervalForResource = 4.0
+        configuration.waitsForConnectivity = false
+        return configuration
     }
 
     // iOS keeps a session, and everything it holds, until it is told that the
@@ -521,7 +526,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     private func parseEnvelope(
         _ data: Data
     ) throws -> SamsungWebSocketEnvelope {
-        guard let root = try JSONSerialization.jsonObject(
+        guard let root = try? JSONSerialization.jsonObject(
             with: data
         ) as? [String: Any] else {
             throw TVControlError.invalidResponse
@@ -598,7 +603,7 @@ private struct SamsungTVMetadata {
     static func parse(
         data: Data
     ) throws -> SamsungTVMetadata {
-        guard let root = try JSONSerialization.jsonObject(
+        guard let root = try? JSONSerialization.jsonObject(
             with: data
         ) as? [String: Any],
         let device = root["device"] as? [String: Any] else {

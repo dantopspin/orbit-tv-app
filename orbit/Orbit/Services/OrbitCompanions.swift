@@ -81,6 +81,8 @@ extension AppModel {
                 if deviceStore.selectedDevice == nil { throw TVShortcutError.noTV }
             case .press(let button, let tvID):
                 guard let command = RemoteCommand(rawValue: button) else { throw TVShortcutError.unsupported("Your TV") }
+                // Never on whichever TV happens to be chosen by now.
+                guard let tvID else { throw TVShortcutError.noTV }
                 try await runShortcut(.press(command, times: 1), deviceID: tvID, lifetime: Self.companionLifetime)
             case .open(let app, let tvID):
                 try await runShortcut(.open(TVApp(id: app.id, name: app.name)), deviceID: tvID, lifetime: Self.companionLifetime)
@@ -109,7 +111,7 @@ final class OrbitCompanions: NSObject {
 
     private weak var model: AppModel?
     private var sentToWatch: OrbitSnapshot?
-    private var inbox = WatchInbox()
+    private let desk = WatchDesk()
 
     /// Runs at every launch, with or without a screen: a press on the Watch
     /// starts Orbit in the background and is delivered once this is ready.
@@ -166,11 +168,8 @@ final class OrbitCompanions: NSObject {
 
     private func answer(_ data: Data) async -> Data {
         guard let model, let envelope = WatchWire.decode(WatchEnvelope.self, from: data) else { return Data() }
-        switch inbox.check(envelope) {
-        case .run: return WatchWire.encode(await model.answer(envelope.request))
-        case .repeated: return WatchWire.encode(WatchReply(snapshot: model.companionSnapshot))
-        case .late: return WatchWire.encode(WatchReply(snapshot: model.companionSnapshot, problem: .noAnswer))
-        }
+        let reply = await desk.answer(envelope) { await model.answer($0) }
+        return WatchWire.encode(reply ?? WatchReply(snapshot: model.companionSnapshot, problem: .noAnswer))
     }
 }
 

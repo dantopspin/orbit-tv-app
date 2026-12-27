@@ -19,6 +19,7 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     var liveState: TVLiveState { remote?.report ?? TVLiveState() }
+    var isOpen: Bool { remote?.isOpen == true }
 
     private var pairing: AndroidTVPairingSession?
     private var remote: AndroidTVRemoteSession?
@@ -93,7 +94,7 @@ final class AndroidTVAdapter: TVControlling {
             // A TV that just refused is there, so a slow answer is not a no:
             // giving up early hides the code from a new user.
             let canPair = await LocalTCPProbe.isReachable(
-                host: device.host, port: ports.pairing, timeout: refused ? 4.0 : 1.0
+                host: ports.host ?? device.host, port: ports.pairing, timeout: refused ? 4.0 : 1.0
             )
             guard lifecycleGeneration == generation else { throw CancellationError() }
             try Task.checkCancellation()
@@ -140,16 +141,14 @@ final class AndroidTVAdapter: TVControlling {
         oldRemote?.onDisconnect = nil
         let held = pressed.drain()
         if let oldRemote {
+            var letGo = false
             for command in held {
-                if let key = try? Self.key(for: command) {
-                    oldRemote.send(KeyPress(key, .END_LONG).data)
-                }
+                guard let key = try? Self.key(for: command) else { continue }
+                if (try? await oldRemote.send(KeyPress(key, .END_LONG).data)) != nil { letGo = true }
             }
-            // Keys are sent without an acknowledgement. Give queued releases
-            // a short opportunity to flush.
-            if !held.isEmpty {
-                try? await Task.sleep(nanoseconds: 80_000_000)
-            }
+            // Keys are sent without an acknowledgement. Give a release that
+            // left the phone's queue a short opportunity to arrive.
+            if letGo { try? await Task.sleep(nanoseconds: 80_000_000) }
             oldRemote.close()
         }
     }
@@ -167,7 +166,7 @@ final class AndroidTVAdapter: TVControlling {
         let identity = try AndroidTVIdentityProvider.loadOrCreateIdentity()
         let session = AndroidTVPairingSession(
             link: try AndroidTVLink(
-                host: device.host, port: ports.pairing, identity: identity,
+                host: ports.host ?? device.host, port: ports.pairing, identity: identity,
                 serverKey: serverKeyBox, timeout: 10
             ),
             phoneKey: try AndroidTVIdentityProvider.publicKey(from: identity),
@@ -258,29 +257,40 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     func send(_ command: RemoteCommand) async throws {
+        try await transmit(KeyPress(try Self.key(for: command), .SHORT).data)
+    }
+
+    /// Fails when the connection is gone, so nothing counts as sent that
+    /// never left. A message that failed half-way is never sent again.
+    private func transmit(_ message: Data) async throws {
+        try await transmit { try await $0.send(message) }
+    }
+
+    private func transmit(_ work: (AndroidTVRemoteSession) async throws -> Void) async throws {
         guard let remote else { throw TVControlError.unreachable }
-        remote.send(KeyPress(try Self.key(for: command), .SHORT).data)
+        do { try await work(remote) } catch let error as AndroidTVLinkError { throw Self.controlError(for: error) }
     }
 
     func beginPress(_ command: RemoteCommand) async throws {
-        guard let remote else { throw TVControlError.unreachable }
+        guard remote != nil else { throw TVControlError.unreachable }
         let key = try Self.key(for: command)
         guard pressed.begin(command) else { return }
-        remote.send(KeyPress(key, .START_LONG).data)
+        try await transmit(KeyPress(key, .START_LONG).data)
     }
 
     func endPress(_ command: RemoteCommand) async throws {
         guard pressed.contains(command) else { return }
-        guard let remote else { throw TVControlError.unreachable }
-        remote.send(KeyPress(try Self.key(for: command), .END_LONG).data)
-        pressed.released(command)
+        // Stays on record until it left, so disconnecting tries once more.
+        let session = remote
+        try await transmit(KeyPress(try Self.key(for: command), .END_LONG).data)
+        if remote === session { pressed.released(command) }
     }
 
     func send(text: String) async throws {
         guard !text.isEmpty else { return }
         guard let remote else { throw TVControlError.unreachable }
         guard remote.canType else { throw TVControlError.unsupported }
-        remote.type(text)
+        try await transmit { try await $0.type(text) }
     }
 
     func apps() async throws -> [TVApp] {
@@ -299,16 +309,23 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     func launch(app: TVApp) async throws {
-        guard let remote, let observer = appLinkObserver else {
+        guard remote != nil, let observer = appLinkObserver else {
             throw TVControlError.unreachable
         }
         guard let link = AndroidTVAppShortcuts.link(for: app.id) else {
             throw TVControlError.unsupported
         }
-        launchCheck = (observer.begin(link: link), observer, remoteGeneration)
+        let token = observer.begin(link: link)
+        launchCheck = (token, observer, remoteGeneration)
         // DeepLink is already provided by the pinned MIT package. Only
         // allowlisted ASCII HTTPS URLs are used, not arbitrary intents.
-        remote.send(DeepLink(link).data)
+        do {
+            try await transmit(DeepLink(link).data)
+        } catch {
+            observer.finish(token: token)
+            launchCheck = nil
+            throw error
+        }
     }
 
     /// The protocol does not affirm that an app opened. Observe explicit
@@ -328,7 +345,7 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     func select(input: TVInput) async throws {
-        guard let remote else {
+        guard remote != nil else {
             throw TVControlError.unreachable
         }
 
@@ -349,7 +366,7 @@ final class AndroidTVAdapter: TVControlling {
             throw TVControlError.unsupported
         }
 
-        remote.send(KeyPress(key).data)
+        try await transmit(KeyPress(key).data)
     }
 
     /// Starts listening only when asked. See AndroidTVVoice.swift.
@@ -424,9 +441,10 @@ final class AndroidTVAdapter: TVControlling {
         serverKeyBox = AndroidTVServerKeyBox()
 
         let link = try AndroidTVLink(
-            host: device.host, port: ports.remote,
+            host: ports.host ?? device.host, port: ports.remote,
             identity: try AndroidTVIdentityProvider.loadOrCreateIdentity(),
-            serverKey: serverKeyBox, timeout: 6
+            serverKey: serverKeyBox, timeout: 6,
+            writeLimit: ports.writeLimit, write: ports.write
         )
         let session = AndroidTVRemoteSession(link: link, silence: silence)
         let observer = AndroidTVAppLinkObserver()
@@ -466,6 +484,11 @@ final class AndroidTVAdapter: TVControlling {
             self.eventEmitter.yield(.disconnected(
                 message: "Connection to the TV was lost. Orbit will keep trying to reconnect."
             ))
+        }
+        // It can end between the TV's last word and here, with nobody listening.
+        guard session.isOpen else {
+            closeRemote()
+            throw AndroidTVLinkError.closed(beforeFirstMessage: false)
         }
     }
 
@@ -630,9 +653,14 @@ final class AndroidTVAdapter: TVControlling {
 }
 
 /// Where the two Android TV services listen. Tests use their own.
-struct AndroidTVPorts {
+struct AndroidTVPorts: Sendable {
+    /// Where the TV really is, when a test only pretends its address.
+    var host: String?
     var remote: UInt16 = 6466
     var pairing: UInt16 = 6467
+    var writeLimit = AndroidTVLink.longestWrite
+    /// Tests stand in for the phone's network.
+    var write: AndroidTVLink.Writer?
 }
 
 private struct AndroidTVPairingMarker: Codable {

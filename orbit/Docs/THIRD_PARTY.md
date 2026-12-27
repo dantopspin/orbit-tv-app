@@ -163,6 +163,25 @@ swift-clocks, swift-property-based, toxiproxy and swift-protobuf were
 considered and not added. The tests use a small clock and a repeatable random
 generator of their own, and Orbit reads only a few protobuf fields.
 
+## Engine stabilization references, December 2026
+
+Read at these revisions. No code was copied and no package was added.
+
+| Project | License | Revision | Result |
+| --- | --- | --- | --- |
+| [tronikos/androidtvremote2](https://github.com/tronikos/androidtvremote2) | Apache-2.0 | `387de891bd7d` | Text counters, cursor and key bytes: Orbit already does the same |
+| [home-assistant-libs/aiowebostv](https://github.com/home-assistant-libs/aiowebostv) | Apache-2.0 | `1e2f8c9080a2` | Shutdown notice and longer wait for an answer: already the same |
+| [jareksedy/WebOSClient](https://github.com/jareksedy/WebOSClient) | MIT | `46f708bfe908` | Pairing without a signed manifest: Orbit never had one |
+| [wdesimini/TVCommanderKit](https://github.com/wdesimini/TVCommanderKit) | MIT | `4c7b27aefe30` | Typing uses the same message as Orbit |
+| [danielperna84/ha-philipsjs](https://github.com/danielperna84/ha-philipsjs) | MIT | `6113917b8c56` | Changes concern Ambilight and v6, which Orbit doesn't offer |
+| [raman325/vizaio](https://github.com/raman325/vizaio) | MIT | `5131743ecc62` | Recent changes concern soundbars |
+| [RevenueCat/purchases-ios](https://github.com/RevenueCat/purchases-ios) | MIT | `653c46210763` | Idea: start the test store before anything else asks, in its own process |
+
+Shopify/toxiproxy (MIT, `b8b62b6238c2`), pointfreeco/swift-clocks (MIT,
+`73807e1965e3`), apple/swift-nio (Apache-2.0, `f033a1d06891`), WeTransfer/Mocker
+(MIT, `77b5abb4c803`) and wiremock/wiremock (Apache-2.0, `750a4e3d66ef`) were
+considered for the pretend TVs. A few small test classes were enough.
+
 ## Engine phase three references, December 2026
 
 No code was copied and no package was added. Read for comparison:
@@ -175,3 +194,15 @@ No code was copied and no package was added. Read for comparison:
 Looked at and not needed: danielsaidi/GestureButton,
 dropbox/StoreKitTestHelpers, avnerbarr/FlockKit and apple/swift-async-algorithms.
 Apple's StoreKitTest and the project's own test helpers cover the same ground.
+
+Read for the last pass, again without copying code or adding a package:
+
+| Project | License | Revision | Result |
+| --- | --- | --- | --- |
+| [tronikos/androidtvremote2](https://github.com/tronikos/androidtvremote2) | Apache-2.0 | `387de891bd7d` | A lost connection has to reach whoever pressed (issue 20) |
+| [kud/androidtv-remote](https://github.com/kud/androidtv-remote) | MIT | `38bd46530211` | File list only |
+| [home-assistant/core](https://github.com/home-assistant/core) | Apache-2.0 | `fa71362ae97e` | One announcement can carry another box's address (issue 109314); a new address counts only after the box itself was asked |
+| [StevenLooman/async_upnp_client](https://github.com/StevenLooman/async_upnp_client) | Apache-2.0 | `51c155d8759a` | License and revision only |
+| [pupnp/pupnp](https://github.com/pupnp/pupnp) | BSD-3-Clause | `194908b61d11` | License and revision only |
+| [neoge/vestel_vr_remote](https://github.com/neoge/vestel_vr_remote) | MIT | `2a02c4f3384f` | Never checks who is there, and tests with a key press. Orbit does neither |
+| [florianholzapfel/panasonic-viera](https://github.com/florianholzapfel/panasonic-viera) | MIT | `4f2cf51d3058` | File list only |

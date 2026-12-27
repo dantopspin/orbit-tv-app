@@ -33,7 +33,7 @@ has 'SamsungTizenAdapter' || { echo "The app's code can't be read"; exit 1; }
 if has 'RokuAdapter|FireTVAdapter|SonyBraviaSupplement'; then
   echo "A brand meant only for test builds is inside the app"; exit 1
 fi
-if has 'TVHTTPFixture|FaultyChannel|FakeViera|PretendTV|FakeAndroidBox'; then
+if has 'TVHTTPFixture|FaultyChannel|FakeViera|Pretend(TV|Home|Set|Wire|Channel|Store)|FakeAndroidBox|makeTestSession|isUnderTest|triesUnfinishedBrands'; then
   echo "Test code is inside the app"; exit 1
 fi
 # Apple wants a reason for reading the clock that counts from the last restart.

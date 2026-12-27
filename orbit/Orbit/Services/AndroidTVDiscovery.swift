@@ -642,7 +642,9 @@ enum TVReconnectDiscovery {
     }
 
     @MainActor
-    static func identify(candidate: TVDevice, expectedID: String) async -> TVDevice? {
+    static func identify(
+        candidate: TVDevice, expectedID: String, ports: AndroidTVPorts = AndroidTVPorts()
+    ) async -> TVDevice? {
         guard !Task.isCancelled else { return nil }
         let identified: TVDevice?
         // Use an address-derived provisional input so the Samsung adapter
@@ -657,7 +659,7 @@ enum TVReconnectDiscovery {
             identified = try? await LGWebOSAdapter(device: probe).identify()
         case .androidTV:
             probe.id = "androidtv-\(candidate.host)"
-            identified = try? await AndroidTVAdapter(device: probe).identifyForSelection()
+            identified = try? await AndroidTVAdapter(device: probe, ports: ports).identifyForSelection()
         case .philips:
             probe.id = "philips-\(candidate.host)"
             let adapter = PhilipsJointSpaceV1Adapter(device: probe, expectedIdentity: expectedID)
@@ -728,21 +730,32 @@ enum TVReconnectDiscovery {
             let devices = await VizioBonjourScanner.scan(timeout: 3)
             return devices.first { $0.host != saved.host && TVReconnectIdentity.matches(expectedID: expectedID, platform: .vizio, candidate: $0) }
         case .androidTV:
-            return await TVDiscoveryStream.first { report in
-                await TVDiscoveryStream.check(
-                    AndroidTVBonjourScanner.stream(timeout: 3),
-                    limit: 4,
-                    retryAfter: 1,
-                    using: { candidate in
-                        guard candidate.host != saved.host else { return .skipped }
-                        return await identify(candidate: candidate, expectedID: expectedID)
-                            .map { .found($0) } ?? .skipped
-                    },
-                    report: report
-                )
-            }
+            return await findAndroidTV(
+                saved: saved, expectedID: expectedID, announced: AndroidTVBonjourScanner.stream(timeout: 3)
+            )
         default:
             return nil
+        }
+    }
+
+    /// An announcement only says where to look. Names and addresses can be old
+    /// or another TV's, so each candidate has to show the saved TV's key.
+    static func findAndroidTV(
+        saved: TVDevice, expectedID: String, announced: AsyncStream<TVDevice>,
+        ports: @escaping @Sendable (String) -> AndroidTVPorts = { _ in AndroidTVPorts() }
+    ) async -> TVDevice? {
+        await TVDiscoveryStream.first { report in
+            await TVDiscoveryStream.check(
+                announced,
+                limit: 4,
+                retryAfter: 1,
+                using: { candidate in
+                    guard candidate.host != saved.host else { return .skipped }
+                    return await identify(candidate: candidate, expectedID: expectedID, ports: ports(candidate.host))
+                        .map { .found($0) } ?? .skipped
+                },
+                report: report
+            )
         }
     }
 }

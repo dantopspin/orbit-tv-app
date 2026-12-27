@@ -78,12 +78,19 @@ struct PauseControl: ControlWidget {
 }
 
 @available(iOS 18.0, *)
+private struct CurrentTV: ControlValueProvider {
+    let previewValue: String? = nil
+    func currentValue() async throws -> String? { OrbitSharedStore().snapshot.tvID }
+}
+
+@available(iOS 18.0, *)
 @MainActor
 private func tvControl(
     _ button: String, _ title: LocalizedStringResource, _ symbol: String, _ description: LocalizedStringResource
 ) -> some ControlWidgetConfiguration {
-    StaticControlConfiguration(kind: "Orbit.\(button)") {
-        ControlWidgetButton(action: TVWidgetPressIntent(button)) {
+    // Renewed whenever another TV is chosen, so a tap always names its TV.
+    StaticControlConfiguration(kind: "Orbit.\(button)", provider: CurrentTV()) { tvID in
+        ControlWidgetButton(action: TVWidgetPressIntent(button, tvID: tvID)) {
             Label(String(localized: title), systemImage: symbol)
         }
     }

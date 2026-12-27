@@ -154,6 +154,167 @@ final class InterruptionTests: XCTestCase {
         XCTAssertFalse(purchases.isPremium)
     }
 
+    /// Seen on a slow test machine: Apple's list took 20 seconds.
+    func testAnAnswerThatComesAfterTheLimitStillCounts() async {
+        var waiting: [CheckedContinuation<[OwnedPurchase], Never>] = []
+        let purchases = PurchaseManager(answerLimit: 0.05, owned: {
+            await withCheckedContinuation { waiting.append($0) }
+        })
+        await purchases.refreshEntitlements()
+        await purchases.refreshEntitlements()
+        XCTAssertFalse(purchases.entitlementsResolved)
+
+        waiting[1].resume(returning: [lifetime])
+        await eventually("The late answer was thrown away") { purchases.hasLifetime }
+        // The older question's answer is even later, and out of date.
+        waiting[0].resume(returning: [])
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(purchases.hasLifetime)
+    }
+
+    /// A clock that moves only when the test says so.
+    @MainActor
+    private final class TestClock {
+        var now = Date(timeIntervalSince1970: 1_000_000)
+        private var sleepers: [UUID: (until: Date, wake: CheckedContinuation<Void, Error>)] = [:]
+        var waiting: Int { sleepers.count }
+
+        func sleep(_ seconds: TimeInterval) async throws {
+            let id = UUID(), until = now.addingTimeInterval(seconds)
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (wake: CheckedContinuation<Void, Error>) in
+                    if Task.isCancelled { wake.resume(throwing: CancellationError()) } else { sleepers[id] = (until: until, wake: wake) }
+                }
+            } onCancel: {
+                Task { @MainActor in self.end(id) }
+            }
+        }
+
+        private func end(_ id: UUID) { sleepers.removeValue(forKey: id)?.wake.resume(throwing: CancellationError()) }
+
+        func advance(by seconds: TimeInterval) {
+            now.addTimeInterval(seconds)
+            for (id, sleeper) in sleepers where sleeper.until <= now {
+                sleepers[id] = nil
+                sleeper.wake.resume()
+            }
+        }
+    }
+
+    /// An App Store that doesn't answer until told to, and stops when Orbit does.
+    @MainActor
+    private final class SilentStore {
+        private(set) var open: [Int: CheckedContinuation<[OwnedPurchase], Never>] = [:]
+        private(set) var asked = 0
+        private(set) var mostOpen = 0
+
+        func ask() async -> [OwnedPurchase] {
+            asked += 1
+            let number = asked
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { (wake: CheckedContinuation<[OwnedPurchase], Never>) in
+                    if Task.isCancelled { wake.resume(returning: []) } else { open[number] = wake }
+                    mostOpen = max(mostOpen, open.count)
+                }
+            } onCancel: {
+                Task { @MainActor in self.answer(number, []) }
+            }
+        }
+        func answer(_ number: Int, _ purchases: [OwnedPurchase]) { open.removeValue(forKey: number)?.resume(returning: purchases) }
+    }
+
+    func testQuestionsWithoutAnAnswerNeverPileUp() async {
+        let clock = TestClock(), store = SilentStore()
+        let purchases = PurchaseManager(now: { clock.now }, sleep: { try await clock.sleep($0) }, owned: { await store.ask() })
+        var returned = 0
+        for number in 1...20 {
+            Task { await purchases.refreshEntitlements(); returned += 1 }
+            await eventually("Question \(number)") { store.asked == number && store.open.count <= PurchaseManager.mostQuestions }
+        }
+        XCTAssertLessThanOrEqual(store.mostOpen, PurchaseManager.mostQuestions + 1)
+        XCTAssertEqual(store.open.keys.sorted(), [1, 19, 20])
+        await eventually("Everybody waits") { clock.waiting == 20 }
+        XCTAssertEqual(returned, 0, "Nobody is told there is nothing before the time is up")
+
+        clock.advance(by: 10)
+        await eventually("Somebody is still held up") { returned == 20 && clock.waiting == 3 }
+        // Silence unlocks nothing, and isn't taken for an answer.
+        XCTAssertFalse(purchases.isPremium)
+        XCTAssertFalse(purchases.entitlementsResolved)
+
+        // The first question is answered at last, then a newer one, then nobody.
+        store.answer(1, [])
+        await eventually("The first answer") { purchases.entitlementsResolved }
+        store.answer(20, [lifetime])
+        await eventually("The newest answer") { purchases.hasLifetime }
+        store.answer(19, [])
+        await eventually("Something was left over") { store.open.isEmpty && clock.waiting == 0 }
+        XCTAssertTrue(purchases.hasLifetime, "An older answer replaced a newer one")
+    }
+
+    func testSilenceNeitherGivesNorTakesButTimeRunsOut() async {
+        let clock = TestClock(), store = SilentStore()
+        let purchases = PurchaseManager(now: { clock.now }, sleep: { try await clock.sleep($0) }, owned: { await store.ask() })
+        func ask(_ answer: [OwnedPurchase]?) async {
+            let number = store.asked + 1
+            let question = Task { await purchases.refreshEntitlements() }
+            await eventually("Never asked") { store.open[number] != nil }
+            if let answer { store.answer(number, answer) } else {
+                let before = clock.waiting
+                await eventually("No time limit") { clock.waiting >= max(1, before) }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+                clock.advance(by: 10)
+            }
+            await question.value
+        }
+        // What Apple signed includes its grace period for a failed payment.
+        let yearly = OwnedPurchase(productID: "orbit.yearly", expires: clock.now + 3600)
+        await ask([yearly])
+        XCTAssertTrue(purchases.isPremium)
+        await ask(nil)
+        XCTAssertTrue(purchases.isPremium, "Silence took Pro away")
+        clock.now += 3590
+        await ask(nil)
+        XCTAssertFalse(purchases.isPremium, "Silence kept an ended subscription alive")
+
+        // An ended or refunded purchase that Apple reports unlocks nothing.
+        let report = Task { await purchases.heard(of: yearly) }
+        await eventually("Never asked") { store.open[store.asked] != nil }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        clock.advance(by: 10)
+        await report.value
+        XCTAssertFalse(purchases.isPremium)
+
+        await ask([lifetime])
+        clock.now += 86_400 * 365
+        await ask(nil)
+        XCTAssertTrue(purchases.hasLifetime)
+        var refunded = lifetime
+        refunded.isRevoked = true
+        await ask([refunded])
+        XCTAssertFalse(purchases.isPremium)
+    }
+
+    func testAReportedPurchaseCountsWhileTheListIsSilentAndEndsWhenAppleSaysSo() async {
+        var byName: OwnedPurchase? = lifetime, isSilent = true
+        let purchases = PurchaseManager(answerLimit: 0.05, latest: { _ in byName }, owned: {
+            if isSilent { try? await Task.sleep(for: .seconds(1)) }
+            return []
+        })
+        await purchases.heard(of: lifetime)
+        XCTAssertTrue(purchases.hasLifetime)
+        // A report about another plan takes nothing away.
+        await purchases.heard(of: OwnedPurchase(productID: "orbit.weekly", expires: .now + 3600))
+        XCTAssertTrue(purchases.hasLifetime)
+        XCTAssertTrue(purchases.hasActiveSubscription)
+
+        // It was refunded before the list ever showed it.
+        isSilent = false
+        byName?.isRevoked = true
+        await purchases.refreshEntitlements()
+        XCTAssertFalse(purchases.hasLifetime)
+    }
+
     func testABoughtPlanCountsAtOnceEvenWhenTheListIsOldAndSlow() async {
         let store = PretendStore()
         store.owned = [OwnedPurchase(productID: "orbit.weekly", expires: .now - 60)]
@@ -414,6 +575,16 @@ final class InterruptionTests: XCTestCase {
         await start(owning: [], on: first) { $0.connectError = TVControlError.otherDevice }
         XCTAssertEqual(model.connectionProblem, .otherDevice)
         XCTAssertEqual(ConnectionProblem(message: model.lastControlError).title, "Another device answered")
+    }
+
+    /// iOS ends a connection attempt by itself, for example when the phone
+    /// moves to another Wi-Fi. Nobody asked for that, so Orbit tries again.
+    func testAnAttemptThatIOSCancelledIsTriedAgain() async {
+        await start(owning: [], on: first) { $0.connectError = CancellationError() }
+        XCTAssertEqual(model.connectionState, .unavailable)
+        XCTAssertEqual(model.connectionProblem, .unreachable)
+        tvs.forEach { $0.connectError = nil }
+        await eventually("Never tried again") { self.model.connectionState == .connected }
     }
 
     // MARK: Memory

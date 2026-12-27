@@ -179,7 +179,7 @@ enum AndroidTVIdentityProvider {
         }
     }
 
-    private static func makeSelfSignedCertificate(
+    static func makeSelfSignedCertificate(
         privateKey: SecKey
     ) throws -> SecCertificate {
         guard let publicKey = SecKeyCopyPublicKey(privateKey) else {

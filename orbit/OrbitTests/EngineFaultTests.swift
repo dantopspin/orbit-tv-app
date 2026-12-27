@@ -498,6 +498,7 @@ private final class FakeViera: URLProtocol, @unchecked Sendable {
         var maker = "Panasonic"
         var actions = ["X_SendKey", "X_GetAppList", "X_LaunchApp"]
         var status = 200
+        /// Goes wrong only for buttons and apps.
         var error: URLError.Code?
         var requests: [(path: String, action: String, body: String)] { lock.withLock { log } }
         var presses: [String] { requests.filter { $0.action.contains("X_SendKey") }.map(\.body) }
@@ -535,7 +536,7 @@ private final class FakeViera: URLProtocol, @unchecked Sendable {
         }
         let action = request.value(forHTTPHeaderField: "SOAPAction") ?? ""
         tv.note(url.path, action, body)
-        if let code = tv.error { client?.urlProtocol(self, didFailWithError: URLError(code)); return }
+        if let code = tv.error, url.path == "/nrc/control_0" { client?.urlProtocol(self, didFailWithError: URLError(code)); return }
 
         var status = 200
         let reply: String
@@ -563,12 +564,11 @@ private final class FakeViera: URLProtocol, @unchecked Sendable {
 @MainActor
 final class PanasonicTests: XCTestCase {
     private let id = "panasonic-4d454930-0200-1000-8001-020304050607"
-    private var time: TimeInterval = 0
 
     private func adapter(_ state: FakeViera.State, _ host: String, id: String? = nil) -> PanasonicVieraAdapter {
         PanasonicVieraAdapter(
             device: TVDevice(id: id ?? "panasonic-\(host)", name: "TV", platform: .panasonic, host: host),
-            http: FakeViera.plugIn(state, host: host), now: { [unowned self] in time }
+            http: FakeViera.plugIn(state, host: host)
         )
     }
 
@@ -614,9 +614,8 @@ final class PanasonicTests: XCTestCase {
         _ = try await remote.connect()
         try await remote.send(.up)
         state.uuid = "4D454930-0200-1000-8001-0A0B0C0D0E0F"
-        time = PanasonicVieraAdapter.trustedFor + 1
         let failure = await problem { try await remote.send(.power) }
-        XCTAssertNotNil(failure)
+        guard case .otherDevice = failure as? TVControlError else { return XCTFail("\(String(describing: failure))") }
         XCTAssertEqual(state.presses.count, 1)
 
         let saved = adapter(state, "192.168.1.93", id: id)

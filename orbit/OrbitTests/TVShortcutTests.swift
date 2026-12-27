@@ -38,6 +38,18 @@ final class TVShortcutSessionTests: XCTestCase {
         do { try await run(action, on: tv, timeout: timeout); return nil } catch { return error as? TVShortcutError }
     }
 
+    func testAPressIsDroppedWhenConnectingTookTooLong() async {
+        let tv = ScriptedTV()
+        do {
+            try await TVShortcutSession(settle: 0).run(
+                .press(.mute, times: 1), on: tv.device, latest: ProcessInfo.processInfo.systemUptime - 0.01
+            ) { tv }
+            XCTFail("A late press was sent")
+        } catch {}
+        XCTAssertFalse(tv.log.contains("mute"))
+        XCTAssertEqual(tv.log.last, "disconnect")
+    }
+
     func testPressesTheAskedNumberOfTimesThenLeaves() async throws {
         let tv = ScriptedTV()
         try await run(.press(.volumeUp, times: 3), on: tv)

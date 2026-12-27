@@ -208,7 +208,7 @@ without pressing anything, and requires the maker's name, a UUID and
 supported: that pairing needs a value extracted from Panasonic's own library,
 which must not be added. Buttons, the Source button, and the TV's own app list
 (when offered) work through `/nrc/control_0`. A press is never sent twice, and
-the TV's identity is checked again after 20 seconds without a check. Plain HTTP
+the TV's identity is checked again right before each one. Plain HTTP
 can't prove a TV's identity. Wake-on-LAN is off. Not tested on a real TV.
 
 ## Vestel buttons and apps (Beta)

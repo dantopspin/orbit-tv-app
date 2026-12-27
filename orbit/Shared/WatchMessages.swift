@@ -34,6 +34,25 @@ struct WatchInbox {
     }
 }
 
+/// Answers the Watch. A request that arrives twice runs once, and both get
+/// the same answer: a second "done" would hide that the first one failed.
+@MainActor
+final class WatchDesk {
+    private var inbox = WatchInbox()
+    private var answers: [(id: UUID, reply: Task<WatchReply?, Never>)] = []
+
+    /// Nil when the request came too late.
+    func answer(
+        _ envelope: WatchEnvelope, now: Date = .now, by work: @escaping @MainActor (WatchRequest) async -> WatchReply
+    ) async -> WatchReply? {
+        let verdict = inbox.check(envelope, now: now)
+        if let first = answers.first(where: { $0.id == envelope.id }) { return await first.reply.value }
+        let reply = Task { @MainActor in verdict == .run ? await work(envelope.request) : nil }
+        answers = Array((answers + [(envelope.id, reply)]).suffix(32))
+        return await reply.value
+    }
+}
+
 struct WatchReply: Codable, Equatable {
     enum Problem: String, Codable {
         case noTV, noAnswer, other

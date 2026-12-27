@@ -80,36 +80,28 @@ final class TVShortcutSession {
     }
 
     func run(
-        _ action: TVShortcutAction, on device: TVDevice, staysConnected: @MainActor () -> Bool = { false },
+        _ action: TVShortcutAction, on device: TVDevice, latest: TimeInterval = .infinity,
+        staysConnected: @MainActor () -> Bool = { false },
         makeAdapter: () -> TVControlling
     ) async throws {
         idleTask?.cancel()
         idleTask = nil
-        let canReuse = link.map { $0.device == device && $0.lastUsed.duration(to: .now) < .seconds(idleLimit) } ?? false
+        // The TV may have dropped the connection since the last press.
+        let canReuse = link.map {
+            $0.device == device && $0.adapter.isOpen && $0.lastUsed.duration(to: .now) < .seconds(idleLimit)
+        } ?? false
         if !canReuse {
             await close()
             link = Link(device: device, adapter: makeAdapter())
         }
 
         do {
-            try await attempt(action)
+            try await attempt(action, latest: latest)
         } catch {
-            // Closed by someone else: the TV was removed or needs Pro now.
-            let wasTakenAway = link == nil
             await close()
-            // The TV may have dropped the open connection. Power isn't tried
-            // again: if the first press did arrive, a second would undo it.
-            guard canReuse, !wasTakenAway, !action.isPower, !Task.isCancelled,
-                  (error as? TVControlError)?.affectsConnectionState == true else {
-                throw Self.explain(error, name: device.name)
-            }
-            link = Link(device: device, adapter: makeAdapter())
-            do {
-                try await attempt(action)
-            } catch {
-                await close()
-                throw Self.explain(error, name: device.name)
-            }
+            // Never tried again by itself: the press may have arrived, and
+            // two of Mute or Channel Up aren't the same as one.
+            throw Self.explain(error, name: device.name)
         }
 
         // After Power the TV is in another state, so the next press looks again.
@@ -165,8 +157,8 @@ final class TVShortcutSession {
         UIApplication.shared.endBackgroundTask(task)
     }
 
-    private func attempt(_ action: TVShortcutAction) async throws {
-        let work = Task { @MainActor in try await perform(action) }
+    private func attempt(_ action: TVShortcutAction, latest: TimeInterval) async throws {
+        let work = Task { @MainActor in try await perform(action, latest: latest) }
         let limit = Task {
             try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
             work.cancel()
@@ -175,7 +167,7 @@ final class TVShortcutSession {
         try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }
 
-    private func perform(_ action: TVShortcutAction) async throws {
+    private func perform(_ action: TVShortcutAction, latest: TimeInterval) async throws {
         guard let link else { throw TVControlError.unreachable }
         let adapter = link.adapter
         let name = link.device.name
@@ -189,6 +181,8 @@ final class TVShortcutSession {
         guard case .none = info.pairingRequirement else { throw TVShortcutError.notPaired(name) }
         guard info.state != .off || action.isPower else { throw TVShortcutError.tvIsOff(name) }
         self.link?.info = info
+        // Connecting took so long that the press would surprise everyone.
+        guard ProcessInfo.processInfo.systemUptime < latest else { throw TVControlError.unreachable }
 
         switch action {
         case .press(let command, let times):
