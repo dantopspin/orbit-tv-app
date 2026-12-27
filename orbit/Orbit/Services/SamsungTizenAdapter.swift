@@ -30,6 +30,8 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         eventEmitter.stream
     }
 
+    var isOpen: Bool { transport?.isOpen == true }
+
     static func hasStoredCredential(
         for device: TVDevice
     ) -> Bool {

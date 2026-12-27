@@ -17,6 +17,9 @@ private final class FakeVestelTV: URLProtocol, @unchecked Sendable {
         var pressStatus = 200
         var checkStatus: Int?
         var refusals = 0
+        /// Happens while the TV refuses a press.
+        var whenRefusing: (() -> Void)?
+        var descriptionError: URLError.Code?
         var pressError: URLError.Code?
         /// What the TV says about each app it knows.
         var apps: [String: String] = [:]
@@ -51,11 +54,13 @@ private final class FakeVestelTV: URLProtocol, @unchecked Sendable {
 
         fileprivate func answer(_ request: URLRequest) -> Result<(Int, String, [String: String]), URLError> {
             let path = request.url!.path, port = request.url!.port ?? 80
+            if path == "/dd.xml", let descriptionError { return .failure(URLError(descriptionError)) }
             if path == "/dd.xml", port == (kind == .older ? 56_792 : 56_790) {
                 return .success((200, description, applicationURL.map { ["Application-URL": $0] } ?? [:]))
             }
             if request.httpMethod == "POST" {
                 if lock.withLock({ refusals > 0 ? { refusals -= 1; return true }() : false }) {
+                    whenRefusing?()
                     return .failure(URLError(.cannotConnectToHost))
                 }
                 if let pressError { return .failure(URLError(pressError)) }
@@ -365,9 +370,41 @@ final class VestelButtonTests: XCTestCase {
         let state = FakeVestelTV.State(.newer, host: "192.168.1.71")
         let remote = adapter(state, "192.168.1.71")
         _ = try await remote.connect()
-        state.description = VestelFixtures.older
+        state.whenRefusing = { state.description = VestelFixtures.older }
         state.refusals = 1
         let failure = await message { try await remote.send(.volumeUp) }
+        XCTAssertEqual(failure, TVConnectionProblem.otherDeviceMessage)
+        XCTAssertEqual(state.presses.count, 1)
+    }
+
+    /// Not knowing who is there is a reason to stop, not to go on.
+    func testAPressIsNotRepeatedWhenTheTVCannotBeRecognised() async throws {
+        let troubles: [(FakeVestelTV.State) -> Void] = [
+            { $0.description = "<html>hello</html>" }, { $0.descriptionError = .timedOut },
+            { $0.descriptionError = .cannotConnectToHost }, { $0.descriptionError = .networkConnectionLost }
+        ]
+        for (index, trouble) in troubles.enumerated() {
+            let host = "192.168.1.\(120 + index)", state = FakeVestelTV.State(.newer, host: host)
+            let remote = adapter(state, host)
+            _ = try await remote.connect()
+            state.whenRefusing = { trouble(state) }
+            state.refusals = 1
+            let failure = await message { try await remote.send(.volumeUp) }
+            XCTAssertNotNil(failure, "\(index)")
+            XCTAssertNotEqual(failure, TVConnectionProblem.otherDeviceMessage, "\(index)")
+            XCTAssertEqual(state.presses.count, 1, "\(index)")
+        }
+    }
+
+    /// The restart gives a TV without a hardware address a new passing ID, so
+    /// Orbit can't tell it from another one and stops.
+    func testATVWithoutAnAddressOfItsOwnIsOnlyTrustedWhileItsPassingIDStays() async throws {
+        let state = FakeVestelTV.State(.newer, host: "192.168.1.125", description: VestelFixtures.newer(friendlyName: "DAEWOO", extra: ""))
+        let remote = adapter(state, "192.168.1.125")
+        _ = try await remote.connect()
+        try await remote.send(.up)
+        state.description = VestelFixtures.newer(friendlyName: "DAEWOO", udn: "uuid:two", extra: "")
+        let failure = await message { try await remote.send(.up) }
         XCTAssertEqual(failure, TVConnectionProblem.otherDeviceMessage)
         XCTAssertEqual(state.presses.count, 1)
     }

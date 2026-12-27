@@ -36,6 +36,7 @@ final class PretendSet: @unchecked Sendable {
     private var _isHanging = false
     private var _presses: [String] = []
     private var _keysSeen: [String] = []
+    private var _orders = 0
     private var _allowed: Set<String> = []
     private var _asked = 0
 
@@ -54,6 +55,9 @@ final class PretendSet: @unchecked Sendable {
     /// Takes messages and never answers, like a TV that froze.
     var isHanging: Bool { get { locked { _isHanging } } set { locked { _isHanging = newValue } } }
     var presses: [String] { locked { _presses } }
+    /// Everything that asked the TV to do something, buttons included.
+    var orders: Int { locked { _orders } }
+    func noteOrder() { locked { _orders += 1 } }
     /// Pairing keys that phones showed this TV.
     var keysSeen: [String] { locked { _keysSeen } }
     /// How often it had to ask its viewer about a new phone.
@@ -94,8 +98,7 @@ final class PretendHome: @unchecked Sendable {
     /// The real adapter of a brand, plugged into this network.
     @MainActor
     static func adapter(
-        _ platform: TVPlatform, host: String, expecting id: String? = nil,
-        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        _ platform: TVPlatform, host: String, expecting id: String? = nil
     ) -> TVControlling {
         let prefixes: [TVPlatform: String] = [
             .samsung: "samsung", .lgWebOS: "lg", .vizio: "vizio", .philips: "philips", .panasonic: "panasonic", .vestel: "vestel"
@@ -118,8 +121,8 @@ final class PretendHome: @unchecked Sendable {
             adapter.makeTestSession = { (session(VizioSmartCastAdapter.configuration()), "certificate-of-\(shared.set(at: host)?.serial ?? "nobody")") }
             return adapter
         case .philips: return PhilipsJointSpaceV1Adapter(device: device, expectedIdentity: id, session: session(PhilipsJointSpaceV1Adapter.configuration()))
-        case .panasonic: return PanasonicVieraAdapter(device: device, expectedIdentity: id, http: http, now: now)
-        default: return VestelTVAdapter(device: device, expectedIdentity: id, http: http, isReachable: { _, _ in true }, now: now)
+        case .panasonic: return PanasonicVieraAdapter(device: device, expectedIdentity: id, http: http)
+        default: return VestelTVAdapter(device: device, expectedIdentity: id, http: http, isReachable: { _, _ in true })
         }
     }
 }
@@ -187,6 +190,7 @@ private enum PretendAnswers {
 
     static func reply(of tv: PretendSet, to request: URLRequest, body: String, counts: Bool) -> Reply {
         let path = request.url!.path, host = request.url!.host!
+        if request.httpMethod != "GET", counts { tv.noteOrder() }
         if isPress(request, body: body), counts, tv.platform != .vizio { tv.press(body) }
         switch (tv.platform, path) {
         case (.samsung, "/api/v2/"), (.samsung, "/api/v2"):

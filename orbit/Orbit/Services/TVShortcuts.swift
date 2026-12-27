@@ -86,7 +86,10 @@ final class TVShortcutSession {
     ) async throws {
         idleTask?.cancel()
         idleTask = nil
-        let canReuse = link.map { $0.device == device && $0.lastUsed.duration(to: .now) < .seconds(idleLimit) } ?? false
+        // The TV may have dropped the connection since the last press.
+        let canReuse = link.map {
+            $0.device == device && $0.adapter.isOpen && $0.lastUsed.duration(to: .now) < .seconds(idleLimit)
+        } ?? false
         if !canReuse {
             await close()
             link = Link(device: device, adapter: makeAdapter())
@@ -95,22 +98,10 @@ final class TVShortcutSession {
         do {
             try await attempt(action, latest: latest)
         } catch {
-            // Closed by someone else: the TV was removed or needs Pro now.
-            let wasTakenAway = link == nil
             await close()
-            // The TV may have dropped the open connection. Power isn't tried
-            // again: if the first press did arrive, a second would undo it.
-            guard canReuse, !wasTakenAway, !action.isPower, !Task.isCancelled,
-                  (error as? TVControlError)?.affectsConnectionState == true else {
-                throw Self.explain(error, name: device.name)
-            }
-            link = Link(device: device, adapter: makeAdapter())
-            do {
-                try await attempt(action, latest: latest)
-            } catch {
-                await close()
-                throw Self.explain(error, name: device.name)
-            }
+            // Never tried again by itself: the press may have arrived, and
+            // two of Mute or Channel Up aren't the same as one.
+            throw Self.explain(error, name: device.name)
         }
 
         // After Power the TV is in another state, so the next press looks again.

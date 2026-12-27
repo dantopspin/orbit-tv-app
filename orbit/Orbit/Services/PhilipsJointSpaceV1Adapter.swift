@@ -128,7 +128,7 @@ private final class JointSpaceNoRedirect: NSObject, URLSessionTaskDelegate, @unc
 final class PhilipsJointSpaceV1Adapter: TVControlling {
     private(set) var device: TVDevice
     private let expectedIdentity: String?
-    private var session: URLSession?
+    private var requests: TVRequestSession?
     private let injectedSession: URLSession?
     private var generation = 0
     private var connected = false
@@ -136,7 +136,6 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
     init(device: TVDevice, expectedIdentity: String? = nil, session: URLSession? = nil) {
         self.device = device
         self.expectedIdentity = expectedIdentity
-        self.session = session
         self.injectedSession = session
     }
 
@@ -151,11 +150,13 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
         return config
     }
 
-    private func activeSession() -> URLSession {
-        if let session { return session }
-        let session = URLSession(configuration: Self.configuration(), delegate: JointSpaceNoRedirect(), delegateQueue: nil)
-        self.session = session
-        return session
+    private func activeSession() -> TVRequestSession {
+        if let requests { return requests }
+        let requests = injectedSession.map { TVRequestSession($0, isOwned: false) } ?? TVRequestSession(
+            URLSession(configuration: Self.configuration(), delegate: JointSpaceNoRedirect(), delegateQueue: nil)
+        )
+        self.requests = requests
+        return requests
     }
 
     static func probe(host: String) async -> TVDevice? {
@@ -203,7 +204,8 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
     func disconnect() async {
         generation += 1
         connected = false
-        if injectedSession == nil { session?.invalidateAndCancel(); session = nil }
+        requests?.close()
+        requests = nil
     }
 
     func send(_ command: RemoteCommand) async throws {

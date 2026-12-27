@@ -13,6 +13,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     /// Lets tests stand in for the TV without a network.
     var makeTransport: ((URL) -> JSONWebSocketTransport)?
     private(set) var liveState = TVLiveState()
+    var isOpen: Bool { transport?.isOpen == true }
     private var liveSubscriptionTask: Task<Void, Never>?
     private var activeSubscriptions: [String: LGStateSubscription] = [:]
     /// Subscriptions already tried a second time on this connection.

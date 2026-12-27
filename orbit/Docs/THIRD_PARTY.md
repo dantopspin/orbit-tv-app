@@ -194,3 +194,15 @@ No code was copied and no package was added. Read for comparison:
 Looked at and not needed: danielsaidi/GestureButton,
 dropbox/StoreKitTestHelpers, avnerbarr/FlockKit and apple/swift-async-algorithms.
 Apple's StoreKitTest and the project's own test helpers cover the same ground.
+
+Read for the last pass, again without copying code or adding a package:
+
+| Project | License | Revision | Result |
+| --- | --- | --- | --- |
+| [tronikos/androidtvremote2](https://github.com/tronikos/androidtvremote2) | Apache-2.0 | `387de891bd7d` | A lost connection has to reach whoever pressed (issue 20) |
+| [kud/androidtv-remote](https://github.com/kud/androidtv-remote) | MIT | `38bd46530211` | File list only |
+| [home-assistant/core](https://github.com/home-assistant/core) | Apache-2.0 | `fa71362ae97e` | One announcement can carry another box's address (issue 109314); a new address counts only after the box itself was asked |
+| [StevenLooman/async_upnp_client](https://github.com/StevenLooman/async_upnp_client) | Apache-2.0 | `51c155d8759a` | License and revision only |
+| [pupnp/pupnp](https://github.com/pupnp/pupnp) | BSD-3-Clause | `194908b61d11` | License and revision only |
+| [neoge/vestel_vr_remote](https://github.com/neoge/vestel_vr_remote) | MIT | `2a02c4f3384f` | Never checks who is there, and tests with a key press. Orbit does neither |
+| [florianholzapfel/panasonic-viera](https://github.com/florianholzapfel/panasonic-viera) | MIT | `4f2cf51d3058` | File list only |

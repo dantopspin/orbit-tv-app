@@ -723,6 +723,8 @@ protocol TVControlling: AnyObject {
     var liveState: TVLiveState { get }
     /// What a finished `send` proves.
     var delivery: TVDelivery { get }
+    /// False once a permanent connection is known to be gone.
+    var isOpen: Bool { get }
     /// Asks a TV that reports nothing by itself. Nil when it can't be asked or
     /// didn't answer, which says nothing about whether it is on.
     func readState() async -> TVLiveState?
@@ -750,6 +752,7 @@ protocol TVControlling: AnyObject {
 extension TVControlling {
     var liveState: TVLiveState { TVLiveState() }
     var delivery: TVDelivery { .transmitted }
+    var isOpen: Bool { true }
     func readState() async -> TVLiveState? { nil }
 
     var events: AsyncStream<TVAdapterEvent> {
@@ -1867,6 +1870,11 @@ final class PurchaseManager {
     @ObservationIgnored private var lastAnswer: [OwnedPurchase]?
     /// Apple's list has no time limit of its own.
     @ObservationIgnored private let answerLimit: TimeInterval
+    /// Questions without an answer yet, oldest first.
+    @ObservationIgnored private var open: [(number: Int, question: Task<[OwnedPurchase], Never>)] = []
+    static let mostQuestions = 3
+    @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private let sleep: @MainActor (TimeInterval) async throws -> Void
     @ObservationIgnored var onEntitlementsChanged: (() -> Void)?
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
     @ObservationIgnored private let owned: @MainActor () async -> [OwnedPurchase]
@@ -1879,6 +1887,8 @@ final class PurchaseManager {
         owned = Self.ownedPurchases
         latest = Self.latestPurchase
         answerLimit = 10
+        now = { .now }
+        sleep = { try await Task.sleep(for: .seconds($0)) }
         updatesTask = observeTransactions()
         Task { await refresh() }
     }
@@ -1887,8 +1897,12 @@ final class PurchaseManager {
     init(
         answerLimit: TimeInterval = 10,
         latest: @escaping @MainActor (String) async -> OwnedPurchase? = { _ in nil },
+        now: @escaping @MainActor () -> Date = { .now },
+        sleep: @escaping @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
         owned: @escaping @MainActor () async -> [OwnedPurchase]
     ) {
+        self.now = now
+        self.sleep = sleep
         self.owned = owned
         self.latest = latest
         self.answerLimit = answerLimit
@@ -2017,10 +2031,14 @@ final class PurchaseManager {
         asked += 1
         let number = asked
         let question = Task { await everythingOwned() }
+        open.append((number, question))
+        // The oldest is the most likely to be answered next, and the newest
+        // knows the most. The ones in between are given up.
+        while open.count > Self.mostQuestions { open.remove(at: 1).question.cancel() }
         await withCheckedContinuation { continuation in
             var waiting: CheckedContinuation<Void, Never>? = continuation
             let limit = Task { @MainActor in
-                do { try await Task.sleep(for: .seconds(answerLimit)) } catch { return }
+                do { try await sleep(answerLimit) } catch { return }
                 if number > published {
                     // Silence is not a no. What ran out since then still ends.
                     OrbitDiagnostics.shared.recordPurchaseFailure(operation: "entitlements_timeout")
@@ -2029,16 +2047,21 @@ final class PurchaseManager {
                 waiting?.resume()
                 waiting = nil
                 // Nobody waits any longer, but a late answer still counts.
-                do { try await Task.sleep(for: .seconds(answerLimit * 5)) } catch { return }
+                guard !question.isCancelled else { return }
+                do { try await sleep(answerLimit * 5) } catch { return }
                 question.cancel()
+                open.removeAll { $0.number == number }
             }
             Task { @MainActor in
                 let answer = await question.value
+                open.removeAll { $0.number == number }
+                // Whoever asked still waits for the time limit, not for nothing.
+                if question.isCancelled { return }
                 limit.cancel()
                 // A cancelled question brings back a list with gaps. An older
                 // answer never replaces a newer one, such as one from before a
                 // purchase or a refund.
-                if !question.isCancelled, number > published {
+                if number > published {
                     published = number
                     lastAnswer = answer
                     publish(answer, isNew: true)
@@ -2055,7 +2078,7 @@ final class PurchaseManager {
         // Something that was owned a moment ago and simply isn't listed: Apple
         // is asked about it by name, so a gap in the list doesn't end Pro.
         let listed = Set(answer.map(\.productID))
-        let missing = Set(before.filter { ProAccess([$0], at: .now).isPro }.map(\.productID)).subtracting(listed)
+        let missing = Set(before.filter { ProAccess([$0], at: now()).isPro }.map(\.productID)).subtracting(listed)
         for productID in missing {
             if let still = await latest(productID) { answer.append(still) }
         }
@@ -2074,7 +2097,7 @@ final class PurchaseManager {
     /// a renewal or a refund. It is signed, so Pro starts even when the full
     /// list stays silent.
     func heard(of purchase: OwnedPurchase) async {
-        if ProAccess([purchase], at: .now).isPro { return await bought(purchase) }
+        if ProAccess([purchase], at: now()).isPro { return await bought(purchase) }
         // Refunded, ended, or replaced by another plan.
         justBought[purchase.productID] = nil
         await refreshEntitlements()
@@ -2086,7 +2109,7 @@ final class PurchaseManager {
         var purchases = answer
         if isNew { answer.forEach { justBought[$0.productID] = nil } }
         purchases += justBought.values
-        let access = ProAccess(purchases, at: .now)
+        let access = ProAccess(purchases, at: now())
 
         var active = access.isPro
         #if DEBUG
@@ -2135,9 +2158,9 @@ final class PurchaseManager {
         expiryTask = nil
         guard let date else { return }
         // In steps of a day at most, in case the clock is changed meanwhile.
-        let wait = min(max(date.timeIntervalSinceNow, 0) + 0.5, 86_400)
-        expiryTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+        let wait = min(max(date.timeIntervalSince(now()), 0) + 0.5, 86_400)
+        expiryTask = Task { [weak self, sleep] in
+            do { try await sleep(wait) } catch { return }
             // Its own task: the refresh replaces, and so cancels, this one.
             Task { await self?.refreshEntitlements() }
         }

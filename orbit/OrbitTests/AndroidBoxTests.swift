@@ -32,6 +32,8 @@ final class FakeAndroidBox {
 
     var habits: Habits
     private(set) var keysPressed = 0
+    /// Each key with what the finger did: 1 down, 2 up, 3 both.
+    private(set) var keys: [[UInt8]] = []
     private(set) var typed: [[UInt8]] = []
     private(set) var appsAsked = 0
     private(set) var pongs = 0
@@ -46,9 +48,21 @@ final class FakeAndroidBox {
     private let identity: SecIdentity
     private var phoneKey: SecKey?
 
-    init(_ habits: Habits = Habits()) throws {
+    init(_ habits: Habits = Habits(), isAnotherBox: Bool = false) throws {
         self.habits = habits
-        identity = try AndroidTVIdentityProvider.loadOrCreateIdentity()
+        identity = try isAnotherBox ? Self.newIdentity() : AndroidTVIdentityProvider.loadOrCreateIdentity()
+    }
+
+    /// A key that no other box has, and that is saved nowhere.
+    private static func newIdentity() throws -> SecIdentity {
+        let key = try XCTUnwrap(SecKeyCreateRandomKey([
+            kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048
+        ] as CFDictionary, nil))
+        let certificate = try AndroidTVIdentityProvider.makeSelfSignedCertificate(privateKey: key)
+        // Public on the Mac only, but iOS has it, too. The app never does this.
+        typealias Create = @convention(c) (CFAllocator?, SecCertificate, SecKey) -> Unmanaged<SecIdentity>?
+        let symbol = try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SecIdentityCreate"))
+        return try XCTUnwrap(unsafeBitCast(symbol, to: Create.self)(nil, certificate, key)).takeRetainedValue()
     }
 
     func start(remotePort: UInt16 = 0, pairingPort: UInt16 = 0) async throws {
@@ -167,6 +181,7 @@ final class FakeAndroidBox {
             case 0x4a: pongs += 1
             case 0x52:
                 keysPressed += 1
+                keys.append([message[3], message.last!])
                 if message.dropFirst(2).first == 0x08, message.dropFirst(3).first == 84, habits.hears { startListening() }
             case 0xf2, 0xfa: voice.append(message.first == 0xf2 ? 30 : 31)
             case 0x82: voice.append(32)
@@ -311,11 +326,15 @@ final class AndroidBoxTests: XCTestCase {
         try await box.start()
     }
 
-    private func makeAdapter(id: String = "box", expecting: String? = nil, silence: TimeInterval = 16) -> AndroidTVAdapter {
+    private func makeAdapter(
+        id: String = "box", expecting: String? = nil, silence: TimeInterval = 16, write: AndroidTVLink.Writer? = nil
+    ) -> AndroidTVAdapter {
+        var ports = AndroidTVPorts(remote: box.remotePort, pairing: box.pairingPort)
+        if let write { (ports.write, ports.writeLimit) = (write, 0.2) }
         let adapter = AndroidTVAdapter(
             device: TVDevice(id: id, name: "Box", platform: .androidTV, host: "127.0.0.1"),
             expectedIdentity: expecting,
-            ports: AndroidTVPorts(remote: box.remotePort, pairing: box.pairingPort),
+            ports: ports,
             silence: silence
         )
         adapters.append(adapter)
@@ -461,6 +480,323 @@ final class AndroidBoxTests: XCTestCase {
             return
         }
         XCTFail("The loss was never reported")
+    }
+
+    // MARK: Presses that can't arrive
+
+    private func failure(_ work: () async throws -> Void) async -> TVControlError? {
+        do { try await work(); return nil } catch { return error as? TVControlError }
+    }
+
+    func testNothingCountsAsSentOnceTheConnectionIsGone() async throws {
+        try await start { $0.isPaired = true }
+        try await connectAndPress()
+        let adapter = adapters[0], events = adapter.events
+        var losses = 0
+        let counting = Task { @MainActor in
+            for await event in events { if case .disconnected = event { losses += 1 } }
+        }
+        box.dropConnections()
+        try await eventually("The loss was never reported") { losses == 1 }
+
+        let results = [
+            await failure { try await adapter.send(.up) },
+            await failure { try await adapter.send(text: "hello") },
+            await failure { try await adapter.launch(app: AndroidTVAppShortcuts.available[0]) },
+            await failure { try await adapter.select(input: TVInput(id: "hdmi1", name: "HDMI 1")) },
+            await failure { try await adapter.beginPress(.down) }
+        ]
+        for (index, result) in results.enumerated() {
+            XCTAssertEqual(result?.affectsConnectionState, true, "Number \(index) counted as sent")
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(losses, 1)
+        counting.cancel()
+
+        // A new connection brings none of it back.
+        let again = makeAdapter(id: adapter.device.id)
+        _ = try await again.connect()
+        try await again.send(.up)
+        try await eventually("The new press is missing") { box.keysPressed >= 2 }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(box.keysPressed, 2)
+        XCTAssertEqual(box.appsAsked, 0)
+        XCTAssertEqual(box.typed.count, 0)
+    }
+
+    /// What the phone's network does with the next messages.
+    private final class Wire {
+        enum Trouble { case breaks, neverFinishes }
+        var trouble: Trouble?
+        private(set) var stuck = 0
+
+        @MainActor func write(_ connection: NWConnection, _ data: Data, _ done: @escaping @Sendable (NWError?) -> Void) {
+            switch trouble {
+            case nil: connection.send(content: data, completion: .contentProcessed(done))
+            case .breaks: DispatchQueue.main.async { done(.posix(.EPIPE)) }
+            case .neverFinishes: stuck += 1
+            }
+        }
+    }
+
+    func testAPressThatBreaksOnTheWayFailsOnceAndIsNotRepeated() async throws {
+        try await start { $0.isPaired = true }
+        for trouble in [Wire.Trouble.breaks, .neverFinishes] {
+            let wire = Wire(), adapter = makeAdapter(write: { wire.write($0, $1, $2) })
+            _ = try await adapter.connect()
+            let events = adapter.events, before = box.keysPressed
+            var losses = 0
+            let counting = Task { @MainActor in
+                for await event in events { if case .disconnected = event { losses += 1 } }
+            }
+            wire.trouble = trouble
+            let first = await failure { try await adapter.send(.power) }
+            XCTAssertEqual(first?.affectsConnectionState, true, "\(trouble)")
+            let second = await failure { try await adapter.send(.up) }
+            XCTAssertEqual(second?.affectsConnectionState, true, "\(trouble)")
+            try await eventually("\(trouble) was never reported") { losses == 1 }
+            wire.trouble = nil
+            _ = try await adapter.connect()
+            try await adapter.send(.home)
+            try await eventually("The new press is missing") { box.keysPressed > before }
+            try await Task.sleep(nanoseconds: 50_000_000)
+            XCTAssertEqual(box.keysPressed, before + 1, "\(trouble)")
+            XCTAssertEqual(losses, 1, "\(trouble)")
+            counting.cancel()
+        }
+    }
+
+    /// The box has the press, and then the connection ends.
+    func testALossRightAfterAPressReportsBothTruthfully() async throws {
+        try await start { $0.isPaired = true }
+        let adapter = makeAdapter()
+        _ = try await adapter.connect()
+        let events = adapter.events
+        try await adapter.send(.up)
+        try await eventually("The box never saw the button") { box.keysPressed == 1 }
+        box.dropConnections()
+        for await event in events { if case .disconnected = event { break } }
+        let next = await failure { try await adapter.send(.up) }
+        XCTAssertEqual(next?.affectsConnectionState, true)
+        XCTAssertEqual(box.keysPressed, 1)
+    }
+
+    func testLeavingWhileAPressIsStuckEndsItAtOnce() async throws {
+        try await start { $0.isPaired = true }
+        let wire = Wire(), adapter = makeAdapter(write: { wire.write($0, $1, $2) })
+        _ = try await adapter.connect()
+        wire.trouble = .neverFinishes
+        let press = Task { @MainActor in await self.failure { try await adapter.send(.up) } }
+        try await eventually("The press never started") { wire.stuck == 1 }
+        let started = Date.now
+        await adapter.disconnect()
+        let result = await press.value
+        XCTAssertNotNil(result)
+        XCTAssertLessThan(Date.now.timeIntervalSince(started), 0.15)
+        XCTAssertEqual(box.keysPressed, 0)
+    }
+
+    /// A widget or the Watch: the kept connection died, and then a press fails.
+    func testAShortcutNeverSaysDoneForAPressThatDidNotLeave() async throws {
+        try await start { $0.isPaired = true }
+        let device = TVDevice(id: "box", name: "Box", platform: .androidTV, host: "127.0.0.1")
+        let session = TVShortcutSession(timeout: 5, settle: 0), wire = Wire()
+        func press() async throws {
+            try await session.run(.press(.mute, times: 1), on: device, staysConnected: { true }) {
+                makeAdapter(write: { wire.write($0, $1, $2) })
+            }
+        }
+        try await press()
+        try await eventually("The first press") { box.keysPressed == 1 }
+        box.dropConnections()
+        try await eventually("Never noticed") { !adapters[0].isOpen }
+        try await press()
+        try await eventually("The second press") { box.keysPressed == 2 }
+
+        wire.trouble = .breaks
+        do {
+            try await press()
+            XCTFail("Said done")
+        } catch {
+            XCTAssertEqual(error as? TVShortcutError, .unreachable("Box"))
+        }
+        wire.trouble = nil
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(box.keysPressed, 2)
+        XCTAssertEqual(adapters.count, 2)
+    }
+
+    // MARK: Held buttons
+
+    func testAHoldEndsOnceAndOnlyOnTheConnectionItBeganOn() async throws {
+        try await start { $0.isPaired = true }
+        let down: [UInt8] = [20, 1], up: [UInt8] = [20, 2]
+        let wire = Wire(), adapter = makeAdapter(write: { wire.write($0, $1, $2) })
+
+        _ = try await adapter.connect()
+        try await adapter.beginPress(.down)
+        try await adapter.beginPress(.down)
+        try await adapter.endPress(.down)
+        try await adapter.endPress(.down)
+        try await eventually("Never let go") { box.keys == [down, up] }
+
+        // Leaving lets go by itself.
+        try await adapter.beginPress(.down)
+        await adapter.disconnect()
+        try await adapter.endPress(.down)
+        try await eventually("Leaving didn't let go") { box.keys == [down, up, down, up] }
+
+        // Lost while held, a start that failed, and a release that failed.
+        for step in 0..<3 {
+            _ = try await adapter.connect()
+            let before = box.keys
+            if step == 1 { wire.trouble = .breaks }
+            let begin = await failure { try await adapter.beginPress(.down) }
+            XCTAssertEqual(begin != nil, step == 1)
+            if step != 1 { try await eventually("Never held") { box.keys == before + [down] } }
+            if step == 0 {
+                let events = adapter.events
+                box.dropConnections()
+                for await event in events { if case .disconnected = event { break } }
+            }
+            if step == 2 { wire.trouble = .breaks }
+            let end = await failure { try await adapter.endPress(.down) }
+            XCTAssertEqual(end?.affectsConnectionState, true, "\(step) counted as let go")
+            wire.trouble = nil
+
+            // The next connection gets neither the hold nor its end.
+            let after = box.keys
+            _ = try await adapter.connect()
+            try await adapter.endPress(.down)
+            try await adapter.send(.up)
+            try await eventually("\(step): no new press") { box.keys.count > after.count }
+            XCTAssertEqual(box.keys, after + [[19, 3]], "\(step)")
+        }
+    }
+
+    // MARK: Another address
+
+    /// Box A gets a new address, and box B the old one. Both announce
+    /// themselves, along with old and wrong announcements.
+    func testABoxThatMovedIsFoundByItsKeyAndTheOtherOneIsLeftAlone() async throws {
+        let keys = [
+            AppSettings.Keys.savedDevices, AppSettings.Keys.selectedDeviceID, AppSettings.Keys.freeDeviceID,
+            AppSettings.Keys.lastConnectedAt, AppSettings.Keys.lastReachedTV, AppSettings.Keys.pairedHistoryIDs
+        ]
+        for knowsOrbit in [false, true] {
+            keys.forEach(UserDefaults.standard.removeObject)
+            defer { keys.forEach(UserDefaults.standard.removeObject) }
+            let old = "192.168.90.10", new = "192.168.90.20", third = "192.168.90.30"
+            box = try FakeAndroidBox()
+            try await box.start()
+            let other = try FakeAndroidBox(.init(isPaired: knowsOrbit), isAnotherBox: true)
+            try await other.start()
+            defer { other.stop(); box.stop() }
+
+            // Paired once, with a code, at the old address.
+            func ports(_ box: FakeAndroidBox) -> AndroidTVPorts {
+                AndroidTVPorts(host: "127.0.0.1", remote: box.remotePort, pairing: box.pairingPort)
+            }
+            let first = AndroidTVAdapter(
+                device: TVDevice(id: "androidtv-\(old)", name: "Box", platform: .androidTV, host: old), ports: ports(box)
+            )
+            adapters.append(first)
+            _ = try await first.connect()
+            try await first.pair(using: .pin(box.code))
+            await first.disconnect()
+            let id = first.device.id
+            XCTAssertTrue(isPaired(id))
+
+            // Now A is at the new address, and B at the old one and a third.
+            let nowhere = AndroidTVPorts(host: "127.0.0.1", remote: 1, pairing: 1)
+            let places = [old: ports(other), third: ports(other), new: ports(box)]
+            let where_: @Sendable (String) -> AndroidTVPorts = { places[$0] ?? nowhere }
+            let model = AppModel.offline()
+            var made: [AndroidTVAdapter] = []
+            model.makeAdapter = { device, expected in
+                let adapter = AndroidTVAdapter(device: device, expectedIdentity: expected, ports: where_(device.host))
+                made.append(adapter)
+                return adapter
+            }
+            var searches = 0
+            model.findMoved = { saved, expected in
+                searches += 1
+                let announced = AsyncStream<TVDevice> { stream in
+                    func say(_ name: String, _ host: String) {
+                        stream.yield(TVDevice(id: "androidtv-\(name)", name: name, platform: .androidTV, host: host))
+                    }
+                    say("Box", old)                      // A's old announcement
+                    say("Grandma’s TV", third)           // B with A's name
+                    say("Box", "192.168.90.99")          // nobody
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                        say("Renamed", new); say("Renamed", new)
+                        stream.finish()
+                    }
+                }
+                return await TVReconnectDiscovery.findAndroidTV(saved: saved, expectedID: expected, announced: announced, ports: where_)
+            }
+            model.deviceStore.addOrUpdate(TVDevice(id: id, name: "Box", platform: .androidTV, host: old))
+            model.deviceStore.rename(try XCTUnwrap(model.deviceStore.devices.first), to: "Grandma’s TV")
+            model.deviceStore.setRoomName(for: id, to: "Kitchen")
+            UserDefaults.standard.set(id, forKey: AppSettings.Keys.freeDeviceID)
+            model.markConnected(id)
+            let pairings = box.pairingsStarted, otherPairings = other.pairingsStarted
+
+            let started = Date.now
+            model.connect()
+            try await eventually("Never found again") { model.connectionState == .connected }
+            print("SPEED Android TV found at its new address: \(Int(Date.now.timeIntervalSince(started) * 1000)) ms")
+            XCTAssertTrue(model.send(.up))
+            try await eventually("The press is missing") { box.keysPressed == 1 }
+
+            XCTAssertEqual(other.keysPressed, 0)
+            XCTAssertEqual(other.pairingsStarted, otherPairings, "Another box showed a code")
+            XCTAssertEqual(box.pairingsStarted, pairings, "Paired a second time")
+            XCTAssertTrue(isPaired(id))
+            XCTAssertEqual(searches, 1)
+            let saved = model.deviceStore.devices
+            XCTAssertEqual(saved.map { [$0.id, $0.host, $0.name, $0.roomName ?? ""] }, [[id, new, "Grandma’s TV", "Kitchen"]])
+            XCTAssertFalse(model.purchases.isPremium)
+            XCTAssertEqual(UserDefaults.standard.string(forKey: AppSettings.Keys.freeDeviceID), id)
+
+            for adapter in made { await adapter.disconnect() }
+            model.forget(saved[0])
+            PairingCredentialStore.remove(platform: .androidTV, deviceID: id)
+        }
+    }
+
+    /// The search is still running when the customer picks another TV.
+    func testASearchThatEndsLateChangesNothing() async throws {
+        let keys = [AppSettings.Keys.savedDevices, AppSettings.Keys.selectedDeviceID, AppSettings.Keys.freeDeviceID,
+                    AppSettings.Keys.lastConnectedAt, AppSettings.Keys.lastReachedTV, AppSettings.Keys.pairedHistoryIDs]
+        keys.forEach(UserDefaults.standard.removeObject)
+        defer { keys.forEach(UserDefaults.standard.removeObject) }
+        let id = "androidtv-" + String(repeating: "a", count: 32)
+        let mine = TVDevice(id: id, name: "Mine", platform: .androidTV, host: "192.168.90.10")
+        let next = TVDevice(id: "samsung-next", name: "Next", platform: .samsung, host: "192.168.90.11")
+        let model = AppModel.offline(owned: { [OwnedPurchase(productID: "orbit.lifetime")] })
+        await model.purchases.refreshEntitlements()
+        model.makeAdapter = { device, _ in
+            let tv = PretendTV(device)
+            if device.id == id { tv.connectError = TVControlError.otherDevice }
+            return tv
+        }
+        var found: CheckedContinuation<TVDevice?, Never>?
+        model.findMoved = { _, _ in await withCheckedContinuation { found = $0 } }
+        model.deviceStore.addOrUpdate(next)
+        model.deviceStore.addOrUpdate(mine)
+        model.deviceStore.select(mine)
+        model.connect()
+        try await eventually("Never searched") { found != nil }
+        model.activate(next)
+        try await eventually("Never changed") { model.connectionState == .connected }
+        var moved = mine
+        moved.host = "192.168.90.20"
+        found?.resume(returning: moved)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(model.currentDevice?.id, next.id)
+        XCTAssertEqual(model.deviceStore.devices.first { $0.id == id }?.host, mine.host)
+        model.deviceStore.devices.forEach(model.forget)
     }
 
     // MARK: Voice

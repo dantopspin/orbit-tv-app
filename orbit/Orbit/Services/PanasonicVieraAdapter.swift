@@ -172,24 +172,14 @@ final class PanasonicVieraAdapter: TVControlling {
     private(set) var device: TVDevice
     private let expectedIdentity: String?
     private let http: VestelHTTP
-    private let now: () -> TimeInterval
     private var generation = 0
     private var isConnected = false
-    private var verifiedAt: TimeInterval = 0
     private var knownApps: [TVApp]?
 
-    /// The connection isn't permanent, so another TV could take over the
-    /// address. After a pause Orbit checks who is there before the next press.
-    static let trustedFor: TimeInterval = 20
-
-    init(
-        device: TVDevice, expectedIdentity: String? = nil, http: VestelHTTP = VestelHTTP(),
-        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
-    ) {
+    init(device: TVDevice, expectedIdentity: String? = nil, http: VestelHTTP = VestelHTTP()) {
         self.device = device
         self.expectedIdentity = expectedIdentity
         self.http = http
-        self.now = now
     }
 
     func identify() async throws -> TVDevice {
@@ -217,7 +207,6 @@ final class PanasonicVieraAdapter: TVControlling {
         try check(epoch)
         device = identified
         isConnected = true
-        verifiedAt = now()
         knownApps = nil
         return TVConnectionInfo(capabilities: device.capabilities)
     }
@@ -238,8 +227,8 @@ final class PanasonicVieraAdapter: TVControlling {
 
     /// Says nothing about power: some of these TVs keep answering on standby.
     func readState() async -> TVLiveState? {
-        guard isConnected else { return nil }
         let epoch = generation
+        guard (try? await confirmIdentity(epoch)) != nil else { return nil }
         var reader = TVSoundReader.panasonic
         reader.http = http
         let sound = await reader.read(host: device.host)
@@ -281,12 +270,7 @@ final class PanasonicVieraAdapter: TVControlling {
 
     private func perform(_ action: String, _ body: String = "", problem: String) async throws -> Data {
         let epoch = generation
-        guard isConnected else { throw TVControlError.unreachable }
-        if now() - verifiedAt > Self.trustedFor {
-            _ = try await identify()
-            try check(epoch)
-            verifiedAt = now()
-        }
+        try await confirmIdentity(epoch)
         let reply: VestelHTTP.Reply
         do {
             // Never sent twice: after a timeout the TV may have taken it.
@@ -299,6 +283,28 @@ final class PanasonicVieraAdapter: TVControlling {
         case 200..<300: return reply.body
         case 401, 403: throw TVControlError.permissionDenied(Self.remoteOffHelp)
         default: throw TVControlError.rejected(status: reply.status, message: problem)
+        }
+    }
+
+    /// Asks the TV who it is, right before each request. Nothing stays
+    /// connected, and iOS doesn't promise that two requests share a connection,
+    /// so a TV that takes over the address in between can't be noticed.
+    private func confirmIdentity(_ epoch: Int) async throws {
+        guard isConnected, let url = URL(string: "http://\(device.host):\(PanasonicTV.port)/nrc/ddd.xml") else {
+            throw TVControlError.unreachable
+        }
+        let reply: VestelHTTP.Reply
+        do {
+            reply = try await http.send(URLRequest(url: url), timeout: 3)
+        } catch {
+            throw try Self.controlError(error)
+        }
+        try check(epoch)
+        // An unreadable answer stops this request, but isn't another TV.
+        guard let tv = PanasonicTV(host: device.host, reply: reply) else { throw TVControlError.invalidResponse }
+        guard tv.id == device.id else {
+            isConnected = false
+            throw TVControlError.otherDevice
         }
     }
 

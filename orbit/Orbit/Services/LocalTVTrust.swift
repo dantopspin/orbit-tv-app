@@ -164,3 +164,46 @@ extension URLSession {
         return (data, response)
     }
 }
+
+/// The requests to one TV. A request starts a moment after it was asked for,
+/// and iOS ends the whole app when its session was closed in that moment. So
+/// closing stops every request at once, but lets go of the session only when
+/// the last one is over.
+@MainActor
+final class TVRequestSession {
+    private let session: URLSession
+    private let isOwned: Bool
+    private var requests: [UUID: Task<(Data, URLResponse), Error>] = [:]
+    private(set) var isClosed = false
+
+    /// `isOwned` is false for a session that somebody else closes.
+    init(_ session: URLSession, isOwned: Bool = true) {
+        self.session = session
+        self.isOwned = isOwned
+    }
+
+    deinit { if isOwned { session.invalidateAndCancel() } }
+
+    func data(for request: URLRequest, atMost limit: Int) async throws -> (Data, URLResponse) {
+        try Task.checkCancellation()
+        guard !isClosed else { throw CancellationError() }
+        let id = UUID(), session = session
+        let work = Task { try await session.data(for: request, atMost: limit) }
+        requests[id] = work
+        defer {
+            requests[id] = nil
+            closeWhenDone()
+        }
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+    }
+
+    func close() {
+        isClosed = true
+        requests.values.forEach { $0.cancel() }
+        closeWhenDone()
+    }
+
+    private func closeWhenDone() {
+        if isClosed, isOwned, requests.isEmpty { session.invalidateAndCancel() }
+    }
+}

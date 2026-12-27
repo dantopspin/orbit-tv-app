@@ -264,7 +264,7 @@ final class VizioSmartCastAdapter: TVControlling {
     private let expectedIdentity: String?
     private let emitter = TVAdapterEventEmitter()
     var events: AsyncStream<TVAdapterEvent> { emitter.stream }
-    private var transport: URLSession?
+    private var transport: TVRequestSession?
     private var trust: SmartCastTrust?
     private var credential: SmartCastCredential?
     private var challenge: SmartCastPairChallenge?
@@ -309,14 +309,16 @@ final class VizioSmartCastAdapter: TVControlling {
         guard SmartCastWire.validHost(host), [7345, 9000].contains(port) else { throw TVControlError.invalidResponse }
         #if DEBUG
         if transport == nil, let test = makeTestSession?() {
-            transport = test.session
+            transport = TVRequestSession(test.session)
             trust = SmartCastTrust(host: host, port: port, testPin: test.certificate)
         }
         #endif
         if transport == nil {
             let delegate = SmartCastTrust(host: host, port: port)
             trust = delegate
-            transport = URLSession(configuration: Self.configuration(), delegate: delegate, delegateQueue: nil)
+            transport = TVRequestSession(
+                URLSession(configuration: Self.configuration(), delegate: delegate, delegateQueue: nil)
+            )
         }
         let identity = try await request("/state/device/deviceinfo").tvIdentity()
         if let expectedIdentity, expectedIdentity != identity.id { throw TVControlError.otherDevice }
@@ -381,7 +383,7 @@ final class VizioSmartCastAdapter: TVControlling {
 
     func disconnect() async {
         generation += 1
-        transport?.invalidateAndCancel()
+        transport?.close()
         transport = nil
         trust = nil
         credential = nil

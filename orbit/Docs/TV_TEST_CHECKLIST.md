@@ -125,6 +125,22 @@ The Simulator and the pretend TVs can't tell anything about these:
 | 25 | Press on the Watch with the iPhone locked in another room, then with it out of reach | It arrives once, or the Watch says it can't. Never later |
 | 26 | Choose another TV in Orbit, then use a Control Center button at once | The new TV, or the one the button was made for. Never both |
 | 27 | Leave Orbit open for 20 minutes and look at Settings › Battery | Note the share. Nothing was measured yet |
+| 28 | Vestel and Panasonic: press an arrow 20 times quickly, then hold Volume up | Every press counts. Note whether it feels slower than the TV's own remote |
+| 29 | Android TV: press an arrow while you pull the TV's plug | Orbit says that the connection is lost. After the restart nothing is pressed by itself |
+
+## Measuring with Instruments
+
+A Mac with Xcode, the iPhone on a cable, and a Release build (Product › Profile).
+
+1. **Battery:** choose Power Profiler. Leave Orbit open and untouched for 20
+   minutes, then press buttons for 5. Do the same with the Home Screen instead of
+   Orbit, and write down both numbers.
+2. **Speed:** choose Network and Time Profiler. Press an arrow 30 times, one per
+   second. Note the usual and the slowest time of a request.
+3. **Memory:** choose Allocations. Turn the TV off, leave Orbit open for 10 minutes,
+   turn the TV on, and repeat three times. The line has to come back down each time.
+4. **Moved TV:** give the TV another address in the router and time how long Orbit
+   takes until "Connected". Three times per TV.
 
 ## For one brand
 

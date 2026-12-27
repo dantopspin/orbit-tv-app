@@ -40,6 +40,9 @@ final class LongDayTests: XCTestCase {
         private let diary: Diary
         private(set) var isOpen = false
         private(set) var held: Set<RemoteCommand> = []
+        /// How often Orbit left, and whether a connection opened after that.
+        private(set) var endings = 0
+        private(set) var openedTooLate = false
 
         init(_ device: TVDevice, _ diary: Diary) {
             self.device = device
@@ -52,14 +55,16 @@ final class LongDayTests: XCTestCase {
         }
 
         func connect() async throws -> TVConnectionInfo {
+            let before = endings
             try await pause()
+            if endings != before { openedTooLate = true }
             if diary.chance(15) { throw TVControlError.unreachable }
             // The system cancels a request by itself when the network changes.
             if diary.chance(5) { throw CancellationError() }
             isOpen = true
             return TVConnectionInfo(state: .connected, capabilities: [.volume, .power, .nativePressRelease], pairingRequirement: .none)
         }
-        func disconnect() async { isOpen = false; held = []; say.finish() }
+        func disconnect() async { endings += 1; isOpen = false; held = []; say.finish() }
         func send(_ command: RemoteCommand) async throws {
             guard isOpen else { throw TVControlError.unreachable }
             diary.note(command.rawValue, on: device)
@@ -159,16 +164,23 @@ final class LongDayTests: XCTestCase {
         model.appDidBecomeActive()
         model.activate(homes[0])
         model.connectFromUserAction()
+        /// Everything needed to understand a day that can't be repeated.
+        func situation() -> String {
+            let open = tvs.enumerated().filter(\.element.isOpen).map {
+                "\($0.offset + 1): \($0.element.device.id), left \($0.element.endings) times, too late \($0.element.openedTooLate)"
+            }
+            return "\(model.connectionState), \(tvs.count) connections, open \(open)\n" + model.log.text(now: AppModel.uptime).suffix(1500)
+        }
         func eventually(_ what: String, _ condition: () -> Bool) async {
             for _ in 0..<600 where !condition() { try? await Task.sleep(nanoseconds: 5_000_000) }
-            XCTAssertTrue(condition(), "Day \(seed): \(what)")
+            XCTAssertTrue(condition(), "Day \(seed): \(what). \(situation())")
         }
         await eventually("never connected again, \(model.connectionState)") {
             model.connectionState == .connected && model.currentDevice?.id == homes[0].id
         }
         for task in shortcuts { await task.value }
         await eventually("presses still waiting") { model.commandInFlightCount == 0 }
-        await eventually("more than one TV is still connected") { tvs.filter(\.isOpen).count == 1 }
+        await eventually("not exactly one TV is connected") { tvs.filter(\.isOpen).count == 1 }
         XCTAssertEqual(tvs.last?.held, [], "Day \(seed): a button is still held")
         XCTAssertEqual(Set(diary.broken), [], "Day \(seed)")
         for (press, count) in diary.arrived {

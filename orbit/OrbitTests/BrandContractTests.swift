@@ -89,39 +89,51 @@ final class BrandContractTests: XCTestCase {
     func testAnotherTVThatTakesTheAddressLaterGetsNoPress() async {
         await everyBrand { [self] brand in
             guard [.philips, .panasonic, .vestel].contains(brand) else { return }
-            var time: TimeInterval = 1000
-            let mine = newTV(brand)
-            let remote = PretendHome.adapter(brand, host: host(brand), now: { time })
-            try await join(remote)
-            try await remote.send(.volumeUp)
-            XCTAssertEqual(mine.presses.count, 1, "\(brand)")
+            // Everything that changes something, right after a press that worked.
+            let orders: [(String, @MainActor (TVControlling) async throws -> Void)] = [
+                ("volume", { try await $0.send(.volumeUp) }), ("navigation", { try await $0.send(.up) }),
+                ("power", { try await $0.send(.power) }),
+                ("source", { try await $0.select(input: TVInput(id: brand == .philips ? "hdmi1" : "source", name: "Source")) }),
+                ("app", { try await $0.launch(app: TVApp(id: brand == .panasonic ? "product_id=0010000200000001" : "netflix", name: "Netflix")) })
+            ]
+            for (name, order) in orders {
+                let mine = newTV(brand)
+                let remote = PretendHome.adapter(brand, host: host(brand))
+                try await join(remote)
+                try await remote.send(.volumeUp)
+                XCTAssertEqual(mine.presses.count, 1, "\(brand)")
 
-            time += 3600
-            let neighbours = newTV(brand, serial: "ffeeddccbbaa")
-            let failure = await problem { try await remote.send(.volumeUp) }
-            guard case .otherDevice = failure as? TVControlError else {
-                return XCTFail("\(brand) said \(String(describing: failure))")
+                let neighbours = newTV(brand, serial: "ffeeddccbbaa")
+                switch await problem({ try await order(remote) }) as? TVControlError {
+                case .otherDevice?: break
+                case .unsupported? where ["power", "source", "app"].contains(name): break
+                case let other: XCTFail("\(brand), \(name): \(String(describing: other))")
+                }
+                let next = await problem { try await remote.send(.volumeDown) }
+                XCTAssertNotNil(next, "\(brand), \(name)")
+                XCTAssertEqual(neighbours.orders, 0, "\(brand), \(name)")
+                await remote.disconnect()
             }
-            XCTAssertEqual(neighbours.presses, [], "\(brand)")
         }
     }
 
     /// One unreadable answer says nothing about who is there.
-    func testOneGarbledAnswerDoesNotEndTheRemote() async {
+    func testNoPressWithoutKnowingWhoIsThereAndTheRemoteRecovers() async {
         await everyBrand { [self] brand in
             guard [.philips, .panasonic, .vestel].contains(brand) else { return }
-            var time: TimeInterval = 1000
             let tv = newTV(brand)
-            let remote = PretendHome.adapter(brand, host: host(brand), now: { time })
+            let remote = PretendHome.adapter(brand, host: host(brand))
             try await join(remote)
-            time += 3600
-            tv.fault = .garbage
-            let failure = await problem { try await remote.send(.volumeUp) }
-            if case .otherDevice = failure as? TVControlError { XCTFail("\(brand) blames another device") }
-            XCTAssertEqual(tv.presses.count, 0, "\(brand)")
-            tv.fault = nil
-            try await remote.send(.volumeUp)
-            XCTAssertEqual(tv.presses.count, 1, "\(brand)")
+            for (index, fault) in TVFault.allCases.enumerated() {
+                tv.fault = fault
+                let failure = await problem { try await remote.send(.volumeUp) }
+                XCTAssertTrue(failure is TVControlError, "\(brand), \(fault): \(String(describing: failure))")
+                if case .otherDevice = failure as? TVControlError { XCTFail("\(brand), \(fault) blames another device") }
+                XCTAssertEqual(tv.presses.count, index, "\(brand), \(fault)")
+                tv.fault = nil
+                try await remote.send(.volumeUp)
+                XCTAssertEqual(tv.presses.count, index + 1, "\(brand), \(fault)")
+            }
         }
     }
 
@@ -168,6 +180,29 @@ final class BrandContractTests: XCTestCase {
             model.forget(saved)
             PretendHome.shared.put(nil, at: new)
         }
+    }
+
+    /// Samsung's own hold: a lost connection ends it on the TV's side, and the
+    /// next connection must not hear of it.
+    func testAHoldThatWasCutOffStaysInThePast() async throws {
+        let tv = newTV(.samsung)
+        let id = try await setUpOnce(.samsung)
+        let remote = try XCTUnwrap(PretendHome.adapter(.samsung, host: host(.samsung), expecting: id) as? SamsungTizenAdapter)
+        try await join(remote)
+        try await remote.beginPress(.up)
+        tv.faultyPresses = .lost
+        let end = await problem { try await remote.endPress(.up) }
+        XCTAssertNotNil(end)
+        tv.faultyPresses = nil
+        let before = tv.presses
+        XCTAssertEqual(before.count, 1)
+        await remote.disconnect()
+        try await join(remote)
+        try await remote.endPress(.up)
+        try await remote.send(.down)
+        XCTAssertEqual(tv.presses.count, before.count + 1)
+        XCTAssertTrue(tv.presses.last?.contains("KEY_DOWN") == true)
+        await remote.disconnect()
     }
 
     // MARK: Faults
@@ -246,6 +281,44 @@ final class BrandContractTests: XCTestCase {
             XCTAssertEqual(tv.presses.count, count, "\(brand)")
         }
         XCTAssertEqual(PretendChannel.openCount, 0)
+    }
+
+    /// Leaving at any moment while Orbit still connects, also when nothing
+    /// cancels the attempt itself.
+    func testLeavingWhileConnectingNeverLeavesAConnectionOpen() async {
+        await everyBrand { [self] brand in
+            let tv = newTV(brand)
+            let id = try await setUpOnce(brand)
+            for moment in 0..<24 {
+                let remote = PretendHome.adapter(brand, host: host(brand), expecting: id)
+                let connecting = Task { try await remote.connect() }
+                try await Task.sleep(nanoseconds: UInt64(moment) * 400_000)
+                await remote.disconnect()
+                _ = await connecting.result
+                let press = await problem { try await remote.send(.up) }
+                XCTAssertNotNil(press, "\(brand), \(moment)")
+                XCTAssertFalse(remote.isOpen && [.samsung, .lgWebOS].contains(brand), "\(brand), \(moment)")
+            }
+            XCTAssertEqual(tv.presses, [], "\(brand)")
+        }
+        XCTAssertEqual(PretendChannel.openCount, 0)
+    }
+
+    /// iOS ends the app when a request starts on a session that was closed.
+    func testClosingInTheMomentARequestStartsIsHarmless() async throws {
+        _ = newTV(.philips)
+        let request = URLRequest(url: try XCTUnwrap(URL(string: "http://\(host(.philips)):1925/1/system")))
+        for round in 0..<600 {
+            let session = TVRequestSession(URLSession(configuration: PretendHome.configuration()))
+            let asking = (0..<3).map { _ in Task { try await session.data(for: request, atMost: 64_000) } }
+            for _ in 0..<(round % 6) { await Task.yield() }
+            session.close()
+            for task in asking { _ = await task.result }
+            do {
+                _ = try await session.data(for: request, atMost: 64_000)
+                XCTFail("A closed session answered")
+            } catch { XCTAssertTrue(error is CancellationError) }
+        }
     }
 
     func testGivingUpOnAFrozenTVIsImmediate() async {

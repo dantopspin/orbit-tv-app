@@ -96,16 +96,27 @@ final class AndroidTVLink {
     /// Called once, and never after `close()`.
     var onClose: ((AndroidTVLinkError) -> Void)?
 
+    /// Writes one message. Tests stand in for it.
+    typealias Writer = @MainActor @Sendable (NWConnection, Data, @escaping @Sendable (NWError?) -> Void) -> Void
+    nonisolated static let longestWrite: TimeInterval = 4
+
     private let connection: NWConnection
+    private let write: Writer
+    private let writeLimit: TimeInterval
+    private var unfinished: [UUID: AdapterCallbackGate<Void>] = [:]
     private var reader = AndroidTVFrameReader()
     private var heardFromTV = false
     private var isOpen = false
-    private var isFinished = false
+    private(set) var isFinished = false
 
     init(
         host: String, port: UInt16, identity: SecIdentity,
-        serverKey: AndroidTVServerKeyBox, timeout: Int
+        serverKey: AndroidTVServerKeyBox, timeout: Int,
+        writeLimit: TimeInterval = AndroidTVLink.longestWrite,
+        write: Writer? = nil
     ) throws {
+        self.write = write ?? { $0.send(content: $1, completion: .contentProcessed($2)) }
+        self.writeLimit = writeLimit
         guard let port = NWEndpoint.Port(rawValue: port),
               let phoneIdentity = sec_identity_create(identity) else {
             throw AndroidTVLinkError.unreachable
@@ -141,16 +152,36 @@ final class AndroidTVLink {
         connection.start(queue: .main)
     }
 
-    func send(_ message: [UInt8]) {
+    /// Returns once the message is on its way to the TV. That it arrived, or
+    /// did anything, is more than this protocol says.
+    func send(_ message: [UInt8]) async throws {
+        guard !isFinished else { throw AndroidTVLinkError.closed(beforeFirstMessage: false) }
+        let id = UUID(), gate = AdapterCallbackGate<Void>()
+        unfinished[id] = gate
+        defer { unfinished[id] = nil }
+        do {
+            try await gate.wait {
+                gate.fail(after: writeLimit, with: AndroidTVLinkError.noAnswer)
+                post(message) { gate.succeed(()) }
+            }
+        } catch AndroidTVLinkError.noAnswer {
+            // It may still be waiting inside the phone. Only hanging up keeps
+            // it from reaching the TV much later.
+            finish(nil)
+            throw AndroidTVLinkError.closed(beforeFirstMessage: false)
+        }
+    }
+
+    /// For the conversation behind the scenes. A failure ends the connection,
+    /// which is reported anyway.
+    func post(_ message: [UInt8], whenWritten: @escaping @MainActor @Sendable () -> Void = {}) {
         guard !isFinished else { return }
 
-        connection.send(
-            content: AndroidTVAppLinkCodec.frame(Data(message)),
-            completion: .contentProcessed { [weak self] error in
-                guard let error else { return }
-                MainActor.assumeIsolated { self?.finish(error) }
+        write(connection, AndroidTVAppLinkCodec.frame(Data(message))) { [weak self] error in
+            MainActor.assumeIsolated {
+                if let error { self?.finish(error) } else { whenWritten() }
             }
-        )
+        }
     }
 
     func close() {
@@ -161,6 +192,8 @@ final class AndroidTVLink {
         onClose = nil
         connection.stateUpdateHandler = nil
         connection.cancel()
+        unfinished.values.forEach { $0.fail(AndroidTVLinkError.closed(beforeFirstMessage: false)) }
+        unfinished = [:]
     }
 
     private func connectionChanged(_ state: NWConnection.State) {
@@ -330,9 +363,11 @@ final class AndroidTVRemoteSession {
         }
     }
 
-    func send(_ message: Data) { link.send(Array(message)) }
+    var isOpen: Bool { isStarted && !link.isFinished }
 
-    func type(_ text: String) { link.send(textField.message(typing: text)) }
+    func send(_ message: Data) async throws { try await link.send(Array(message)) }
+
+    func type(_ text: String) async throws { try await link.send(textField.message(typing: text)) }
 
     /// Asks the TV to listen, like the search key on its own remote.
     func startVoice(timeout: TimeInterval = 2) async throws -> AndroidTVVoiceStream {
@@ -347,15 +382,15 @@ final class AndroidTVRemoteSession {
         let searchKey = AndroidTVWire.bytes(10, AndroidTVWire.number(1, 84) + AndroidTVWire.number(2, 3))
         let id = try await gate.wait { [link] in
             gate.fail(after: timeout, with: AndroidTVLinkError.noAnswer)
-            link.send(searchKey)
+            link.post(searchKey)
         }
         gaveUpOnVoice = false
         let session = AndroidTVWire.number(1, UInt(bitPattern: id))
-        link.send(AndroidTVWire.bytes(30, session))
+        link.post(AndroidTVWire.bytes(30, session))
         let stream = AndroidTVVoiceStream { [link] piece in
-            link.send(AndroidTVWire.bytes(31, session + AndroidTVWire.bytes(2, Array(piece))))
+            link.post(AndroidTVWire.bytes(31, session + AndroidTVWire.bytes(2, Array(piece))))
         } end: { [link] in
-            link.send(AndroidTVWire.bytes(32, session))
+            link.post(AndroidTVWire.bytes(32, session))
         }
         voice = stream
         return stream
@@ -384,15 +419,15 @@ final class AndroidTVRemoteSession {
         if let ping = message.bytes(8) {
             watchForSilence()
             let value = AndroidTVMessage(ping)?.number(1) ?? 0
-            link.send(AndroidTVWire.bytes(9, AndroidTVWire.number(1, UInt(bitPattern: value))))
+            link.post(AndroidTVWire.bytes(9, AndroidTVWire.number(1, UInt(bitPattern: value))))
         } else if let introduction = message.bytes(1) {
             if let offered = AndroidTVMessage(introduction)?.number(1) {
                 canType = offered & Self.typingFeature != 0
                 canHear = offered & Self.voiceFeature != 0
             }
-            link.send(Self.introduction)
+            link.post(Self.introduction)
         } else if message.has(2) {
-            link.send(AndroidTVWire.bytes(2, AndroidTVWire.number(1, Self.features)))
+            link.post(AndroidTVWire.bytes(2, AndroidTVWire.number(1, Self.features)))
             graceTask?.cancel()
             graceTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(Self.startGrace * 1_000_000_000))
@@ -410,7 +445,7 @@ final class AndroidTVRemoteSession {
                 voiceStart.succeed(id)
             } else if gaveUpOnVoice {
                 gaveUpOnVoice = false
-                link.send(AndroidTVWire.bytes(32, AndroidTVWire.number(1, UInt(bitPattern: id))))
+                link.post(AndroidTVWire.bytes(32, AndroidTVWire.number(1, UInt(bitPattern: id))))
             }
         } else if message.has(32) {
             voice?.lost()
@@ -547,7 +582,7 @@ final class AndroidTVPairingSession {
     }
 
     private func send(_ field: UInt, _ body: [UInt8]) {
-        link.send(AndroidTVWire.number(1, 2) + AndroidTVWire.number(2, UInt(Self.accepted))
+        link.post(AndroidTVWire.number(1, 2) + AndroidTVWire.number(2, UInt(Self.accepted))
             + AndroidTVWire.bytes(field, body))
     }
 

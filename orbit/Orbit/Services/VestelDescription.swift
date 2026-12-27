@@ -79,6 +79,12 @@ struct VestelTV: Equatable, Sendable {
     let hardwareAddresses: [String]
     /// Where the TV says its services are, when it says so.
     let servicesURL: URL?
+    /// An ID that only lasts until the TV restarts.
+    let passingID: String?
+
+    /// What has to stay the same while Orbit controls this TV. Never its
+    /// address or name, which another TV can have as well.
+    var proof: String? { identities.first ?? passingID }
 
     /// The hardware address, because the ID in the description can change
     /// whenever the TV restarts. A TV that doesn't share one is known only by
@@ -119,6 +125,7 @@ struct VestelTV: Equatable, Sendable {
         self.port = port
         hardwareAddresses = addresses
         servicesURL = Self.servicesURL(reply.applicationURL, host: host)
+        passingID = fields["udn"]
 
         let brand = [label, fields["name"] ?? "", fields["manufacturer"] ?? ""].first { !$0.isEmpty } ?? "Smart"
         name = brand.lowercased().contains("tv") ? String(brand.prefix(80)) : String(brand.prefix(77)) + " TV"

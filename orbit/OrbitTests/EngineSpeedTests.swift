@@ -88,6 +88,60 @@ final class EngineSpeedTests: XCTestCase {
         }
     }
 
+    /// The TV is off for a long time, and Orbit tries again and again.
+    func testManyFailedConnectionsLeaveNothingBehind() async throws {
+        for brand in Self.brands {
+            let tv = PretendSet(brand, serial: "0a1b2c3d4e5f")
+            PretendHome.shared.put(tv, at: host)
+            tv.fault = .refused
+            var leftovers: [() -> AnyObject?] = [], before = 0.0
+            for round in 0..<140 {
+                if round == 40 { before = Self.memory() }
+                let remote = PretendHome.adapter(brand, host: host)
+                do {
+                    _ = try await remote.connect()
+                    XCTFail("\(brand) connected to nobody")
+                } catch {}
+                await remote.disconnect()
+                leftovers.append { [weak remote] in remote }
+            }
+            let growth = Self.memory() - before
+            for _ in 0..<200 where leftovers.contains(where: { $0() != nil }) { try await Task.sleep(nanoseconds: 5_000_000) }
+            print(String(format: "MEMORY %@ %.2f MB more after 100 failures", "\(brand)", growth))
+            XCTAssertEqual(leftovers.filter { $0() != nil }.count, 0, "\(brand)")
+            XCTAssertLessThan(growth, 12, "\(brand)")
+        }
+        XCTAssertEqual(PretendChannel.openCount, 0)
+    }
+
+    /// From the announcement to the list, and until the search is over. The
+    /// three seconds the real search listens aren't part of it.
+    func testAnAnnouncedTVIsListedAtOnce() async throws {
+        let clock = ContinuousClock()
+        var firsts: [Double] = [], totals: [Double] = []
+        for _ in 0..<20 {
+            var sources = DiscoverySources.offline
+            sources.services = [{
+                AsyncStream { stream in
+                    for number in 1...10 {
+                        stream.yield(TVDevice(id: "samsung-\(number)", name: "TV", platform: .samsung, host: "192.168.82.\(number)"))
+                    }
+                    stream.finish()
+                }
+            }]
+            let discovery = DiscoveryService(sources: sources), started = clock.now
+            discovery.startScan()
+            while discovery.devices.isEmpty { await Task.yield() }
+            firsts.append(milliseconds(started.duration(to: .now)))
+            while discovery.isSearching { await Task.yield() }
+            totals.append(milliseconds(started.duration(to: .now)))
+            XCTAssertEqual(discovery.devices.count, 10)
+        }
+        let (first, total) = (firsts.sorted()[10], totals.sorted()[10])
+        print(String(format: "SPEED finding: first TV %.2f ms, all ten %.2f ms", first, total))
+        XCTAssertLessThan(first, 200)
+    }
+
     /// An open remote nobody touches has nothing to do.
     func testAnOpenRemoteRests() async throws {
         let keys = [AppSettings.Keys.savedDevices, AppSettings.Keys.selectedDeviceID, AppSettings.Keys.freeDeviceID,

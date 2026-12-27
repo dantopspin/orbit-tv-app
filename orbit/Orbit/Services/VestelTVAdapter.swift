@@ -98,17 +98,20 @@ final class VestelTVAdapter: TVControlling {
         "Your TV isn’t accepting a phone remote. In the TV’s Settings, turn on Virtual Remote. It’s under Devices, Network or System. Then try again."
     static let noButtonsHelp =
         "This TV doesn’t take buttons from a phone. In the TV’s Settings, look for Virtual Remote under Devices, Network or System, and turn it on. If it isn’t there, Orbit can’t control this TV."
+    static let namelessHelp =
+        "This TV doesn’t say which TV it is, so Orbit can’t be sure to press buttons on the right one."
 
     private(set) var device: TVDevice
     private let expectedIdentity: String?
     private let http: VestelHTTP
     private let isReachable: @Sendable (String, UInt16) async -> Bool
-    private let now: () -> TimeInterval
-    private var verifiedAt: TimeInterval = 0
-    /// Nothing stays connected, so another TV could take over the address.
-    /// After a pause Orbit looks who is there before the next press. Not more
-    /// often, because these TVs handle one request at a time.
-    static let trustedFor: TimeInterval = 60
+    /// Who this session talks to.
+    private var proof: String?
+    /// Some of these TVs refuse for a moment after each answer. Orbit starts
+    /// without a pause and learns how long this TV needs.
+    private var pause: TimeInterval = 0
+    private var lastAnswer: TimeInterval = 0
+    private static let longestPause: TimeInterval = 0.4
     private var address: VestelButtonAddress?
     private var servicesURL: URL?
     private var knownApps: [TVApp]?
@@ -122,10 +125,8 @@ final class VestelTVAdapter: TVControlling {
         device: TVDevice, expectedIdentity: String? = nil, http: VestelHTTP = VestelHTTP(),
         isReachable: @escaping @Sendable (String, UInt16) async -> Bool = {
             await LocalTCPProbe.isReachable(host: $0, port: $1, timeout: 1)
-        },
-        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        }
     ) {
-        self.now = now
         self.device = device
         self.expectedIdentity = expectedIdentity
         self.http = http
@@ -153,10 +154,11 @@ final class VestelTVAdapter: TVControlling {
         address = nil
         let tv = try await readTV()
         try check(epoch)
+        guard let proof = tv.proof else { throw TVControlError.permissionDenied(Self.namelessHelp) }
         let found = try await buttonAddress(of: tv)
         try check(epoch)
         device = tv.device
-        verifiedAt = now()
+        self.proof = proof
         address = found
         servicesURL = tv.servicesURL
         knownApps = nil
@@ -189,6 +191,7 @@ final class VestelTVAdapter: TVControlling {
     func disconnect() async {
         generation += 1
         address = nil
+        proof = nil
         servicesURL = nil
         knownApps = nil
     }
@@ -201,8 +204,7 @@ final class VestelTVAdapter: TVControlling {
     private func sendKey(_ code: Int) async throws {
         try await inOrder { [self] epoch in
             guard let address else { throw TVControlError.unreachable }
-            try await confirmIdentity(epoch)
-            let reply = try await press(VestelWire.press(code, at: address, host: device.host))
+            let reply = try await press(VestelWire.press(code, at: address, host: device.host), epoch: epoch)
             try check(epoch)
             // The TV says OK even to presses it ignores. So OK means the
             // press arrived, and Orbit reports nothing about what it did.
@@ -257,8 +259,7 @@ final class VestelTVAdapter: TVControlling {
         request.setValue("text/plain; charset=utf-8", forHTTPHeaderField: "Content-Type")
         let opening = request
         let reply = try await inOrder { [self] epoch in
-            try await confirmIdentity(epoch)
-            return try await press(opening, timeout: 10)
+            try await press(opening, epoch: epoch, timeout: 10)
         }
         guard (200..<300).contains(reply.status) else {
             throw TVControlError.rejected(status: reply.status, message: "Your TV didn’t open \(app.name).")
@@ -274,11 +275,20 @@ final class VestelTVAdapter: TVControlling {
         try await sendKey(VestelWire.source)
     }
 
+    /// Asks the TV who it is, right before each press. Buttons and identity
+    /// live at different ports, so they can never share one connection. A TV
+    /// that takes over the address between the two requests can't be noticed.
     private func confirmIdentity(_ epoch: Int) async throws {
-        guard now() - verifiedAt > Self.trustedFor else { return }
-        _ = try await readTV()
+        guard let proof, let port = device.port,
+              let url = URL(string: "http://\(device.host):\(port)/dd.xml") else { throw TVControlError.unreachable }
+        let reply = try await send(URLRequest(url: url), timeout: 2.5, whenRefused: .unreachable)
         try check(epoch)
-        verifiedAt = now()
+        // An unreadable answer stops this press, but isn't another TV.
+        guard let tv = VestelTV(host: device.host, port: port, reply: reply) else { throw TVControlError.invalidResponse }
+        guard tv.proof == proof else {
+            address = nil
+            throw TVControlError.otherDevice
+        }
     }
 
     private func check(_ epoch: Int) throws {
@@ -296,39 +306,42 @@ final class VestelTVAdapter: TVControlling {
         return .permissionDenied(help)
     }
 
-    /// Some of these TVs stop taking buttons until their description is read
-    /// again. It also shows whether this is still the same TV.
-    private func press(_ request: URLRequest, timeout: TimeInterval = 4) async throws -> VestelHTTP.Reply {
-        try await send(request, timeout: timeout) { [self] in
-            guard let port = device.port, let url = URL(string: "http://\(device.host):\(port)/dd.xml"),
-                  let reply = try? await http.send(URLRequest(url: url), timeout: 2.5),
-                  let tv = VestelTV(host: device.host, port: port, reply: reply) else { return }
-            if tv.id != device.id { throw TVControlError.otherDevice }
-        }
+    /// Reading the TV's description first also helps the sets that stop
+    /// taking buttons until somebody does.
+    private func press(_ request: URLRequest, epoch: Int, timeout: TimeInterval = 4) async throws -> VestelHTTP.Reply {
+        try await send(request, timeout: timeout, verifying: epoch)
     }
 
     /// Sends again only when the TV refused the connection, because then
     /// nothing arrived. After a timeout it may have, and one press must never
-    /// become two.
+    /// become two. Each new try asks again who is there.
     private func send(
-        _ request: URLRequest, timeout: TimeInterval = 4,
-        beforeRetry prepare: @MainActor () async throws -> Void = {}
+        _ request: URLRequest, timeout: TimeInterval = 4, verifying epoch: Int? = nil,
+        whenRefused refusal: TVControlError = .permissionDenied(VestelTVAdapter.virtualRemoteHelp)
     ) async throws -> VestelHTTP.Reply {
-        do {
+        let usual = pause
+        for _ in 1...4 {
+            if let epoch { try await confirmIdentity(epoch) }
             do {
-                return try await http.send(request, timeout: timeout)
+                return try await sendOnce(request, timeout: timeout)
             } catch let error as URLError where error.code == .cannotConnectToHost {
-                // These TVs refuse for a moment after answering.
-                try await Task.sleep(nanoseconds: 400_000_000)
-                try await prepare()
-                try Task.checkCancellation()
-                return try await http.send(request, timeout: timeout)
+                pause = min(max(pause * 2, 0.1), Self.longestPause)
             }
+        }
+        pause = usual
+        throw refusal
+    }
+
+    private func sendOnce(_ request: URLRequest, timeout: TimeInterval) async throws -> VestelHTTP.Reply {
+        let wait = lastAnswer + pause - ProcessInfo.processInfo.systemUptime
+        if wait > 0 { try await Task.sleep(for: .seconds(wait)) }
+        do {
+            defer { lastAnswer = ProcessInfo.processInfo.systemUptime }
+            return try await http.send(request, timeout: timeout)
         } catch {
             try Task.checkCancellation()
-            if let error = error as? TVControlError { throw error }
             switch (error as? URLError)?.code {
-            case .cannotConnectToHost: throw TVControlError.permissionDenied(Self.virtualRemoteHelp)
+            case .cannotConnectToHost: throw error
             case .cancelled: throw CancellationError()
             default: throw TVControlError.unreachable
             }

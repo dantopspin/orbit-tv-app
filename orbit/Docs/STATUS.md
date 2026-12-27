@@ -80,10 +80,14 @@ only Orbit's own part (`EngineSpeedTests` prints it on every run):
 | LG | 0.9 ms | 0.6 ms | 0.02 ms |
 | Vizio | 10.2 ms | 8.4 ms | 2.7 ms |
 | Philips | 6.2 ms | 5.4 ms | 5.6 ms |
-| Panasonic | 5.7 ms | 5.7 ms | 2.8 ms |
-| Vestel | 6.9 ms | 6.1 ms | 2.6 ms |
+| Panasonic | 6.8 ms | 5.5 ms | 5.4 ms (2.8 before) |
+| Vestel | 6.5 ms | 6.0 ms | 6.1 ms (2.6 before) |
 
-Vizio, Philips, Panasonic and Vestel take a new request per press. An open
+Vizio, Philips, Panasonic and Vestel take a new request per press. Panasonic and
+Vestel now also ask who is there first, so on a real TV a press takes about
+twice as long as its answer; that isn't measured. An announced TV is listed
+within 0.1 ms. A moved Android TV box was found again in 0.2 s. 100 failed
+connections left 1.6 MB (LG) and nothing (the others). An open
 remote that nobody touches used 0.16 % of one processor core. 200 more
 connections added 0.3 MB (Samsung) and 0.7 MB (LG). Battery, Wi-Fi and real
 delays are not measured.
