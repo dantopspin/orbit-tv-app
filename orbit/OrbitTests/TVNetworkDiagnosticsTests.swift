@@ -104,16 +104,13 @@ final class TVNetworkDiagnosticsTests: XCTestCase {
         XCTAssertNotNil(report.detail)
     }
 
-    func testNoOpenPortsButLegacyMDNSProducesLegacyHeadline() {
-        let report = classify(
-            openPorts: [],
-            openKinds: [],
-            legacyCount: 1
-        )
+    func testAnOlderBoxElsewhereDoesNotHideAWrongAddress() {
+        let on = classify(openPorts: [], openKinds: [], legacyCount: 1, deviceIsOn: true)
+        XCTAssertTrue(on.headline.contains("older Android TV remote service"))
 
-        XCTAssertTrue(report.headline.contains("older Android TV remote protocol"))
-        XCTAssertTrue(report.headline.contains("isn’t supported"))
-        XCTAssertEqual(report.legacyAndroidTVServices, 1)
+        let silent = classify(openPorts: [], openKinds: [], legacyCount: 1)
+        XCTAssertTrue(silent.headline.contains("No TV services answered"))
+        XCTAssertEqual(silent.legacyAndroidTVServices, 1)
     }
 
     func testNothingOpenProducesNoAnswerHeadline() {

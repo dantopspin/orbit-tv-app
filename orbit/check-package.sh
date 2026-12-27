@@ -36,4 +36,8 @@ fi
 if has 'TVHTTPFixture|FaultyChannel|FakeViera|PretendTV|FakeAndroidBox'; then
   echo "Test code is inside the app"; exit 1
 fi
+# Apple wants a reason for reading the clock that counts from the last restart.
+if has 'systemUptime' && ! grep -q 'SystemBootTime' <<<"$(plutil -convert xml1 -o - "$app/PrivacyInfo.xcprivacy")"; then
+  echo "The privacy manifest doesn't declare the system clock"; exit 1
+fi
 echo "OK: $(read_key "$app" CFBundleShortVersionString) ($(read_key "$app" CFBundleVersion))"

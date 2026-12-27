@@ -600,6 +600,14 @@ private struct TVAddressView: View {
                 TVAddressPaths()
             } else {
                 VStack(spacing: 8) {
+                    if appModel.discovery.localNetworkDenied {
+                        Button("Open iPhone Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                    }
+
                     NavigationLink {
                         OrbitScreen {
                             OrbitHero(
@@ -974,7 +982,7 @@ struct DevicesView: View {
                     OrbitRowDivider(leading: 66)
                 }
 
-                let isLocked = !appModel.canUse(device)
+                let isLocked = !appModel.canChoose(device)
                 let isReady = readyIDs.contains(device.id) && !isLocked
 
                 SavedTVRow(

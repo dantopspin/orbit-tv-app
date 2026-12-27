@@ -186,6 +186,48 @@ final class InterruptionTests: XCTestCase {
         XCTAssertFalse(presses(second).contains("down"))
     }
 
+    func testATVThatNeverWorkedDoesNotUseUpTheFreePlace() async {
+        await start(owning: [], on: first) { [first] tv in
+            if tv.device.id == first.id { tv.connectError = TVControlError.unsupported }
+        }
+        XCTAssertEqual(model.connectionState, .unavailable)
+        let accepted = await model.prepareSelection(second)
+        XCTAssertTrue(accepted)
+        await eventually("The second TV never connected") {
+            self.model.currentDevice?.id == self.second.id && self.model.connectionState == .connected
+        }
+        XCTAssertNil(model.pendingProCandidateName)
+        XCTAssertFalse(model.proGateRequested)
+        // Nothing saved is thrown away, and from here on the rule holds.
+        XCTAssertEqual(Set(model.deviceStore.devices.map(\.id)), [first.id, second.id])
+        XCTAssertFalse(model.activate(first))
+        XCTAssertEqual(model.pendingProCandidateName, first.name)
+    }
+
+    func testProIsOfferedOnlyAfterTheRemoteWorked() async {
+        let key = AppSettings.Keys.postPairingPaywallShown
+        let shown = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.removeObject(forKey: key)
+        defer { UserDefaults.standard.set(shown, forKey: key) }
+
+        store.isSlow = true
+        store.owned = [lifetime]
+        await start(owning: [lifetime], on: first)
+        XCTAssertFalse(model.mayOfferPro, "Nothing was pressed yet")
+        model.send(.mute)
+        await eventually("Never pressed") { self.model.deliveredPresses == 1 }
+        XCTAssertFalse(model.mayOfferPro, "Apple hasn’t said yet whether this customer paid")
+        store.isSlow = false
+        await model.purchases.refreshEntitlements()
+        XCTAssertFalse(model.mayOfferPro, "This customer paid")
+
+        store.owned = []
+        await model.purchases.refreshEntitlements()
+        XCTAssertTrue(model.mayOfferPro)
+        UserDefaults.standard.set(true, forKey: key)
+        XCTAssertFalse(model.mayOfferPro, "Offered once")
+    }
+
     func testWithoutAFreeTVOnRecordNotEveryTVIsFree() async {
         await start(owning: [lifetime], on: second)
         UserDefaults.standard.removeObject(forKey: AppSettings.Keys.freeDeviceID)

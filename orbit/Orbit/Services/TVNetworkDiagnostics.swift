@@ -42,7 +42,7 @@ enum TVServiceKind: String, Sendable, CaseIterable, Hashable {
         case .lgWebOS:
             return "Answered — this is the service Orbit uses to control an LG TV."
         case .tvPortal:
-            return "Answered — some Philips and other smart TVs use this port. Orbit can’t control them this way yet."
+            return "Answered — some Philips and other smart TVs use this port. Orbit can only try the older Philips ones, in Beta."
         case .rokuECP:
             return "Answered — a Roku device. Orbit can’t control Roku yet."
         case .fireTV:
@@ -119,6 +119,9 @@ struct TVDiagnosticsReport: Sendable, Equatable {
 }
 
 enum TVNetworkDiagnostics {
+    static let supportedTVs =
+        "Orbit works with Samsung, LG, Google TV and Android TV. Vizio, older Philips and Panasonic, and Vestel-made TVs are in Beta."
+
     // Ports probed for a manual address, ordered by protocol family.
     static let servicePorts: [(port: UInt16, kind: TVServiceKind)] = [
         (6466, .androidTVRemote),
@@ -291,25 +294,25 @@ enum TVNetworkDiagnostics {
             headline =
                 "A smart TV answered at this address, but not with a remote service Orbit can use yet."
             detail =
-                "Orbit currently supports Samsung Tizen, LG webOS and Google TV / Android TV."
+                supportedTVs
         } else if hasRoku {
             headline =
                 "A Roku device answered at this address. Orbit can’t control Roku in this version."
             detail =
-                "Orbit currently supports Samsung Tizen, LG webOS and Google TV / Android TV."
+                supportedTVs
         } else if hasFireTV {
             headline =
                 "A Fire TV device answered at this address. Orbit can’t control Fire TV in this version."
             detail =
-                "Orbit currently supports Samsung Tizen, LG webOS and Google TV / Android TV."
+                supportedTVs
         } else if hasADB {
             headline =
                 "An Android device is on at this address, but its remote service isn’t running. Restart the device, and check in its app settings that Android TV Remote Service is enabled."
             detail =
                 "Some boxes don’t include that service or never start it. Orbit can’t control those over Wi-Fi."
-        } else if legacyAndroidTVServices > 0 {
+        } else if deviceIsOn, legacyAndroidTVServices > 0 {
             headline =
-                "Orbit found a device on your network speaking an older Android TV remote protocol. That protocol isn’t supported by this version."
+                "A device is on at this address, and your network has a box with an older Android TV remote service. Orbit can’t control those in this version."
             detail = nil
         } else if deviceIsOn {
             headline =

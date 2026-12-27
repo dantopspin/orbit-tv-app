@@ -49,6 +49,11 @@ All of this was tested with pretend TVs only. No real TV has confirmed it.
 - Pro ends when the subscription does, even while Orbit stays open. It lasts
   through Apple's payment grace period, and only Apple's verified transactions
   decide (`ProAccess`).
+- The Free place is taken only once a TV has worked. A wrong pick doesn't lead
+  to the paywall.
+- Pro is offered once, four seconds after the first presses the TV took, and
+  never before the App Store has said whether the customer already owns it.
+- Entering an address with Local Network off says so and opens Settings.
 - The Free TV connects without waiting for the App Store. Other TVs wait until
   Pro is confirmed.
 - A held button stops after 30 seconds at the latest, never repeats on another

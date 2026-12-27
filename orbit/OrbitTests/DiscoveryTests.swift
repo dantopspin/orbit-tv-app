@@ -121,6 +121,22 @@ final class DiscoveryServiceScanTests: XCTestCase {
         XCTAssertFalse(discovery.automaticSearchLimited)
     }
 
+    func testAnAddressIsNotBlamedWhileLocalNetworkIsOff() async {
+        var sources = DiscoverySources()
+        sources.isReachable = { _, _, _ in false }
+        sources.vestelAddress = { _ in nil }
+        sources.panasonicAddress = { _ in nil }
+        sources.isDenied = { true }
+        let discovery = DiscoveryService(sources: sources)
+        // Nothing listens here, so the brands without a stand-in fail at once.
+        let device = await discovery.addManualTV(host: "169.254.255.254")
+
+        XCTAssertNil(device)
+        XCTAssertTrue(discovery.localNetworkDenied)
+        XCTAssertEqual(discovery.lastError, TVConnectionProblem.localNetworkMessage)
+        XCTAssertNil(discovery.lastDiagnostics)
+    }
+
     func testStoppingKeepsTheListAndIgnoresLateTVs() async {
         let search = OpenSearch()
         let discovery = service([search])

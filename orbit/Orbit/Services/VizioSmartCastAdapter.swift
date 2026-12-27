@@ -22,6 +22,15 @@ struct SmartCastEnvelope {
         case "success": break
         case "requires_pairing", "pairing_denied":
             throw TVControlError.permissionDenied("Vizio pairing is required or was declined.")
+        case "challenge_incorrect":
+            throw TVControlError.rejected(
+                status: nil,
+                message: "That code didn’t match. Tap Try Again and enter the code on your TV. If it’s gone, close this and reconnect."
+            )
+        case "max_challenges_exceeded":
+            throw TVControlError.rejected(
+                status: nil, message: "Too many wrong codes. Close this, wait a minute, then reconnect."
+            )
         default: throw TVControlError.rejected(status: nil, message: "The Vizio TV rejected the request.")
         }
         if let list = root["items"] {

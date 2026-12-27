@@ -1425,6 +1425,7 @@ final class DiscoveryService {
         stopScan()
         let epoch = searchEpoch
         isSearching = true
+        localNetworkDenied = false
         lastError = nil
         lastDiagnostics = nil
         defer { if searchEpoch == epoch { isSearching = false } }
@@ -1654,6 +1655,15 @@ final class DiscoveryService {
         }
 
         #endif
+
+        // Every address looks empty while iOS keeps Orbit off the network.
+        let denied = await sources.isDenied()
+        guard searchEpoch == epoch, !Task.isCancelled else { return nil }
+        if denied {
+            localNetworkDenied = true
+            lastError = TVConnectionProblem.localNetworkMessage
+            return nil
+        }
 
         // Nothing matched a supported protocol. Probe the address across
         // every protocol Orbit knows about and report what answered, so an
@@ -2540,6 +2550,17 @@ final class AppModel {
     /// adapter send is actually executing.
     private(set) var commandInFlightCount = 0
 
+    /// Presses the TV has taken since Orbit opened.
+    private(set) var deliveredPresses = 0
+
+    /// Pro is offered once, after the remote has worked. Until Apple has
+    /// answered, this customer may already own it.
+    var mayOfferPro: Bool {
+        deliveredPresses > 0 && connectionState == .connected && nativeHoldGestures.isEmpty &&
+            commandInFlightCount == 0 && purchases.entitlementsResolved && !purchases.isPremium &&
+            !UserDefaults.standard.bool(forKey: AppSettings.Keys.postPairingPaywallShown)
+    }
+
     /// Monotonic counter bumped on every failed remote command —
     /// drives the Remote screen's error toast even when consecutive
     /// failures carry the same message (an unchanged `lastControlError`
@@ -2920,11 +2941,7 @@ final class AppModel {
             return select(device)
         }
 
-        guard let freeID =
-                UserDefaults.standard.string(
-                    forKey:
-                        AppSettings.Keys.freeDeviceID
-                ) else {
+        guard let freeID = settledFreeID else {
             return select(device)
         }
 
@@ -3027,9 +3044,7 @@ final class AppModel {
         reconnectAttempt = 0
         connectionProblem = nil
 
-        let freeID = UserDefaults.standard.string(
-            forKey: AppSettings.Keys.freeDeviceID
-        )
+        let freeID = settledFreeID
         let requiresFreeVerification =
             !purchases.isPremium &&
             freeID != nil &&
@@ -3312,21 +3327,18 @@ final class AppModel {
         return select(candidate)
     }
 
-    func canAddOrUse(_ device: TVDevice) -> Bool {
-        if purchases.isPremium {
-            return true
-        }
+    /// The Free TV, once it has worked. Until then another TV may take its
+    /// place: a wrong pick, or a TV Orbit can't control, must not put the
+    /// first working remote behind Pro.
+    private var settledFreeID: String? {
+        guard let freeID = UserDefaults.standard.string(forKey: AppSettings.Keys.freeDeviceID) else { return nil }
+        guard let saved = deviceStore.devices.first(where: { $0.id == freeID }) else { return freeID }
+        return hasConnectedBefore(freeID) || expectedIdentity(for: saved) != nil ? freeID : nil
+    }
 
-        guard let freeID = UserDefaults.standard.string(
-            forKey: AppSettings.Keys.freeDeviceID
-        ) else {
-            return true
-        }
-
-        return deviceStore.matchesStoredDevice(
-            device,
-            id: freeID
-        )
+    /// Whether choosing this TV works without Pro.
+    func canChoose(_ device: TVDevice) -> Bool {
+        canUse(device) || settledFreeID == nil
     }
 
     func canUse(_ device: TVDevice) -> Bool {
@@ -3345,12 +3357,12 @@ final class AppModel {
 
     @discardableResult
     func activate(_ device: TVDevice) -> Bool {
-        guard canUse(device) else {
+        guard canChoose(device) else {
             pendingProCandidate = device
             return false
         }
 
-        if purchases.isPremium {
+        if purchases.isPremium || settledFreeID == nil {
             UserDefaults.standard.set(device.id, forKey: AppSettings.Keys.freeDeviceID)
         }
 
@@ -3710,7 +3722,7 @@ final class AppModel {
                     }
 
                     self.lastControlError =
-                        error.localizedDescription
+                        self.userFacingMessage(for: error)
                 }
             }
             return
@@ -3918,6 +3930,7 @@ final class AppModel {
                 // could have received Press immediately before a drop.
                 do {
                     try await adapter.endPress(command)
+                    self.deliveredPresses += 1
                 } catch {
                     guard self.ownsSession(adapter, epoch: epoch) else { return }
                     self.applyControlError(error)
@@ -3998,6 +4011,7 @@ final class AppModel {
 
         known.sent(command, delivery: adapter.delivery, took: Self.uptime - start, at: Self.uptime)
         log.sent(took: Self.uptime - start)
+        deliveredPresses += 1
         commandSucceeded()
         // Turning on or off takes a TV longer than changing its volume.
         if command.changesReadableState {

@@ -36,6 +36,7 @@
 		7E5700F10000000000000001 /* DiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5700F20000000000000001 /* DiscoveryTests.swift */; };
 		7E5701010000000000000001 /* AndroidBoxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5701020000000000000001 /* AndroidBoxTests.swift */; };
 		7E5707010000000000000001 /* VestelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5707020000000000000001 /* VestelTests.swift */; };
+		7E57FB010000000000000001 /* UpdateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FB020000000000000001 /* UpdateTests.swift */; };
 		7E57F2010000000000000001 /* EngineFaultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F2020000000000000001 /* EngineFaultTests.swift */; };
 		7E57F5010000000000000001 /* EngineStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F5020000000000000001 /* EngineStateTests.swift */; };
 		7E57FA010000000000000001 /* StoreKitFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FA020000000000000001 /* StoreKitFlowTests.swift */; };
@@ -172,6 +173,7 @@
 		7E5700F20000000000000001 /* DiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryTests.swift; sourceTree = "<group>"; };
 		7E5701020000000000000001 /* AndroidBoxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AndroidBoxTests.swift; sourceTree = "<group>"; };
 		7E5707020000000000000001 /* VestelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VestelTests.swift; sourceTree = "<group>"; };
+		7E57FB020000000000000001 /* UpdateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateTests.swift; sourceTree = "<group>"; };
 		7E57F2020000000000000001 /* EngineFaultTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineFaultTests.swift; sourceTree = "<group>"; };
 		7E57F5020000000000000001 /* EngineStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineStateTests.swift; sourceTree = "<group>"; };
 		7E57FA020000000000000001 /* StoreKitFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreKitFlowTests.swift; sourceTree = "<group>"; };
@@ -307,6 +309,7 @@
 				7E5700F20000000000000001 /* DiscoveryTests.swift */,
 				7E5701020000000000000001 /* AndroidBoxTests.swift */,
 				7E5707020000000000000001 /* VestelTests.swift */,
+				7E57FB020000000000000001 /* UpdateTests.swift */,
 				7E57F2020000000000000001 /* EngineFaultTests.swift */,
 				7E57F5020000000000000001 /* EngineStateTests.swift */,
 				7E57FA020000000000000001 /* StoreKitFlowTests.swift */,
@@ -611,6 +614,7 @@
 				7E5700F10000000000000001 /* DiscoveryTests.swift in Sources */,
 				7E5701010000000000000001 /* AndroidBoxTests.swift in Sources */,
 				7E5707010000000000000001 /* VestelTests.swift in Sources */,
+				7E57FB010000000000000001 /* UpdateTests.swift in Sources */,
 				7E57F2010000000000000001 /* EngineFaultTests.swift in Sources */,
 				7E57F5010000000000000001 /* EngineStateTests.swift in Sources */,
 				7E57FA010000000000000001 /* StoreKitFlowTests.swift in Sources */,
