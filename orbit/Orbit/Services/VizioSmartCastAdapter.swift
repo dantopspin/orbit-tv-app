@@ -1,11 +1,9 @@
-#if DEBUG
 import Foundation
 import CryptoKit
 import Security
 import CoreFoundation
 
-// Experimental SmartCast TV only. No soundbars, vendor credentials or
-// production discovery claims. Protocol reference: raman325/vizaio (MIT).
+// Beta. SmartCast TVs only: no soundbars and no vendor credentials. Protocol reference: raman325/vizaio (MIT).
 struct SmartCastEnvelope {
     let items: [[String: Any]]
 
@@ -355,4 +353,3 @@ final class VizioSmartCastAdapter: TVControlling {
         return try SmartCastEnvelope(data: data, statusCode: http.statusCode)
     }
 }
-#endif

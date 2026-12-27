@@ -1,9 +1,10 @@
 import AppIntents
 import Foundation
+import UIKit
 
 // What Siri, the Shortcuts app and the Action button can do with a saved TV.
-// This runs in the app's own process, usually without its screen, so it needs
-// no extension and shares no pairing data.
+// This runs in the app's own process, usually without its screen, and shares
+// no pairing data. The widgets and the Watch app come through here too.
 
 /// Why a shortcut couldn't do its job, in words Siri can say.
 enum TVShortcutError: Error, Equatable, CustomLocalizedStringResourceConvertible {
@@ -37,54 +38,148 @@ enum TVShortcutAction: Equatable {
     case open(TVApp)
     case select(TVInput)
 
+    var isPower: Bool {
+        if case .press(.power, _) = self { true } else { false }
+    }
+
     /// Opening apps is Pro in the app, so it is here too.
     var proName: String? {
         if case .open = self { "Opening apps" } else { nil }
     }
 }
 
-/// Connects to a TV, does one thing and leaves again.
+/// Connects to a TV and does one thing. In the background it then stays
+/// connected for a moment, so the next press from a Watch or widget is quick.
 @MainActor
-struct TVShortcutSession {
+final class TVShortcutSession {
     /// Siri gives up after about 30 seconds.
-    var timeout: TimeInterval = 12
+    let timeout: TimeInterval
     /// Lets the last message leave the phone before the connection closes.
-    var settle: TimeInterval = 0.2
+    let settle: TimeInterval
+    let idleLimit: TimeInterval
 
-    func run(_ action: TVShortcutAction, on adapter: TVControlling) async throws {
-        let name = adapter.device.name
-        let work = Task { @MainActor in try await perform(action, on: adapter) }
+    private struct Link {
+        let device: TVDevice
+        let adapter: TVControlling
+        var info: TVConnectionInfo?
+        var lastUsed = ContinuousClock.now
+    }
+
+    private var link: Link?
+    private var idleTask: Task<Void, Never>?
+    private var backgroundTime = UIBackgroundTaskIdentifier.invalid
+
+    init(timeout: TimeInterval = 12, settle: TimeInterval = 0.2, idleLimit: TimeInterval = 8) {
+        self.timeout = timeout
+        self.settle = settle
+        self.idleLimit = idleLimit
+    }
+
+    func run(
+        _ action: TVShortcutAction, on device: TVDevice, staysConnected: Bool = false,
+        makeAdapter: () -> TVControlling
+    ) async throws {
+        idleTask?.cancel()
+        idleTask = nil
+        let canReuse = link.map { $0.device == device && $0.lastUsed.duration(to: .now) < .seconds(idleLimit) } ?? false
+        if !canReuse {
+            await close()
+            link = Link(device: device, adapter: makeAdapter())
+        }
+
+        do {
+            try await attempt(action)
+        } catch {
+            await close()
+            // The TV may have dropped the open connection. Power isn't tried
+            // again: if the first press did arrive, a second would undo it.
+            guard canReuse, !action.isPower, !Task.isCancelled,
+                  (error as? TVControlError)?.affectsConnectionState == true else {
+                throw Self.explain(error, name: device.name)
+            }
+            link = Link(device: device, adapter: makeAdapter())
+            do {
+                try await attempt(action)
+            } catch {
+                await close()
+                throw Self.explain(error, name: device.name)
+            }
+        }
+
+        // After Power the TV is in another state, so the next press looks again.
+        if staysConnected, !action.isPower {
+            link?.lastUsed = .now
+            closeWhenIdle()
+        } else {
+            try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
+            await close()
+        }
+    }
+
+    /// Connected, but only in case another press follows.
+    var isIdle: Bool { idleTask != nil }
+
+    func close() async {
+        idleTask?.cancel()
+        idleTask = nil
+        let adapter = link?.adapter
+        link = nil
+        await adapter?.disconnect()
+        if backgroundTime != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTime)
+            backgroundTime = .invalid
+        }
+    }
+
+    private func closeWhenIdle() {
+        if backgroundTime == .invalid {
+            backgroundTime = UIApplication.shared.beginBackgroundTask { [weak self] in
+                MainActor.assumeIsolated { self?.stopKeepingAwake() }
+            }
+        }
+        idleTask = Task { [weak self, idleLimit] in
+            try? await Task.sleep(nanoseconds: UInt64(idleLimit * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            await self?.close()
+        }
+    }
+
+    /// iOS wants its time back now; it suspends apps that don't answer.
+    private func stopKeepingAwake() {
+        let task = backgroundTime
+        backgroundTime = .invalid
+        Task { await close() }
+        UIApplication.shared.endBackgroundTask(task)
+    }
+
+    private func attempt(_ action: TVShortcutAction) async throws {
+        let work = Task { @MainActor in try await perform(action) }
         let limit = Task {
             try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
             work.cancel()
         }
-        let result = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
-        limit.cancel()
-        await adapter.disconnect()
-
-        do {
-            try result.get()
-        } catch let error as TVShortcutError {
-            throw error
-        } catch let error as TVControlError {
-            throw Self.explain(error, name: name)
-        } catch {
-            throw TVShortcutError.unreachable(name)
-        }
+        defer { limit.cancel() }
+        try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }
 
-    private func perform(_ action: TVShortcutAction, on adapter: TVControlling) async throws {
-        let name = adapter.device.name
-        let info = try await adapter.connect()
+    private func perform(_ action: TVShortcutAction) async throws {
+        guard let link else { throw TVControlError.unreachable }
+        let adapter = link.adapter
+        let name = link.device.name
+        let info: TVConnectionInfo
+        if let known = link.info {
+            info = known
+        } else {
+            info = try await adapter.connect()
+        }
         guard case .none = info.pairingRequirement else { throw TVShortcutError.notPaired(name) }
-
-        let isPower = if case .press(.power, _) = action { true } else { false }
-        guard info.state != .off || isPower else { throw TVShortcutError.tvIsOff(name) }
+        guard info.state != .off || action.isPower else { throw TVShortcutError.tvIsOff(name) }
+        self.link?.info = info
 
         switch action {
         case .press(let command, let times):
             // A second Power press would undo the first.
-            let count = isPower ? 1 : min(max(times, 1), 20)
+            let count = action.isPower ? 1 : min(max(times, 1), 20)
             for index in 0..<count {
                 if index > 0 { try await Task.sleep(nanoseconds: 120_000_000) }
                 try await adapter.send(command)
@@ -97,7 +192,12 @@ struct TVShortcutSession {
             guard info.capabilities.contains(.inputSelection) else { throw TVShortcutError.unsupported(name) }
             try await adapter.select(input: input)
         }
-        try await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
+    }
+
+    static func explain(_ error: Error, name: String) -> TVShortcutError {
+        if let error = error as? TVShortcutError { return error }
+        if let error = error as? TVControlError { return explain(error, name: name) }
+        return .unreachable(name)
     }
 
     static func explain(_ error: TVControlError, name: String) -> TVShortcutError {

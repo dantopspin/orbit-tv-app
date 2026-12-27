@@ -493,10 +493,9 @@ enum TVBonjourScanner {
 }
 
 
-// Debug-only service browse; Release does not initiate SmartCast traffic.
+/// Finds Vizio TVs (Beta) by the service they announce.
 enum VizioBonjourScanner {
     static func scan(timeout: TimeInterval) async -> [TVDevice] {
-        #if DEBUG
         let endpoints = await LocalBonjourBrowse.endpoints(serviceType: "_viziocast._tcp", timeout: timeout)
         guard !Task.isCancelled else { return [] }
         let hosts = await withTaskGroup(of: String?.self) { group in
@@ -522,9 +521,6 @@ enum VizioBonjourScanner {
             }
             return Array(devices.values)
         }
-        #else
-        return []
-        #endif
     }
 }
 
@@ -548,7 +544,6 @@ enum TVReconnectDiscovery {
         case .androidTV:
             probe.id = "androidtv-\(candidate.host)"
             identified = try? await AndroidTVAdapter(device: probe).identifyForSelection()
-        #if DEBUG
         case .philips:
             probe.id = "philips-\(candidate.host)"
             let adapter = PhilipsJointSpaceV1Adapter(device: probe, expectedIdentity: expectedID)
@@ -562,7 +557,6 @@ enum TVReconnectDiscovery {
             let adapter = VizioSmartCastAdapter(device: probe, expectedIdentity: expectedID)
             identified = try? await adapter.identify()
             await adapter.disconnect()
-        #endif
         default: return nil
         }
         guard let identified, !Task.isCancelled,
@@ -580,7 +574,6 @@ enum TVReconnectDiscovery {
             }, from: { report in
                 for await device in TVBonjourScanner.stream(timeout: 3) { report(device) }
             })
-        #if DEBUG
         case .vestel:
             // The hardware address finds the TV again at its new address.
             return await TVDiscoveryStream.first(where: {
@@ -601,7 +594,6 @@ enum TVReconnectDiscovery {
         case .vizio:
             let devices = await VizioBonjourScanner.scan(timeout: 3)
             return devices.first { $0.host != saved.host && TVReconnectIdentity.matches(expectedID: expectedID, platform: .vizio, candidate: $0) }
-        #endif
         case .androidTV:
             return await TVDiscoveryStream.first { report in
                 await TVDiscoveryStream.check(

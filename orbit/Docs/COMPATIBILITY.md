@@ -67,7 +67,7 @@ Orbit contains an experimental Fire TV interoperability adapter based on communi
 
 ## Out of 1.0 scope
 
-VIDAA, Vizio, Philips and Apple TV are not part of the 1.0 release scope.
+VIDAA and Apple TV are not part of the 1.0 release scope. Vizio, Philips and Vestel ship as Beta, see below.
 
 
 ## Optional LG live state and native holds
@@ -116,17 +116,21 @@ remain required.
   review. Do not claim a brand is universally supported across OS variants.
 - Advertise TV operating systems rather than all models sold under a brand.
 
-## Regional expansion — experimental Vizio SmartCast
+## Beta brands
 
-A Debug-only Swift SmartCast adapter now accepts a manually supplied private IPv4 address or bounded _viziocast._tcp Bonjour candidates, checks HTTPS ports 7345 and 9000, and requires the actual TV settings namespace plus a durable serial identity. Open ports, Cast names and soundbar metadata alone do not qualify. It implements on-screen four-digit PIN authorization, installation-stable device ID, Keychain-scoped token and leaf-certificate fingerprint, and the essential keypress remote. Authentication failure is handled both at HTTP and SmartCast response-envelope level. A changed leaf certificate requires deliberate user intervention rather than sending the previous token. Initial trust is local trust-on-first-use with an on-TV pairing confirmation, not public PKI authentication. No app catalog, discrete inputs, standby state tracking, or hardware-verified automatic discovery is claimed yet. The Debug reconnect scan matches the canonical serial identity before changing an endpoint; token use still requires the saved certificate pin.
+Vizio, Philips and Vestel (`TVPlatform.isBeta`) are included in Release builds. Orbit marks them "Beta" in the TV list and, before the first connection, says that some buttons may not work and that the basic buttons are free to try. None of them has been tested on a real TV yet, so do not advertise them as supported. Take a brand out of Beta only after it passes on real hardware.
 
-Release builds exclude the adapter and cannot enable Vizio, Roku, Fire TV, VIDAA, Philips or unknown devices. Hardware validation on at least a recent and a legacy Vizio TV, TLS certificate behavior and platform policy review are required before release enablement.
+## Regional expansion — Vizio SmartCast (Beta)
+
+A Swift SmartCast adapter now accepts a manually supplied private IPv4 address or bounded _viziocast._tcp Bonjour candidates, checks HTTPS ports 7345 and 9000, and requires the actual TV settings namespace plus a durable serial identity. Open ports, Cast names and soundbar metadata alone do not qualify. It implements on-screen four-digit PIN authorization, installation-stable device ID, Keychain-scoped token and leaf-certificate fingerprint, and the essential keypress remote. Authentication failure is handled both at HTTP and SmartCast response-envelope level. A changed leaf certificate requires deliberate user intervention rather than sending the previous token. Initial trust is local trust-on-first-use with an on-TV pairing confirmation, not public PKI authentication. No app catalog, discrete inputs, standby state tracking, or hardware-verified automatic discovery is claimed yet. The reconnect scan matches the canonical serial identity before changing an endpoint; token use still requires the saved certificate pin.
+
+Release builds cannot enable Roku, Fire TV, VIDAA or unknown devices. Hardware validation on at least a recent and a legacy Vizio TV, TLS certificate behavior and platform policy review are required before Vizio leaves Beta.
 
 ## Sony and Philips follow-up
 
 Sony Bravia HTTP JSON-RPC and Simple IP are candidate optional capabilities, not separate default TV identities. Verify that the secondary endpoint belongs to the same physical TV, obtain explicit user authorization for IP Control, and verify discrete inputs and power on real hardware before surfacing controls. Do not interrupt the existing Android TV v2 connection.
 
-Philips JointSpace v1 public endpoints now have a Debug-only implementation and still require separate hardware validation; a responding 1925 port alone is not proof of Philips because other portal platforms reuse it. Do not embed extracted Philips application secrets to implement v6 pairing. Existing Android/Google TV compatibility continues to apply to supported models.
+Philips JointSpace v1 public endpoints now have a Beta implementation and still require separate hardware validation; a responding 1925 port alone is not proof of Philips because other portal platforms reuse it. Do not embed extracted Philips application secrets to implement v6 pairing. Existing Android/Google TV compatibility continues to apply to supported models.
 
 ## Capability surface
 
@@ -162,15 +166,15 @@ controls. No new Sony TV record or PSK field is mounted yet.
 
 Legacy JointSpace v1 can expose clear serial/model data at `/1/system`, but
 some later v1 sets expose encrypted identity fields, and 1925 is also used
-by other TV platforms. The Debug adapter is scoped to confirmed Philips v1
+by other TV platforms. The adapter is scoped to confirmed Philips v1
 models with clear durable identity; do not decrypt vendor data using
 extracted keys or fall back to port-only identity. No Philips v6 or Titan
 MQTT implementation is included.
 
 
-## Experimental Philips JointSpace v1
+## Philips JointSpace v1 (Beta)
 
-Debug builds can probe a manually entered RFC1918 IPv4 address on TCP 1925
+Orbit can probe a manually entered RFC1918 IPv4 address on TCP 1925
 using `GET /1/system`. Only a clear hardware serial, a narrowly recognized
 Philips retail model and a nonempty firmware version qualify. Reject
 port-only matches, missing/placeholder serials, encrypted-only metadata and
@@ -186,7 +190,7 @@ text input, playback, live subscriptions, automatic discovery and background
 DHCP scanning are not supported by this adapter. It verifies the serial
 before each mutation, not just when connecting; this narrows recycled-IP
 risk but cannot cryptographically authenticate legacy plain HTTP or eliminate
-a race between two requests. It is Debug-only and must not be marketed as
+a race between two requests. It is in Beta and must not be marketed as
 supported until tested on legacy Philips hardware and reviewed for release.
 
 Synthetic fixture tests exercise the actual HTTP path, optional source

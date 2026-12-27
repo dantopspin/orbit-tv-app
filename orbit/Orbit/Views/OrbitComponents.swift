@@ -175,6 +175,8 @@ struct OrbitTVRow: View {
     let subtitle: String
     var accessory: Accessory = .chevron
     var isProminent = false
+    /// A word that matters before tapping, such as "Beta".
+    var tag: String?
 
     var body: some View {
         let ink = isProminent ? Color(uiColor: .systemBackground) : .primary
@@ -194,6 +196,14 @@ struct OrbitTVRow: View {
             }
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let tag, accessory != .spinner {
+                Text(tag)
+                    .font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.orbitBadge))
+            }
 
             switch accessory {
             case .chevron:

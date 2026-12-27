@@ -27,6 +27,14 @@ enum TVPlatform: String, Codable, CaseIterable, Hashable, Sendable {
         }
     }
 
+    /// Support is new, so Orbit says so before connecting.
+    var isBeta: Bool {
+        switch self {
+        case .vizio, .philips, .vestel: true
+        default: false
+        }
+    }
+
     /// The short name for lists of saved TVs.
     var brandName: String {
         switch self {

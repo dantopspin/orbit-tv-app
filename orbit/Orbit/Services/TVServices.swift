@@ -801,7 +801,7 @@ enum TVControlError: LocalizedError {
 enum TVPlatformAvailability {
     static func isEnabled(_ platform: TVPlatform) -> Bool {
         switch platform {
-        case .roku, .fireTV, .vizio, .philips, .vestel:
+        case .roku, .fireTV:
             #if DEBUG
             return true
             #else
@@ -809,6 +809,8 @@ enum TVPlatformAvailability {
             #endif
 
         case .samsung, .lgWebOS, .androidTV: return true
+        // Not tried on enough real TVs yet; Orbit says so before connecting.
+        case .vizio, .philips, .vestel: return true
         default: return false
         }
     }
@@ -835,23 +837,11 @@ enum TVAdapterFactory {
         case .androidTV:
             return AndroidTVAdapter(device: device, expectedIdentity: expectedIdentity)
         case .vestel:
-            #if DEBUG
             return VestelTVAdapter(device: device, expectedIdentity: expectedIdentity)
-            #else
-            return UnsupportedTVAdapter(device: device)
-            #endif
         case .philips:
-            #if DEBUG
             return PhilipsJointSpaceV1Adapter(device: device, expectedIdentity: expectedIdentity)
-            #else
-            return UnsupportedTVAdapter(device: device)
-            #endif
         case .vizio:
-            #if DEBUG
             return VizioSmartCastAdapter(device: device, expectedIdentity: expectedIdentity)
-            #else
-            return UnsupportedTVAdapter(device: device)
-            #endif
         case .fireTV:
             #if DEBUG
             return FireTVAdapter(device: device)
@@ -1171,7 +1161,6 @@ final class DiscoveryService {
     // even ones Orbit cannot control — powers the honest empty state.
     private(set) var sawNetworkResponders = false
     // A TV Orbit recognised but can't control in this version.
-    private(set) var unsupportedTVName: String?
     // The TV last connected to, kept in sync with the store so the
     // Reconnect card, pin badges and captions re-render reactively.
     private(set) var lastReachedRecord: LastReachedTVRecord? =
@@ -1216,7 +1205,6 @@ final class DiscoveryService {
         lastError = nil
         lastDiagnostics = nil
         sawNetworkResponders = false
-        unsupportedTVName = nil
         cancelVestelLooks()
         devices = []
 
@@ -1274,12 +1262,8 @@ final class DiscoveryService {
             let tv = await read(response)
             guard let self, let tv, isCurrentScan(epoch),
                   !found.devices.contains(where: { $0.host == tv.host }) else { return }
-            if TVPlatformAvailability.isEnabled(.vestel) {
-                found.addService(tv.device)
-                showFoundDevices()
-            } else {
-                unsupportedTVName = tv.name
-            }
+            found.addService(tv.device)
+            showFoundDevices()
         }
     }
 
@@ -1572,17 +1556,12 @@ final class DiscoveryService {
 
         if let vestel = await sources.vestelAddress(trimmed) {
             guard searchEpoch == epoch, !Task.isCancelled else { return nil }
-            guard TVPlatformAvailability.isEnabled(.vestel) else {
-                lastError = "This is a \(vestel.name), made by Vestel. Orbit can’t control Vestel TVs yet."
-                return nil
-            }
             devices.removeAll { $0.id == vestel.id }
             devices.append(vestel.device)
             return vestel.device
         }
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
 
-        #if DEBUG
         if let vizio = await VizioSmartCastAdapter.probe(host: trimmed) {
             guard searchEpoch == epoch, !Task.isCancelled else { return nil }
             devices.removeAll { $0.id == vizio.id }
@@ -1597,6 +1576,8 @@ final class DiscoveryService {
             return philips
         }
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
+
+        #if DEBUG
         if TVPlatformAvailability.isEnabled(.roku) {
             let rokuCandidate = TVDevice(
                 id: "roku-\(trimmed)",
@@ -2488,6 +2469,7 @@ final class AppModel {
     @ObservationIgnored private let commandQueue = RemoteCommandQueue()
     @ObservationIgnored private var heldPresses = HeldPresses()
     @ObservationIgnored private var shortcutTask: Task<Void, Error>?
+    @ObservationIgnored private let shortcutSession = TVShortcutSession()
 
     /// The app and its shortcuts share one model, whichever starts first.
     static let shared = AppModel()
@@ -2639,6 +2621,11 @@ final class AppModel {
     /// device at the same address can't take its place.
     func hasConnectedBefore(_ deviceID: String) -> Bool {
         lastConnectedDates[deviceID] != nil || olderPairedIDs.contains(deviceID)
+    }
+
+    /// Said once: after the first connection the user knows what works.
+    func needsBetaNotice(_ device: TVDevice) -> Bool {
+        device.platform.isBeta && !hasConnectedBefore(device.id)
     }
 
     private func forgetConnectionHistory(of deviceID: String) {
@@ -2816,7 +2803,6 @@ final class AppModel {
                     device: device
                 ).identify()
 
-        #if DEBUG
         case .vestel:
             identified = try? await VestelTVAdapter(device: device).identify()
         case .philips:
@@ -2827,6 +2813,8 @@ final class AppModel {
             let probe = VizioSmartCastAdapter(device: device)
             identified = try? await probe.identify()
             await probe.disconnect()
+
+        #if DEBUG
         case .roku:
             identified =
                 try? await RokuAdapter(
@@ -3263,6 +3251,15 @@ final class AppModel {
         }
 
         guard let adapter else { return }
+
+        // The remote takes over from a connection a Watch or widget left open.
+        if shortcutSession.isIdle {
+            let previous = backgroundDisconnect
+            backgroundDisconnect = Task { [shortcutSession] in
+                await previous?.value
+                await shortcutSession.close()
+            }
+        }
 
         let deviceID = device.id
         let epoch = sessionEpoch
@@ -3793,7 +3790,10 @@ final class AppModel {
             _ = await previous?.result
             if try await self.runShortcutOnOpenRemote(action, device: device) { return }
             guard self.isPaired(with: device) else { throw TVShortcutError.notPaired(device.shortcutName) }
-            try await TVShortcutSession().run(action, on: self.makeSessionAdapter(for: device))
+            try await self.shortcutSession.run(
+                action, on: device,
+                staysConnected: UIApplication.shared.applicationState == .background
+            ) { self.makeSessionAdapter(for: device) }
         }
         shortcutTask = task
         try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
