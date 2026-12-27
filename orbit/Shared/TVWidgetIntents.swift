@@ -9,13 +9,19 @@ struct TVWidgetPressIntent: AudioPlaybackIntent {
 
     /// A `RemoteCommand` raw value.
     @Parameter(title: "Button") var button: String
+    /// The TV the widget names. Control Center buttons name none and use the
+    /// current one.
+    @Parameter(title: "TV") var tvID: String?
 
     init() {}
-    init(_ button: String) { self.button = button }
+    init(_ button: String, tvID: String? = nil) {
+        self.button = button
+        self.tvID = tvID
+    }
 
     func perform() async throws -> some IntentResult {
         #if !ORBIT_WIDGETS
-        await AppModel.shared.pressFromWidget(button)
+        await AppModel.shared.pressFromWidget(button, tvID: tvID)
         #endif
         return .result()
     }

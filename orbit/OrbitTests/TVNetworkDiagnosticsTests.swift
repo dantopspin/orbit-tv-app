@@ -104,16 +104,13 @@ final class TVNetworkDiagnosticsTests: XCTestCase {
         XCTAssertNotNil(report.detail)
     }
 
-    func testNoOpenPortsButLegacyMDNSProducesLegacyHeadline() {
-        let report = classify(
-            openPorts: [],
-            openKinds: [],
-            legacyCount: 1
-        )
+    func testAnOlderBoxElsewhereDoesNotHideAWrongAddress() {
+        let on = classify(openPorts: [], openKinds: [], legacyCount: 1, deviceIsOn: true)
+        XCTAssertTrue(on.headline.contains("older Android TV remote service"))
 
-        XCTAssertTrue(report.headline.contains("older Android TV remote protocol"))
-        XCTAssertTrue(report.headline.contains("isn’t supported"))
-        XCTAssertEqual(report.legacyAndroidTVServices, 1)
+        let silent = classify(openPorts: [], openKinds: [], legacyCount: 1)
+        XCTAssertTrue(silent.headline.contains("No TV services answered"))
+        XCTAssertEqual(silent.legacyAndroidTVServices, 1)
     }
 
     func testNothingOpenProducesNoAnswerHeadline() {
@@ -141,11 +138,7 @@ final class TVNetworkDiagnosticsTests: XCTestCase {
     func testClosedPortMeansOnAndOpenPortDoesNot() async throws {
         let listener = try NWListener(using: .tcp, on: .any)
         listener.newConnectionHandler = { $0.cancel() }
-        listener.start(queue: .main)
-        for _ in 0..<200 where (listener.port?.rawValue ?? 0) == 0 {
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
-        let port = try XCTUnwrap(listener.port?.rawValue)
+        let port = try await listener.startAndWait()
 
         let whileOpen = await LocalTCPProbe.refuses(host: "127.0.0.1", port: port, timeout: 2)
         XCTAssertFalse(whileOpen)

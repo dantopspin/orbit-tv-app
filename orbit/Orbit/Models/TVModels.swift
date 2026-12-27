@@ -102,7 +102,9 @@ struct TVDevice: Identifiable, Codable, Hashable, Sendable {
     var manualWakeMAC: String?
 
     var wakeAddresses: [String] {
-        TVMACAddress.normalized((macAddresses ?? []) + [manualWakeMAC].compactMap { $0 }) ?? []
+        // A Vestel TV is known by its hardware address, so that is in its ID.
+        let identity = platform == .vestel ? [String(id.dropFirst("vestel-".count))] : []
+        return TVMACAddress.normalized((macAddresses ?? []) + [manualWakeMAC].compactMap { $0 } + identity) ?? []
     }
 
     init(
@@ -268,6 +270,8 @@ struct TVLiveState: Equatable, Sendable {
     var powerState: TVConnectionState?
     var apps: [TVApp]?
     var inputs: [TVInput]?
+    var inputID: String?
+    var playback: TVPlayback?
 }
 
 enum TVAdapterEvent: Equatable, Sendable {

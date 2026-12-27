@@ -45,7 +45,7 @@ final class PairingHistoryTests: XCTestCase {
     /// Four saved TVs, used in the order B, C, A. D was never used and
     /// A is the one in use.
     private func makeModelWithFourTVs() -> AppModel {
-        let appModel = AppModel()
+        let appModel = AppModel.offline()
 
         for id in ["tv-d", "tv-c", "tv-b", "tv-a"] {
             appModel.deviceStore.addOrUpdate(makeTV(id))
@@ -75,7 +75,7 @@ final class PairingHistoryTests: XCTestCase {
         let appModel = makeModelWithFourTVs()
         appModel.markConnected("tv-d")
 
-        let relaunched = AppModel()
+        let relaunched = AppModel.offline()
 
         for id in ["tv-a", "tv-b", "tv-c", "tv-d"] {
             XCTAssertNotNil(relaunched.lastConnectedDate(for: id), id)
@@ -102,7 +102,7 @@ final class PairingHistoryTests: XCTestCase {
             ["tv-a"],
             forKey: AppSettings.Keys.pairedHistoryIDs
         )
-        let appModel = AppModel()
+        let appModel = AppModel.offline()
         appModel.deviceStore.addOrUpdate(makeTV("tv-b"))
         appModel.deviceStore.addOrUpdate(makeTV("tv-a"))
 
@@ -112,7 +112,7 @@ final class PairingHistoryTests: XCTestCase {
         appModel.forget(makeTV("tv-a"))
 
         XCTAssertFalse(appModel.hasConnectedBefore("tv-a"))
-        XCTAssertFalse(AppModel().hasConnectedBefore("tv-a"))
+        XCTAssertFalse(AppModel.offline().hasConnectedBefore("tv-a"))
     }
 
     func testAnUnreadableTVListDoesNotLoseLastUsedTimes() {
@@ -124,11 +124,11 @@ final class PairingHistoryTests: XCTestCase {
             ["tv-a": 1_700_000_000.0],
             forKey: AppSettings.Keys.lastConnectedAt
         )
-        let appModel = AppModel()
+        let appModel = AppModel.offline()
 
         appModel.markConnected("tv-b")
 
-        XCTAssertNotNil(AppModel().lastConnectedDate(for: "tv-a"))
+        XCTAssertNotNil(AppModel.offline().lastConnectedDate(for: "tv-a"))
     }
 
     // MARK: - Forget
@@ -144,7 +144,7 @@ final class PairingHistoryTests: XCTestCase {
         XCTAssertEqual(appModel.otherSavedTVs.map(\.id), ["tv-b", "tv-d"])
         XCTAssertNil(appModel.lastConnectedDate(for: "tv-c"))
 
-        let relaunched = AppModel()
+        let relaunched = AppModel.offline()
         XCTAssertFalse(relaunched.deviceStore.devices.contains { $0.id == "tv-c" })
         XCTAssertNil(relaunched.lastConnectedDate(for: "tv-c"))
     }
@@ -165,7 +165,7 @@ final class PairingHistoryTests: XCTestCase {
     }
 
     func testForgettingTheOnlyTVLeavesNone() {
-        let appModel = AppModel()
+        let appModel = AppModel.offline()
         appModel.deviceStore.addOrUpdate(makeTV("tv-a"))
 
         appModel.forget(makeTV("tv-a"))

@@ -203,7 +203,7 @@ final class PanasonicVieraAdapter: TVControlling {
             throw try Self.controlError(error)
         }
         for expected in [expectedIdentity, TVReconnectIdentity.expectedID(for: device)] {
-            if let expected, expected != found.tv.id { throw TVControlError.invalidResponse }
+            if let expected, expected != found.tv.id { throw TVControlError.otherDevice }
         }
         guard !found.actions.needsEncryption else { throw TVControlError.permissionDenied(Self.encryptedHelp) }
         guard found.actions.takesKeys else { throw TVControlError.permissionDenied(Self.remoteOffHelp) }
@@ -232,6 +232,21 @@ final class PanasonicVieraAdapter: TVControlling {
 
     private func press(_ key: String) async throws {
         _ = try await perform("X_SendKey", "<X_KeyEvent>\(key)</X_KeyEvent>", problem: "Your TV didn’t accept that button.")
+    }
+
+    var delivery: TVDelivery { .acknowledged }
+
+    /// Says nothing about power: some of these TVs keep answering on standby.
+    func readState() async -> TVLiveState? {
+        guard isConnected else { return nil }
+        let epoch = generation
+        var reader = TVSoundReader.panasonic
+        reader.http = http
+        let sound = await reader.read(host: device.host)
+        guard generation == epoch, sound.volume != nil || sound.muted != nil else { return nil }
+        var state = TVLiveState()
+        (state.volume, state.muted) = sound
+        return state
     }
 
     func send(text: String) async throws { throw TVControlError.unsupported }

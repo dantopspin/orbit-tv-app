@@ -37,11 +37,14 @@ extension AppModel {
         return missing.isEmpty ? nil : missing
     }
 
-    func pressFromWidget(_ button: String) async {
+    /// A tap that waited longer than this behind a slow TV is dropped.
+    static let companionLifetime: TimeInterval = 6
+
+    func pressFromWidget(_ button: String, tvID: String? = nil) async {
         guard let command = RemoteCommand(rawValue: button) else { return }
         // One step is hard to hear, so a widget tap counts for a few, as in Shortcuts.
         let times = command == .volumeUp || command == .volumeDown ? 3 : 1
-        await runFromWidget(.press(command, times: times))
+        await runFromWidget(.press(command, times: times), deviceID: tvID)
     }
 
     func openFromWidget(_ app: OrbitSnapshot.App, tvID: String) async {
@@ -53,7 +56,7 @@ extension AppModel {
         let store = OrbitSharedStore()
         var problem: OrbitSharedStore.Problem?
         do {
-            try await runShortcut(action, deviceID: deviceID)
+            try await runShortcut(action, deviceID: deviceID, lifetime: Self.companionLifetime)
         } catch {
             problem = OrbitSharedStore.Problem(text: Self.widgetText(for: error), date: .now)
         }
@@ -76,13 +79,16 @@ extension AppModel {
             case .refresh:
                 await purchases.refreshEntitlements()
                 if deviceStore.selectedDevice == nil { throw TVShortcutError.noTV }
-            case .press(let button):
+            case .press(let button, let tvID):
                 guard let command = RemoteCommand(rawValue: button) else { throw TVShortcutError.unsupported("Your TV") }
-                try await runShortcut(.press(command, times: 1))
+                try await runShortcut(.press(command, times: 1), deviceID: tvID, lifetime: Self.companionLifetime)
             case .open(let app, let tvID):
-                try await runShortcut(.open(TVApp(id: app.id, name: app.name)), deviceID: tvID)
+                try await runShortcut(.open(TVApp(id: app.id, name: app.name)), deviceID: tvID, lifetime: Self.companionLifetime)
             }
-            return WatchReply(snapshot: companionSnapshot)
+            var reply = WatchReply(snapshot: companionSnapshot)
+            // Right after a press the TV may still report what was before it.
+            if request == .refresh, let playback = liveTVState.playback { reply.isPlaying = playback == .playing }
+            return reply
         } catch {
             return Self.watchReply(for: error, snapshot: companionSnapshot)
         }
@@ -103,6 +109,7 @@ final class OrbitCompanions: NSObject {
 
     private weak var model: AppModel?
     private var sentToWatch: OrbitSnapshot?
+    private var inbox = WatchInbox()
 
     /// Runs at every launch, with or without a screen: a press on the Watch
     /// starts Orbit in the background and is delivered once this is ready.
@@ -158,8 +165,12 @@ final class OrbitCompanions: NSObject {
     }
 
     private func answer(_ data: Data) async -> Data {
-        guard let model, let request = WatchWire.decode(WatchRequest.self, from: data) else { return Data() }
-        return WatchWire.encode(await model.answer(request))
+        guard let model, let envelope = WatchWire.decode(WatchEnvelope.self, from: data) else { return Data() }
+        switch inbox.check(envelope) {
+        case .run: return WatchWire.encode(await model.answer(envelope.request))
+        case .repeated: return WatchWire.encode(WatchReply(snapshot: model.companionSnapshot))
+        case .late: return WatchWire.encode(WatchReply(snapshot: model.companionSnapshot, problem: .noAnswer))
+        }
     }
 }
 

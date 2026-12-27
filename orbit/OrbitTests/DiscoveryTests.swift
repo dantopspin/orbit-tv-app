@@ -89,10 +89,11 @@ final class DiscoveryServiceScanTests: XCTestCase {
         _ searches: [OpenSearch],
         broadcasts: @escaping @Sendable (@escaping @Sendable (SSDPResponse) -> Void) async -> Bool = { _ in true }
     ) -> DiscoveryService {
-        var sources = DiscoverySources()
+        var sources = DiscoverySources.offline
         sources.broadcasts = broadcasts
         sources.services = searches.map { search in { search.stream } }
         sources.savedTV = { _ in nil }
+        sources.isDenied = { false }
         return DiscoveryService(sources: sources)
     }
 
@@ -118,6 +119,22 @@ final class DiscoveryServiceScanTests: XCTestCase {
         await wait("The scan ends when every search has") { !discovery.isSearching }
         XCTAssertEqual(discovery.devices.map(\.id), ["samsung-real", "lg-2"])
         XCTAssertFalse(discovery.automaticSearchLimited)
+    }
+
+    func testAnAddressIsNotBlamedWhileLocalNetworkIsOff() async {
+        var sources = DiscoverySources.offline
+        sources.isReachable = { _, _, _ in false }
+        sources.vestelAddress = { _ in nil }
+        sources.panasonicAddress = { _ in nil }
+        sources.isDenied = { true }
+        let discovery = DiscoveryService(sources: sources)
+        // Nothing listens here, so the brands without a stand-in fail at once.
+        let device = await discovery.addManualTV(host: "192.168.77.77")
+
+        XCTAssertNil(device)
+        XCTAssertTrue(discovery.localNetworkDenied)
+        XCTAssertEqual(discovery.lastError, TVConnectionProblem.localNetworkMessage)
+        XCTAssertNil(discovery.lastDiagnostics)
     }
 
     func testStoppingKeepsTheListAndIgnoresLateTVs() async {
@@ -152,6 +169,8 @@ final class DiscoveryServiceScanTests: XCTestCase {
         blocked.startScan()
         await wait("Finished") { !blocked.isSearching }
         XCTAssertTrue(blocked.automaticSearchLimited)
+        // That alone is no proof that Local Network is off.
+        XCTAssertFalse(blocked.localNetworkDenied)
 
         let search = OpenSearch()
         search.continuation.yield(tv("samsung-real", "10.0.0.1"))
@@ -182,7 +201,7 @@ final class ManualAddressTests: XCTestCase {
 
     private func service(_ log: PortLog, answers: @escaping @Sendable ([UInt16], TimeInterval) -> Bool,
                          identified: TVDevice?) -> DiscoveryService {
-        var sources = DiscoverySources()
+        var sources = DiscoverySources.offline
         sources.isReachable = { _, ports, timeout in
             log.add(ports, timeout)
             return answers(ports, timeout)

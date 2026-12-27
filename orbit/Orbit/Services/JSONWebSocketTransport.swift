@@ -12,10 +12,10 @@ protocol JSONWebSocketChannel: AnyObject {
 }
 
 @MainActor
-private final class URLSessionJSONWebSocketChannel: JSONWebSocketChannel {
+final class URLSessionJSONWebSocketChannel: JSONWebSocketChannel {
     private let task: URLSessionWebSocketTask
-    init(task: URLSessionWebSocketTask) {
-        task.maximumMessageSize = TVMessageLimit.message
+    init(task: URLSessionWebSocketTask, atMost limit: Int = TVMessageLimit.message) {
+        task.maximumMessageSize = limit
         self.task = task
     }
     func resume() { task.resume() }

@@ -683,6 +683,11 @@ private enum DiagnosticReport {
         Connection: \(connection)
         Plan: \(plan)
         Capabilities: \(capabilities.isEmpty ? "none reported" : capabilities)
+        Problem: \(appModel.connectionProblem?.rawValue ?? "none")
+        Presses: \(appModel.log.pressTimes)
+
+        Recent events
+        \(appModel.log.text(now: AppModel.uptime))
         """
     }
 }

@@ -5,6 +5,7 @@ import XCTest
 private final class LinkedTV: TVControlling {
     let device: TVDevice
     var sendError: Error?
+    var onSend: () async -> Void = {}
     private(set) var log: [String] = []
 
     init(_ device: TVDevice) { self.device = device }
@@ -15,6 +16,7 @@ private final class LinkedTV: TVControlling {
     }
     func disconnect() async { log.append("disconnect") }
     func send(_ command: RemoteCommand) async throws {
+        await onSend()
         if let sendError { throw sendError }
         log.append(command.rawValue)
     }
@@ -37,7 +39,7 @@ final class StayingConnectedTests: XCTestCase {
         _ command: RemoteCommand, _ session: TVShortcutSession, on device: TVDevice? = nil, stays: Bool = true
     ) async throws {
         let device = device ?? self.device
-        try await session.run(.press(command, times: 1), on: device, staysConnected: stays) {
+        try await session.run(.press(command, times: 1), on: device, staysConnected: { stays }) {
             let tv = LinkedTV(device)
             made.append(tv)
             return tv
@@ -110,6 +112,27 @@ final class StayingConnectedTests: XCTestCase {
         XCTAssertEqual(made.count, 1)
     }
 
+    /// The TV was removed, or needs Pro now, in the middle of a press.
+    func testAConnectionTakenAwayIsNotOpenedAgain() async throws {
+        let session = session()
+        try await press(.up, session)
+        let tv = made[0]
+        tv.onSend = { await session.close(for: "tv") }
+        do {
+            try await session.run(.press(.down, times: 5), on: device, staysConnected: { true }) {
+                let another = LinkedTV(device)
+                made.append(another)
+                return another
+            }
+            XCTFail("The press should fail")
+        } catch {
+            XCTAssertEqual(error as? TVShortcutError, .unreachable("Test TV"))
+        }
+        XCTAssertEqual(made.count, 1)
+        // The press that was already on its way, and none after it.
+        XCTAssertEqual(tv.log, ["connect", "up", "disconnect", "down"])
+    }
+
     func testARefusalIsNotTriedAgain() async throws {
         let session = session()
         try await press(.up, session)
@@ -128,7 +151,7 @@ final class StayingConnectedTests: XCTestCase {
 final class CompanionTests: XCTestCase {
     func testWatchMessagesSurviveTheTrip() {
         let app = OrbitSnapshot.App(id: "a\"|/ü", name: "Ünï")
-        for request in [WatchRequest.refresh, .press("volumeUp"), .open(app, tvID: "samsung-1")] {
+        for request in [WatchRequest.refresh, .press("volumeUp", tvID: "samsung-1"), .open(app, tvID: "samsung-1")] {
             XCTAssertEqual(WatchWire.decode(WatchRequest.self, from: WatchWire.encode(request)), request)
         }
         let reply = WatchReply(
@@ -194,8 +217,26 @@ final class CompanionTests: XCTestCase {
         XCTAssertEqual(other.message, "Open Orbit and connect to TV first.")
     }
 
-    /// The App Store turns the update down if these differ.
+    /// The version is set in one place for all three apps. A second one would
+    /// make them differ, whatever way the app is built.
+    func testTheVersionIsSetOnce() throws {
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Orbit.xcodeproj/project.pbxproj")
+        guard let text = try? String(contentsOf: project, encoding: .utf8) else {
+            throw XCTSkip("The project isn't next to these tests.")
+        }
+        for key in ["MARKETING_VERSION", "CURRENT_PROJECT_VERSION"] {
+            let values = text.components(separatedBy: .newlines).filter { $0.contains("\(key) = ") }
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            XCTAssertFalse(values.isEmpty)
+            XCTAssertEqual(Set(values).count, 1, "\(values)")
+        }
+    }
+
+    /// The App Store turns the update down if these differ. Only the finished
+    /// app can be checked. For a build without tests: check-package.sh.
     func testWidgetsAndWatchAppCarryTheAppsVersion() throws {
+        try XCTSkipUnless(Bundle.main.bundleIdentifier == "com.dantopspin.orbitremote", "These tests don't run inside Orbit.")
         let plugIns = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
         let inside = [
             plugIns.appendingPathComponent("OrbitWidgets.appex"),

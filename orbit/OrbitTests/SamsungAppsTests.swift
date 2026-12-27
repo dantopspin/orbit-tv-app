@@ -19,7 +19,12 @@ private final class FakeSamsungApps: URLProtocol, @unchecked Sendable {
         }
     }
 
-    nonisolated(unsafe) static var state = State()
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var current = State()
+    static var state: State {
+        get { lock.withLock { current } }
+        set { lock.withLock { current = newValue } }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

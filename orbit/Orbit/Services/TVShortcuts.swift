@@ -42,6 +42,10 @@ enum TVShortcutAction: Equatable {
         if case .press(.power, _) = self { true } else { false }
     }
 
+    var opensApp: Bool {
+        if case .open = self { true } else { false }
+    }
+
     /// Opening apps is Pro in the app, so it is here too.
     var proName: String? {
         if case .open = self { "Opening apps" } else { nil }
@@ -76,7 +80,7 @@ final class TVShortcutSession {
     }
 
     func run(
-        _ action: TVShortcutAction, on device: TVDevice, staysConnected: Bool = false,
+        _ action: TVShortcutAction, on device: TVDevice, staysConnected: @MainActor () -> Bool = { false },
         makeAdapter: () -> TVControlling
     ) async throws {
         idleTask?.cancel()
@@ -90,10 +94,12 @@ final class TVShortcutSession {
         do {
             try await attempt(action)
         } catch {
+            // Closed by someone else: the TV was removed or needs Pro now.
+            let wasTakenAway = link == nil
             await close()
             // The TV may have dropped the open connection. Power isn't tried
             // again: if the first press did arrive, a second would undo it.
-            guard canReuse, !action.isPower, !Task.isCancelled,
+            guard canReuse, !wasTakenAway, !action.isPower, !Task.isCancelled,
                   (error as? TVControlError)?.affectsConnectionState == true else {
                 throw Self.explain(error, name: device.name)
             }
@@ -107,7 +113,9 @@ final class TVShortcutSession {
         }
 
         // After Power the TV is in another state, so the next press looks again.
-        if staysConnected, !action.isPower {
+        // Asked only now: Orbit may have been opened meanwhile, and then the
+        // remote has its own connection.
+        if staysConnected(), !action.isPower {
             link?.lastUsed = .now
             closeWhenIdle()
         } else {
@@ -118,6 +126,11 @@ final class TVShortcutSession {
 
     /// Connected, but only in case another press follows.
     var isIdle: Bool { idleTask != nil }
+
+    /// A forgotten TV keeps no connection.
+    func close(for deviceID: String) async {
+        if link?.device.id == deviceID { await close() }
+    }
 
     func close() async {
         idleTask?.cancel()
@@ -172,6 +185,7 @@ final class TVShortcutSession {
         } else {
             info = try await adapter.connect()
         }
+        try checkStillOpen(adapter)
         guard case .none = info.pairingRequirement else { throw TVShortcutError.notPaired(name) }
         guard info.state != .off || action.isPower else { throw TVShortcutError.tvIsOff(name) }
         self.link?.info = info
@@ -182,6 +196,7 @@ final class TVShortcutSession {
             let count = action.isPower ? 1 : min(max(times, 1), 20)
             for index in 0..<count {
                 if index > 0 { try await Task.sleep(nanoseconds: 120_000_000) }
+                try checkStillOpen(adapter)
                 try await adapter.send(command)
             }
         case .open(let app):
@@ -192,6 +207,12 @@ final class TVShortcutSession {
             guard info.capabilities.contains(.inputSelection) else { throw TVShortcutError.unsupported(name) }
             try await adapter.select(input: input)
         }
+    }
+
+    /// Some TVs take a press without an open connection, so a closed one has
+    /// to stop it here.
+    private func checkStillOpen(_ adapter: TVControlling) throws {
+        guard link?.adapter === adapter else { throw TVControlError.unreachable }
     }
 
     static func explain(_ error: Error, name: String) -> TVShortcutError {
@@ -205,7 +226,7 @@ final class TVShortcutSession {
         case .permissionDenied: .notPaired(name)
         case .unsupported: .unsupported(name)
         case .rejected(_, let message): .refused(message ?? "\(name) didn’t accept that.")
-        case .unreachable, .transport, .invalidResponse: .unreachable(name)
+        case .unreachable, .transport, .otherDevice, .invalidResponse: .unreachable(name)
         }
     }
 }

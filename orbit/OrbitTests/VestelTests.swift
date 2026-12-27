@@ -245,7 +245,7 @@ final class VestelDescriptionTests: XCTestCase {
 final class VestelDiscoveryTests: XCTestCase {
     func testAFoundTVIsListedOnceAndTheScanWaitsForIt() async throws {
         let tv = try XCTUnwrap(VestelFixtures.tv(VestelFixtures.newer()))
-        var sources = DiscoverySources()
+        var sources = DiscoverySources.offline
         sources.services = []
         sources.savedTV = { _ in nil }
         sources.broadcasts = { report in
@@ -269,7 +269,7 @@ final class VestelDiscoveryTests: XCTestCase {
 
     func testAnEnteredAddressFindsIt() async throws {
         let tv = try XCTUnwrap(VestelFixtures.tv(VestelFixtures.newer()))
-        var sources = DiscoverySources()
+        var sources = DiscoverySources.offline
         sources.isReachable = { _, _, _ in false }
         sources.vestelAddress = { _ in tv }
         let found = await DiscoveryService(sources: sources).addManualTV(host: "192.168.1.50")
@@ -368,7 +368,7 @@ final class VestelButtonTests: XCTestCase {
         state.description = VestelFixtures.older
         state.refusals = 1
         let failure = await message { try await remote.send(.volumeUp) }
-        XCTAssertNotNil(failure)
+        XCTAssertEqual(failure, TVConnectionProblem.otherDeviceMessage)
         XCTAssertEqual(state.presses.count, 1)
     }
 

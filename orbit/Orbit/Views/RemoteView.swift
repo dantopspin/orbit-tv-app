@@ -204,8 +204,12 @@ struct RepeatableRemoteButton<Label: View>: View {
                 return
             }
 
-            while !Task.isCancelled {
-                action(true)
+            // With accessibility text sizes this is the first press of the touch.
+            var isRepeat = !dynamicTypeSize.isAccessibilitySize
+            let end = ContinuousClock.now + .seconds(AppModel.longestHold)
+            while !Task.isCancelled, ContinuousClock.now < end {
+                action(isRepeat)
+                isRepeat = true
                 try? await Task.sleep(for: .milliseconds(120))
             }
         }
@@ -721,6 +725,11 @@ struct RemoteView: View {
         controlErrorToastText = nil
     }
 
+    private var isShowingSheet: Bool {
+        showSettings || showKeyboard || showMore || showAppsInputs || showFindTV || showDevices ||
+            showFeaturePro || showTrialUpgrade || appModel.requiresPairing || appModel.proGateRequested
+    }
+
     /// Every remote key goes through here: send, then confirm by feel.
     private func press(
         _ command: RemoteCommand,
@@ -943,16 +952,8 @@ struct RemoteView: View {
             // an upgrade, not a second purchase.
             PremiumView(hideWeekly: true)
         }
-        .onChange(of: appModel.connectionState) { _, state in
-            // One-time paywall after the first successful pairing —
-            // the remote works first, then Orbit Pro is offered.
-            guard state == .connected,
-                  !appModel.purchases.isPremium,
-                  !UserDefaults.standard.bool(
-                    forKey: AppSettings.Keys.postPairingPaywallShown
-                  ) else {
-                return
-            }
+        .modifier(ProOfferAfterFirstPress {
+            guard !isShowingSheet else { return }
 
             UserDefaults.standard.set(
                 true,
@@ -960,7 +961,7 @@ struct RemoteView: View {
             )
             proFeature = nil
             showFeaturePro = true
-        }
+        })
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
             mode = preferredMode
@@ -1340,6 +1341,25 @@ struct RemoteView: View {
                     .offset(y: 7)
                     .transition(.opacity)
             }
+        }
+    }
+}
+
+/// Offers Pro once: after the TV took its first presses and the user has
+/// paused. Apart from the remote, so a press doesn't redraw every key.
+private struct ProOfferAfterFirstPress: ViewModifier {
+    @Environment(AppModel.self) private var appModel
+    let offer: () -> Void
+
+    func body(content: Content) -> some View {
+        content.background {
+            Color.clear
+                .task(id: appModel.deliveredPresses) {
+                    guard appModel.deliveredPresses > 0 else { return }
+                    try? await Task.sleep(for: .seconds(4))
+                    guard !Task.isCancelled, appModel.mayOfferPro else { return }
+                    offer()
+                }
         }
     }
 }

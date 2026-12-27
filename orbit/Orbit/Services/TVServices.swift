@@ -721,6 +721,11 @@ protocol TVControlling: AnyObject {
     var events: AsyncStream<TVAdapterEvent> { get }
     /// What the TV has reported by itself so far. Empty when it reports nothing.
     var liveState: TVLiveState { get }
+    /// What a finished `send` proves.
+    var delivery: TVDelivery { get }
+    /// Asks a TV that reports nothing by itself. Nil when it can't be asked or
+    /// didn't answer, which says nothing about whether it is on.
+    func readState() async -> TVLiveState?
 
     func connect() async throws -> TVConnectionInfo
     func disconnect() async
@@ -744,6 +749,8 @@ protocol TVControlling: AnyObject {
 
 extension TVControlling {
     var liveState: TVLiveState { TVLiveState() }
+    var delivery: TVDelivery { .transmitted }
+    func readState() async -> TVLiveState? { nil }
 
     var events: AsyncStream<TVAdapterEvent> {
         AsyncStream { continuation in
@@ -776,6 +783,8 @@ enum TVControlError: LocalizedError {
     case unsupported
     case unreachable
     case transport(String)
+    /// The device at the TV's address isn't that TV.
+    case otherDevice
     case permissionDenied(String)
     case rejected(status: Int?, message: String?)
     case invalidResponse
@@ -788,6 +797,8 @@ enum TVControlError: LocalizedError {
             return "The TV could not be reached on your local network."
         case .transport(let message):
             return message
+        case .otherDevice:
+            return TVConnectionProblem.otherDeviceMessage
         case .permissionDenied(let message):
             return message
         case .rejected(_, let message):
@@ -799,7 +810,7 @@ enum TVControlError: LocalizedError {
 
     var affectsConnectionState: Bool {
         switch self {
-        case .unreachable, .transport:
+        case .unreachable, .transport, .otherDevice:
             return true
         case .unsupported, .permissionDenied, .rejected, .invalidResponse:
             return false
@@ -1148,6 +1159,7 @@ struct DiscoverySources: Sendable {
     var isReachable: @Sendable (_ host: String, _ ports: [UInt16], _ timeout: TimeInterval) async -> Bool = {
         await LocalTCPProbe.anyReachable(host: $0, ports: $1, timeout: $2)
     }
+    var isDenied: @Sendable () async -> Bool = { await LocalBonjourBrowse.isDenied() }
     var identify: @MainActor @Sendable (TVDevice) async -> TVDevice? = { candidate in
         switch candidate.platform {
         case .samsung: return try? await SamsungTizenAdapter(device: candidate).identify()
@@ -1162,6 +1174,15 @@ struct DiscoverySources: Sendable {
         guard await LocalTCPProbe.isReachable(host: $0, port: UInt16(PanasonicTV.port), timeout: 1) else { return nil }
         return await PanasonicReader.find(host: $0)
     }
+    var vizioAddress: @MainActor @Sendable (_ host: String) async -> TVDevice? = { await VizioSmartCastAdapter.probe(host: $0) }
+    var philipsAddress: @MainActor @Sendable (_ host: String) async -> TVDevice? = {
+        await PhilipsJointSpaceV1Adapter.probe(host: $0)
+    }
+    #if DEBUG
+    /// Fire TV and Roku, which only Debug builds know.
+    var triesUnfinishedBrands = true
+    #endif
+    var diagnose: @Sendable (_ host: String) async -> TVDiagnosticsReport = { await TVNetworkDiagnostics.probe(host: $0) }
 }
 
 @MainActor
@@ -1169,7 +1190,11 @@ struct DiscoverySources: Sendable {
 final class DiscoveryService {
     private(set) var devices: [TVDevice] = []
     private(set) var isSearching = false
+    /// The widest kind of search couldn't be sent. This alone doesn't mean
+    /// that Local Network is off: iOS only allows it to apps Apple approved.
     private(set) var automaticSearchLimited = false
+    /// iOS itself said that Orbit may not use the local network.
+    private(set) var localNetworkDenied = false
     // Set when a manual address failed: what actually answered, by protocol.
     private(set) var lastDiagnostics: TVDiagnosticsReport?
     // True when automatic search heard ANY SSDP responder on the network,
@@ -1217,6 +1242,7 @@ final class DiscoveryService {
 
         isSearching = true
         automaticSearchLimited = false
+        localNetworkDenied = false
         lastError = nil
         lastDiagnostics = nil
         sawNetworkResponders = false
@@ -1251,6 +1277,10 @@ final class DiscoveryService {
 
             let couldBroadcast = await broadcastSent
             for look in self?.looks.values.map({ $0 }) ?? [] { await look.value }
+            if let self, devices.isEmpty, isCurrentScan(epoch) {
+                let denied = await sources.isDenied()
+                if isCurrentScan(epoch) { localNetworkDenied = denied }
+            }
             self?.finishScan(couldBroadcast: couldBroadcast, epoch: epoch)
         }
     }
@@ -1404,6 +1434,7 @@ final class DiscoveryService {
         stopScan()
         let epoch = searchEpoch
         isSearching = true
+        localNetworkDenied = false
         lastError = nil
         lastDiagnostics = nil
         defer { if searchEpoch == epoch { isSearching = false } }
@@ -1442,7 +1473,7 @@ final class DiscoveryService {
         if androidReachable { return addManualAndroidTV(host: trimmed) }
 
         #if DEBUG
-        if TVPlatformAvailability.isEnabled(.fireTV) {
+        if sources.triesUnfinishedBrands, TVPlatformAvailability.isEnabled(.fireTV) {
             let fireCandidate = TVDevice(
                 id: "firetv-\(trimmed)",
                 name: "Fire TV",
@@ -1592,14 +1623,14 @@ final class DiscoveryService {
         }
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
 
-        if let vizio = await VizioSmartCastAdapter.probe(host: trimmed) {
+        if let vizio = await sources.vizioAddress(trimmed) {
             guard searchEpoch == epoch, !Task.isCancelled else { return nil }
             devices.removeAll { $0.id == vizio.id }
             devices.append(vizio)
             return vizio
         }
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
-        if let philips = await PhilipsJointSpaceV1Adapter.probe(host: trimmed) {
+        if let philips = await sources.philipsAddress(trimmed) {
             guard searchEpoch == epoch, !Task.isCancelled else { return nil }
             devices.removeAll { $0.id == philips.id }
             devices.append(philips)
@@ -1608,7 +1639,7 @@ final class DiscoveryService {
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
 
         #if DEBUG
-        if TVPlatformAvailability.isEnabled(.roku) {
+        if sources.triesUnfinishedBrands, TVPlatformAvailability.isEnabled(.roku) {
             let rokuCandidate = TVDevice(
                 id: "roku-\(trimmed)",
                 name: "Roku TV",
@@ -1634,11 +1665,20 @@ final class DiscoveryService {
 
         #endif
 
+        // Every address looks empty while iOS keeps Orbit off the network.
+        let denied = await sources.isDenied()
+        guard searchEpoch == epoch, !Task.isCancelled else { return nil }
+        if denied {
+            localNetworkDenied = true
+            lastError = TVConnectionProblem.localNetworkMessage
+            return nil
+        }
+
         // Nothing matched a supported protocol. Probe the address across
         // every protocol Orbit knows about and report what answered, so an
         // unsupported TV (Vestel/Daewoo, Roku, Fire TV, a legacy Android
         // box) is explained instead of failing silently.
-        let report = await TVNetworkDiagnostics.probe(host: trimmed)
+        let report = await sources.diagnose(trimmed)
         guard searchEpoch == epoch, !Task.isCancelled else { return nil }
         lastDiagnostics = report
         lastError = report.headline
@@ -1766,17 +1806,17 @@ final class DiscoveryService {
 @MainActor
 @Observable
 final class PurchaseManager {
-    static let weeklyID = "orbit.weekly"
-    static let monthlyID = "orbit.monthly"
-    static let yearlyID = "orbit.yearly"
-    static let lifetimeID = "orbit.lifetime"
+    nonisolated static let weeklyID = "orbit.weekly"
+    nonisolated static let monthlyID = "orbit.monthly"
+    nonisolated static let yearlyID = "orbit.yearly"
+    nonisolated static let lifetimeID = "orbit.lifetime"
 
     /// Plans shown on the paywall, in display order. Monthly is no longer
     /// offered to new subscribers but stays in entitlement checks so an
     /// existing subscriber keeps Pro. Lifetime is a one-time non-consumable
     /// that unlocks the same Pro entitlement forever.
-    static let paywallPlanIDs = [yearlyID, weeklyID, lifetimeID]
-    static let proProductIDs = [
+    nonisolated static let paywallPlanIDs = [yearlyID, weeklyID, lifetimeID]
+    nonisolated static let proProductIDs = [
         weeklyID,
         monthlyID,
         yearlyID,
@@ -1784,7 +1824,7 @@ final class PurchaseManager {
     ]
 
     /// Products that renew. Lifetime is excluded: it never renews.
-    static let subscriptionProductIDs = [
+    nonisolated static let subscriptionProductIDs = [
         weeklyID,
         monthlyID,
         yearlyID
@@ -1820,16 +1860,43 @@ final class PurchaseManager {
     var errorMessage: String?
 
     @ObservationIgnored private var updatesTask: Task<Void, Never>?
-    @ObservationIgnored private var entitlementRefreshTask: Task<Void, Never>?
+    /// The newest question to the App Store, and the newest one answered.
+    @ObservationIgnored private var asked = 0
+    @ObservationIgnored private var published = 0
+    /// The App Store's last answer, for when it doesn't give a new one.
+    @ObservationIgnored private var lastAnswer: [OwnedPurchase]?
+    /// Apple's list has no time limit of its own.
+    @ObservationIgnored private let answerLimit: TimeInterval
     @ObservationIgnored var onEntitlementsChanged: (() -> Void)?
+    @ObservationIgnored private var expiryTask: Task<Void, Never>?
+    @ObservationIgnored private let owned: @MainActor () async -> [OwnedPurchase]
+    /// The newest purchase of one product, also when it was refunded.
+    @ObservationIgnored private let latest: @MainActor (String) async -> OwnedPurchase?
+    /// What was just bought. Apple can take a moment to list it.
+    @ObservationIgnored private var justBought: OwnedPurchase?
 
     init() {
+        owned = Self.ownedPurchases
+        latest = Self.latestPurchase
+        answerLimit = 10
         updatesTask = observeTransactions()
         Task { await refresh() }
     }
 
+    /// For tests, which say what is owned instead of asking the App Store.
+    init(
+        answerLimit: TimeInterval = 10,
+        latest: @escaping @MainActor (String) async -> OwnedPurchase? = { _ in nil },
+        owned: @escaping @MainActor () async -> [OwnedPurchase]
+    ) {
+        self.owned = owned
+        self.latest = latest
+        self.answerLimit = answerLimit
+    }
+
     deinit {
         updatesTask?.cancel()
+        expiryTask?.cancel()
     }
 
     func refresh() async {
@@ -1880,8 +1947,8 @@ final class PurchaseManager {
 
             switch result {
             case .success(let verification):
-                let transaction = try verified(verification)
-                await refreshEntitlements()
+                let transaction = try Self.verified(verification)
+                await bought(Self.purchase(transaction))
                 await transaction.finish()
                 return isPremium
 
@@ -1944,85 +2011,77 @@ final class PurchaseManager {
     }
 
     func refreshEntitlements() async {
-        // Serialize snapshots. A foreground refresh begun before a
-        // purchase/revocation must not publish after the newer snapshot.
-        let previous = entitlementRefreshTask
-        let task = Task { @MainActor [weak self] in
-            await previous?.value
-            await self?.readCurrentEntitlements()
+        // Questions don't wait for each other: one that is never answered
+        // would hold up every later one. An older answer never replaces a
+        // newer one, such as one from before a purchase or a refund.
+        asked += 1
+        let question = asked
+        let answer = await answerInTime()
+        guard question > published else { return }
+        guard let answer else {
+            // Silence is not a no. What ran out since then still ends.
+            OrbitDiagnostics.shared.recordPurchaseFailure(operation: "entitlements_timeout")
+            if let lastAnswer { publish(lastAnswer, isNew: false) }
+            return
         }
-        entitlementRefreshTask = task
-        await task.value
+        published = question
+        lastAnswer = answer
+        publish(answer, isNew: true)
     }
 
-    private func readCurrentEntitlements() async {
+    private func everythingOwned() async -> [OwnedPurchase] {
+        let before = lastAnswer ?? []
+        var answer = await owned()
+        // Something that was owned a moment ago and simply isn't listed: Apple
+        // is asked about it by name, so a gap in the list doesn't end Pro.
+        let listed = Set(answer.map(\.productID))
+        for old in before where !listed.contains(old.productID) && ProAccess([old], at: .now).isPro {
+            if let still = await latest(old.productID) { answer.append(still) }
+        }
+        return answer
+    }
+
+    private func answerInTime() async -> [OwnedPurchase]? {
+        let question = Task { await everythingOwned() }
+        return await withCheckedContinuation { continuation in
+            var waiting: CheckedContinuation<[OwnedPurchase]?, Never>? = continuation
+            let limit = Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(answerLimit)) } catch { return }
+                question.cancel()
+                waiting?.resume(returning: nil)
+                waiting = nil
+            }
+            Task { @MainActor in
+                let answer = await question.value
+                limit.cancel()
+                waiting?.resume(returning: answer)
+                waiting = nil
+            }
+        }
+    }
+
+    /// Keeps a purchase Apple just verified until Apple lists it itself.
+    func bought(_ purchase: OwnedPurchase) async {
+        justBought = purchase
+        // Apple signed it. The customer doesn't wait for the full list.
+        publish(lastAnswer ?? [], isNew: false)
+        await refreshEntitlements()
+    }
+
+    private func publish(_ answer: [OwnedPurchase], isNew: Bool) {
         let wasPremium = isPremium
         let wasResolved = entitlementsResolved
-        var active = false
-        var activeProductID: String?
-        var lifetime = false
-        var subscription = false
-        var subscriptions: [StoreKit.Transaction] = []
-        var trialEnd: Date?
-        var verifiedActiveProductIDs: Set<String> = []
-        let now = Date()
-
-        for await result in Transaction.currentEntitlements {
-            guard let transaction = try? verified(result) else {
-                continue
-            }
-
-            let isOrbitProduct = Self.proProductIDs
-                .contains(transaction.productID)
-
-            let isNotExpired =
-                transaction.expirationDate.map {
-                    $0 > now
-                } ?? true
-
-            if isOrbitProduct,
-               transaction.revocationDate == nil,
-               !transaction.isUpgraded,
-               isNotExpired {
-                active = true
-                verifiedActiveProductIDs.insert(transaction.productID)
-
-                if transaction.productID == Self.lifetimeID {
-                    lifetime = true
-                } else {
-                    subscription = true
-
-                    subscriptions.append(transaction)
-
-                    if activeProductID == nil {
-                        activeProductID = transaction.productID
-                    }
-                }
-
-                // A free-trial transaction's expiration date is when the
-                // first charge happens.
-                if transaction.productID == Self.weeklyID,
-                   transaction.offerType == .introductory,
-                   let expiration = transaction.expirationDate {
-                    trialEnd = expiration
-                }
+        var purchases = answer
+        if let justBought {
+            if isNew, purchases.contains(where: { $0.productID == justBought.productID }) {
+                self.justBought = nil
+            } else {
+                purchases.append(justBought)
             }
         }
+        let access = ProAccess(purchases, at: .now)
 
-        // Only Lifetime owners need this, so nobody else waits for it.
-        var paysBesidesLifetime = false
-        if lifetime {
-            for transaction in subscriptions where await renews(transaction) {
-                paysBesidesLifetime = true
-            }
-        }
-
-        // Lifetime never expires, so it outranks any subscription when
-        // both are held (Apple does not cancel the subscription).
-        if lifetime {
-            activeProductID = Self.lifetimeID
-        }
-
+        var active = access.isPro
         #if DEBUG
         if UserDefaults.standard.bool(
             forKey: AppSettings.Keys.premiumOverride
@@ -2032,15 +2091,16 @@ final class PurchaseManager {
         #endif
 
         isPremium = active
-        hasLifetime = lifetime
-        hasActiveSubscription = subscription
-        self.paysBesidesLifetime = paysBesidesLifetime
-        trialEndDate = trialEnd
+        hasLifetime = access.hasLifetime
+        hasActiveSubscription = access.hasActiveSubscription
+        paysBesidesLifetime = access.paysBesidesLifetime
+        trialEndDate = access.trialEnds
+        activeProductID = access.activeProductID
 
         // A stored trial-banner dismissal belongs to the trial it was
         // made in (its end timestamp). Once a new trial ends on a new
         // date, clear it so the banner can appear for the new trial.
-        if let trialEnd,
+        if let trialEnd = access.trialEnds,
            let stored = UserDefaults.standard.object(
                 forKey: AppSettings.Keys.trialBannerDismissedFor
            ) as? Double,
@@ -2051,12 +2111,10 @@ final class PurchaseManager {
             )
         }
 
-        self.activeProductID =
-            activeProductID
         entitlementsResolved = true
+        lookAgain(at: access.changes)
 
-        if let pendingProductID,
-           verifiedActiveProductIDs.contains(pendingProductID) {
+        if let pendingProductID, access.productIDs.contains(pendingProductID) {
             self.pendingProductID = nil
         }
         if wasPremium != isPremium || !wasResolved {
@@ -2064,23 +2122,75 @@ final class PurchaseManager {
         }
     }
 
-    /// Whether Apple will charge for this subscription again. Unknown
-    /// counts as yes: a needless warning beats a surprise charge.
-    private func renews(_ transaction: StoreKit.Transaction) async -> Bool {
-        guard let status = await transaction.subscriptionStatus,
-              case .verified(let info) = status.renewalInfo else {
-            return true
+    /// Looks again when a purchase runs out while Orbit is open.
+    private func lookAgain(at date: Date?) {
+        expiryTask?.cancel()
+        expiryTask = nil
+        guard let date else { return }
+        // In steps of a day at most, in case the clock is changed meanwhile.
+        let wait = min(max(date.timeIntervalSinceNow, 0) + 0.5, 86_400)
+        expiryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+            // Its own task: the refresh replaces, and so cancels, this one.
+            Task { await self?.refreshEntitlements() }
         }
+    }
 
-        return info.willAutoRenew
+    /// Only what Apple signed counts.
+    private static func ownedPurchases() async -> [OwnedPurchase] {
+        var transactions: [StoreKit.Transaction] = []
+        for await result in Transaction.currentEntitlements {
+            if let transaction = try? verified(result) { transactions.append(transaction) }
+        }
+        let hasLifetime = transactions.contains { $0.productID == lifetimeID }
+        var purchases: [OwnedPurchase] = []
+        for transaction in transactions {
+            purchases.append(await purchase(transaction, besidesLifetime: hasLifetime))
+        }
+        return purchases
+    }
+
+    private static func latestPurchase(of productID: String) async -> OwnedPurchase? {
+        guard let result = await Transaction.latest(for: productID),
+              let transaction = try? verified(result) else { return nil }
+        return await purchase(transaction)
+    }
+
+    private static func purchase(
+        _ transaction: StoreKit.Transaction, besidesLifetime: Bool = false
+    ) async -> OwnedPurchase {
+        var purchase = OwnedPurchase(
+            productID: transaction.productID, expires: transaction.expirationDate,
+            isRevoked: transaction.revocationDate != nil, isUpgraded: transaction.isUpgraded,
+            isTrial: transaction.offerType == .introductory
+        )
+        // Asking for the status can take a while without internet, so nobody
+        // waits for it who doesn't need it.
+        let hasEnded = transaction.expirationDate.map { $0 <= .now } ?? false
+        guard subscriptionProductIDs.contains(transaction.productID), hasEnded || besidesLifetime,
+              let status = await transaction.subscriptionStatus,
+              // Unknown counts as renewing: a needless warning beats a surprise charge.
+              case .verified(let renewal) = status.renewalInfo else { return purchase }
+        purchase.renews = renewal.willAutoRenew
+        // When a payment fails, Apple keeps the subscription going for a few
+        // days while it tries again.
+        if status.state == .inGracePeriod, let end = renewal.gracePeriodExpirationDate {
+            purchase.expires = max(end, transaction.expirationDate ?? end)
+        }
+        return purchase
     }
 
     private func observeTransactions() -> Task<Void, Never> {
         Task { [weak self] in
             for await update in Transaction.updates {
                 guard let self else { return }
-                if let transaction = try? self.verified(update),
+                if let transaction = try? Self.verified(update),
                    Self.proProductIDs.contains(transaction.productID) {
+                    // Refunded, or replaced by another plan.
+                    if self.justBought?.productID == transaction.productID,
+                       transaction.revocationDate != nil || transaction.isUpgraded {
+                        self.justBought = nil
+                    }
                     await self.refreshEntitlements()
                     await transaction.finish()
                     if self.pendingProductID == transaction.productID {
@@ -2091,7 +2201,7 @@ final class PurchaseManager {
         }
     }
 
-    private func verified<T>(_ result: VerificationResult<T>) throws -> T {
+    private static func verified<T>(_ result: VerificationResult<T>) throws -> T {
         switch result {
         case .verified(let safe): return safe
         case .unverified: throw StoreError.failedVerification
@@ -2303,23 +2413,27 @@ final class RemoteCommandQueue {
     private var generation = 0
     private var cancellations: [UUID: () -> Void] = [:]
     private let now: () -> TimeInterval
-
-    /// A press the TV gets much later does something nobody asked for by then.
-    static let longestWait: TimeInterval = 4
+    private var waiting: [RemoteCommand: Int] = [:]
+    /// Number keys pressed one after the other make one channel number.
+    private var numberRun = 0
+    private var isInNumber = false
+    private var brokenNumber: Int?
 
     init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.now = now
     }
 
-    /// Drops the press if it is still waiting after `expiresAfter`. Releases
-    /// of held buttons never expire.
+    /// Follows the command's own rules, unless it is a release of a held
+    /// button, which always goes out. Returns whether the press was taken.
     @discardableResult
     func enqueue(
         command: RemoteCommand,
         coalescing: Bool,
-        expiresAfter: TimeInterval? = nil,
+        isRelease: Bool = false,
         _ operation: @escaping @MainActor () async -> Void
     ) -> Bool {
+        let policy = isRelease ? nil : RemoteCommandPolicy.of(command)
+        if let policy, waiting[command, default: 0] >= policy.mostWaiting { return false }
         // Only long-press repeat ticks are coalesced. Normal taps are kept,
         // unless a slow TV leaves them waiting past their time.
         if coalescing,
@@ -2337,7 +2451,16 @@ final class RemoteCommandQueue {
 
         let previous = tail
         let currentGeneration = generation
-        let deadline = expiresAfter.map { now() + $0 }
+        let deadline = policy.map { now() + $0.lifetime }
+        var number: Int?
+        if command.digit != nil {
+            if !isInNumber { numberRun += 1 }
+            isInNumber = true
+            number = numberRun
+        } else if !isRelease {
+            isInNumber = false
+        }
+        waiting[command, default: 0] += 1
 
         let id = UUID()
         let next = Task { @MainActor [weak self] in
@@ -2349,6 +2472,7 @@ final class RemoteCommandQueue {
 
             defer {
                 self.cancellations.removeValue(forKey: id)
+                if self.cancellations.isEmpty { self.isInNumber = false }
                 if self.generation ==
                     currentGeneration,
                    coalescing {
@@ -2363,7 +2487,13 @@ final class RemoteCommandQueue {
                     currentGeneration else {
                 return
             }
-            if let deadline, self.now() > deadline { return }
+            if self.waiting[command, default: 0] > 0 { self.waiting[command]? -= 1 }
+            // 23 is another channel than 123, so the rest goes too.
+            if let number, number == self.brokenNumber { return }
+            if let deadline, self.now() > deadline {
+                if number != nil { self.brokenNumber = number }
+                return
+            }
 
             await operation()
         }
@@ -2373,12 +2503,16 @@ final class RemoteCommandQueue {
         return true
     }
 
+    /// `lifetime` limits the wait for earlier commands, not the work itself.
     func enqueueAndWait(
+        lifetime: TimeInterval? = nil,
         _ operation: @escaping @MainActor () async throws -> Void
     ) async throws {
         try Task.checkCancellation()
+        isInNumber = false
         let previous = tail
         let currentGeneration = generation
+        let deadline = lifetime.map { now() + $0 }
 
         let id = UUID()
         let resultTask = Task {
@@ -2393,6 +2527,7 @@ final class RemoteCommandQueue {
                   self.generation == currentGeneration else {
                 return .failure(CancellationError())
             }
+            if let deadline, self.now() > deadline { return .failure(CancellationError()) }
 
             do {
                 try await operation()
@@ -2436,10 +2571,30 @@ final class RemoteCommandQueue {
         // Preserve the ordering barrier until an already-running operation
         // finishes, even if the vendor transport ignores cancellation.
         pendingCoalescedCommands.removeAll()
+        waiting.removeAll()
+        isInNumber = false
     }
 
     func waitUntilIdle() async {
         await tail?.value
+    }
+}
+
+/// A few more seconds after the user leaves Orbit.
+@MainActor
+private final class BackgroundTime {
+    private var task = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+        task = UIApplication.shared.beginBackgroundTask { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard task != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(task)
+        task = .invalid
     }
 }
 
@@ -2448,7 +2603,15 @@ final class RemoteCommandQueue {
 final class AppModel {
     var connectionState: TVConnectionState = .connecting
     var currentCapabilities: Set<TVCapability> = []
-    private(set) var liveTVState = TVLiveState()
+    private var known = TVKnownState()
+    /// Everything known about the current TV, and how well.
+    var knownState: TVKnownState { known.deviceID == currentDevice?.id ? known : TVKnownState() }
+    /// Only what the TV itself said during this connection.
+    var liveTVState: TVLiveState { knownState.confirmed }
+    /// What happened lately, for Share Diagnostics.
+    @ObservationIgnored private(set) var log = TVEventLog()
+    /// Why there is no connection. Nil while there is one.
+    private(set) var connectionProblem: TVConnectionProblem?
     var pairingRequirement: TVPairingRequirement = .none
     var lastControlError: String?
 
@@ -2457,6 +2620,17 @@ final class AppModel {
     /// run serially on the queue, so this only exceeds zero while an
     /// adapter send is actually executing.
     private(set) var commandInFlightCount = 0
+
+    /// Presses the TV has taken since Orbit opened.
+    private(set) var deliveredPresses = 0
+
+    /// Pro is offered once, after the remote has worked. Until Apple has
+    /// answered, this customer may already own it.
+    var mayOfferPro: Bool {
+        deliveredPresses > 0 && connectionState == .connected && nativeHoldGestures.isEmpty &&
+            commandInFlightCount == 0 && purchases.entitlementsResolved && !purchases.isPremium &&
+            !UserDefaults.standard.bool(forKey: AppSettings.Keys.postPairingPaywallShown)
+    }
 
     /// Monotonic counter bumped on every failed remote command —
     /// drives the Remote screen's error toast even when consecutive
@@ -2482,7 +2656,7 @@ final class AppModel {
 
     let deviceStore = DeviceStore()
     let discovery = DiscoveryService()
-    let purchases = PurchaseManager()
+    let purchases: PurchaseManager
     let customization = RemoteCustomizationStore()
     let favorites = RemoteFavoritesStore()
 
@@ -2496,7 +2670,29 @@ final class AppModel {
     @ObservationIgnored private var reconnectAttempt = 0
     @ObservationIgnored private var networkAvailable: Bool?
     @ObservationIgnored private var repairRequiredDeviceID: String?
-    @ObservationIgnored private var lastRecovery: [String: Date] = [:]
+    @ObservationIgnored private var lastRecovery: [String: (date: Date, count: Int)] = [:]
+    @ObservationIgnored private var stateTask: Task<Void, Never>?
+    @ObservationIgnored private var openingApp: String?
+    /// Lets tests stand in for the TVs.
+    @ObservationIgnored var makeAdapter: (TVDevice, String?) -> TVControlling = {
+        TVAdapterFactory.makeAdapter(for: $0, expectedIdentity: $1)
+    }
+    @ObservationIgnored var checkAddress: @Sendable (String, UInt16) async -> TVAddressAnswer = {
+        await LocalTCPProbe.answer(host: $0, port: $1, timeout: 0.8)
+    }
+    /// Asks a TV who it is: at a new address, anywhere, or before choosing it.
+    @ObservationIgnored var identifySaved: @MainActor (TVDevice, String) async -> TVDevice? = {
+        await TVReconnectDiscovery.identify(candidate: $0, expectedID: $1)
+    }
+    @ObservationIgnored var findMoved: @MainActor (TVDevice, String) async -> TVDevice? = {
+        await TVReconnectDiscovery.find(saved: $0, expectedID: $1)
+    }
+    @ObservationIgnored var identifyNew: @MainActor (TVDevice) async -> TVDevice? = {
+        await TVReconnectDiscovery.identify($0)
+    }
+    @ObservationIgnored var wake: @Sendable ([String]) async -> TVWakeResult = {
+        await TVWakeOnLAN.shared.wake(addresses: $0)
+    }
     @ObservationIgnored private var requestedWakeDeviceID: String?
     /// The TV that is asking its viewer to allow Orbit, though it was paired.
     private var approvalPromptDeviceID: String?
@@ -2512,12 +2708,34 @@ final class AppModel {
     @ObservationIgnored private let commandQueue = RemoteCommandQueue()
     @ObservationIgnored private var heldPresses = HeldPresses()
     @ObservationIgnored private var shortcutTask: Task<Void, Error>?
+    @ObservationIgnored private var runningShortcut:
+        (id: UUID, action: TVShortcutAction, deviceID: String, task: Task<Void, Error>)?
     @ObservationIgnored private let shortcutSession = TVShortcutSession()
 
     /// The app and its shortcuts share one model, whichever starts first.
-    static let shared = AppModel()
+    static let shared: AppModel = {
+        #if DEBUG
+        // Tests start the app itself, too. It must not reach for the real App
+        // Store: the test store only works when it is the first one asked.
+        if isUnderTest { return AppModel(purchases: PurchaseManager(owned: { [] })) }
+        #endif
+        return AppModel()
+    }()
+
+    #if DEBUG
+    nonisolated static let isUnderTest = ["XCTestConfigurationFilePath", "XCTestBundlePath"]
+        .contains { ProcessInfo.processInfo.environment[$0] != nil }
+    #endif
     @ObservationIgnored private var nativeHoldGestures: [UUID: RemoteCommand] = [:]
+    /// A press held longer than this has lost its finger. No list or volume
+    /// takes that long, and nothing may repeat forever.
+    static let longestHold: TimeInterval = 30
+    /// Tests don't wait that long.
+    @ObservationIgnored var holdLimit = AppModel.longestHold
     @ObservationIgnored private var sessionEpoch = 0
+    /// The connection the last real press went to. A held button repeats only
+    /// there, never on a TV that was chosen while the finger was down.
+    @ObservationIgnored private var pressEpoch: Int?
     @ObservationIgnored private var selectionRequest = 0
     @ObservationIgnored private var pairingAttempt: UUID?
     @ObservationIgnored private var backgroundDisconnect: Task<Void, Never>?
@@ -2528,8 +2746,15 @@ final class AppModel {
         pairingAttempt = nil
         commandQueue.cancel()
         nativeHoldGestures.removeAll()
-        liveTVState = TVLiveState()
+        stateTask?.cancel()
+        stateTask = nil
+        openingApp = nil
+        known.lostContact()
         lastFailedCommand = nil
+    }
+
+    private func ownsSession(epoch: Int) -> Bool {
+        isForeground && !Task.isCancelled && sessionEpoch == epoch
     }
 
     private func ownsSession(_ candidate: TVControlling, epoch: Int) -> Bool {
@@ -2537,11 +2762,12 @@ final class AppModel {
             sessionEpoch == epoch && adapter === candidate
     }
 
-    init() {
+    init(purchases: PurchaseManager = PurchaseManager()) {
+        self.purchases = purchases
         KeychainStore.prepareForCurrentInstall()
         deviceStore.ensureAvailableSelection()
         purchases.onEntitlementsChanged = { [weak self] in
-            self?.enforceFreeSelectionIfNeeded()
+            self?.entitlementsChanged()
         }
 
         if let storedDates = UserDefaults.standard.dictionary(
@@ -2710,6 +2936,7 @@ final class AppModel {
             requestedWakeDeviceID = device.id
         }
         repairRequiredDeviceID = nil
+        connectionProblem = nil
         if let id = currentDevice?.id { lastRecovery.removeValue(forKey: id) }
         connect()
     }
@@ -2798,7 +3025,7 @@ final class AppModel {
             expectedIdentity(for: $0) != nil && deviceStore.matchesStoredDevice(device, id: $0.id)
         }), saved.host != device.host,
            let expected = expectedIdentity(for: saved) {
-            let identified = await TVReconnectDiscovery.identify(candidate: device, expectedID: expected)
+            let identified = await identifySaved(device, expected)
             guard !Task.isCancelled, isForeground, selectionRequest == request else { return false }
             if let identified {
                 deviceStore.updateVerifiedEndpoint(savedID: saved.id, candidate: identified)
@@ -2810,11 +3037,7 @@ final class AppModel {
             return select(device)
         }
 
-        guard let freeID =
-                UserDefaults.standard.string(
-                    forKey:
-                        AppSettings.Keys.freeDeviceID
-                ) else {
+        guard let freeID = settledFreeID else {
             return select(device)
         }
 
@@ -2825,52 +3048,7 @@ final class AppModel {
             return select(device)
         }
 
-        let identified: TVDevice?
-
-        switch device.platform {
-        case .samsung:
-            identified =
-                try? await SamsungTizenAdapter(
-                    device: device
-                ).identify()
-
-        case .androidTV:
-            identified =
-                try? await AndroidTVAdapter(
-                    device: device
-                ).identifyForSelection()
-
-        case .lgWebOS:
-            identified =
-                try? await LGWebOSAdapter(
-                    device: device
-                ).identify()
-
-        case .vestel:
-            identified = try? await VestelTVAdapter(device: device).identify()
-        case .panasonic:
-            identified = try? await PanasonicVieraAdapter(device: device).identify()
-        case .philips:
-            let probe = PhilipsJointSpaceV1Adapter(device: device)
-            identified = try? await probe.identify()
-            await probe.disconnect()
-        case .vizio:
-            let probe = VizioSmartCastAdapter(device: device)
-            identified = try? await probe.identify()
-            await probe.disconnect()
-
-        #if DEBUG
-        case .roku:
-            identified =
-                try? await RokuAdapter(
-                    device: device
-                ).identify()
-        #endif
-
-        default:
-            identified = nil
-        }
-
+        let identified = await identifyNew(device)
         guard !Task.isCancelled, isForeground, selectionRequest == request else { return false }
         if let identified {
             guard identified.id == freeID ||
@@ -2915,10 +3093,9 @@ final class AppModel {
         pendingFreeVerification = nil
         pendingProCandidate = nil
         reconnectAttempt = 0
+        connectionProblem = nil
 
-        let freeID = UserDefaults.standard.string(
-            forKey: AppSettings.Keys.freeDeviceID
-        )
+        let freeID = settledFreeID
         let requiresFreeVerification =
             !purchases.isPremium &&
             freeID != nil &&
@@ -3014,6 +3191,17 @@ final class AppModel {
 
         pendingFreeVerification = nil
 
+        // Pro arrived while the TV was still being checked. It's a TV like
+        // any other now.
+        if purchases.isPremium {
+            transientSelectedDevice = nil
+            let saved = deviceStore.addOrUpdate(resolvedDevice)
+            deviceStore.select(saved)
+            favorites.migrate(from: originalDeviceID, to: saved.id)
+            UserDefaults.standard.set(saved.id, forKey: AppSettings.Keys.freeDeviceID)
+            return true
+        }
+
         let isFreeTV =
             resolvedDevice.id ==
                 pending.freeDeviceID ||
@@ -3103,7 +3291,25 @@ final class AppModel {
         }
     }
 
+    private func entitlementsChanged() {
+        enforceFreeSelectionIfNeeded()
+        // A connection left open for a Watch or widget ends with Pro, too.
+        guard !purchases.isPremium else { return }
+        for device in deviceStore.devices where !canUse(device) {
+            Task { await shortcutSession.close(for: device.id) }
+        }
+    }
+
+    /// Without a Free TV on record, every saved TV would count as the one.
+    private func chooseFreeTVIfMissing() {
+        guard !deviceStore.hasUnreadableSavedDevices, let selected = deviceStore.selectedDeviceID else { return }
+        let freeID = UserDefaults.standard.string(forKey: AppSettings.Keys.freeDeviceID)
+        guard !deviceStore.devices.contains(where: { $0.id == freeID }) else { return }
+        UserDefaults.standard.set(selected, forKey: AppSettings.Keys.freeDeviceID)
+    }
+
     private func enforceFreeSelectionIfNeeded() {
+        if purchases.entitlementsResolved, !purchases.isPremium { chooseFreeTVIfMissing() }
         guard purchases.entitlementsResolved,
               !purchases.isPremium,
               pendingFreeVerification == nil,
@@ -3172,21 +3378,18 @@ final class AppModel {
         return select(candidate)
     }
 
-    func canAddOrUse(_ device: TVDevice) -> Bool {
-        if purchases.isPremium {
-            return true
-        }
+    /// The Free TV, once it has worked. Until then another TV may take its
+    /// place: a wrong pick, or a TV Orbit can't control, must not put the
+    /// first working remote behind Pro.
+    private var settledFreeID: String? {
+        guard let freeID = UserDefaults.standard.string(forKey: AppSettings.Keys.freeDeviceID) else { return nil }
+        guard let saved = deviceStore.devices.first(where: { $0.id == freeID }) else { return freeID }
+        return hasConnectedBefore(freeID) || expectedIdentity(for: saved) != nil ? freeID : nil
+    }
 
-        guard let freeID = UserDefaults.standard.string(
-            forKey: AppSettings.Keys.freeDeviceID
-        ) else {
-            return true
-        }
-
-        return deviceStore.matchesStoredDevice(
-            device,
-            id: freeID
-        )
+    /// Whether choosing this TV works without Pro.
+    func canChoose(_ device: TVDevice) -> Bool {
+        canUse(device) || settledFreeID == nil
     }
 
     func canUse(_ device: TVDevice) -> Bool {
@@ -3198,14 +3401,19 @@ final class AppModel {
         return freeID == nil || freeID == device.id
     }
 
+    /// The one TV that works with or without Pro.
+    private func isFreeTV(_ device: TVDevice) -> Bool {
+        UserDefaults.standard.string(forKey: AppSettings.Keys.freeDeviceID) == device.id
+    }
+
     @discardableResult
     func activate(_ device: TVDevice) -> Bool {
-        guard canUse(device) else {
+        guard canChoose(device) else {
             pendingProCandidate = device
             return false
         }
 
-        if purchases.isPremium {
+        if purchases.isPremium || settledFreeID == nil {
             UserDefaults.standard.set(device.id, forKey: AppSettings.Keys.freeDeviceID)
         }
 
@@ -3231,7 +3439,7 @@ final class AppModel {
     }
 
     private func makeSessionAdapter(for device: TVDevice) -> TVControlling {
-        TVAdapterFactory.makeAdapter(for: device, expectedIdentity: expectedIdentity(for: device))
+        makeAdapter(device, expectedIdentity(for: device))
     }
 
     func connect() {
@@ -3244,11 +3452,12 @@ final class AppModel {
             requestedWakeDeviceID = nil
             if currentDevice != nil {
                 connectionState = .unavailable
-                lastControlError = "Waiting for network. Orbit will reconnect when the network returns."
+                lastControlError = TVConnectionProblem.noNetworkMessage
             }
             return
         }
-        guard purchases.entitlementsResolved else {
+        // The App Store can take its time. The Free TV doesn't wait for it.
+        guard purchases.entitlementsResolved || currentDevice.map(isFreeTV) == true else {
             entitlementTask?.cancel()
             entitlementTask = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -3320,9 +3529,11 @@ final class AppModel {
             }
         }
 
+        log.add(.connecting, at: Self.uptime)
         connectTask = Task { @MainActor [weak self, adapter] in
             do {
                 await disconnectBarrier?.value
+                let started = Self.uptime
                 guard let self, self.ownsSession(adapter, epoch: epoch) else { return }
                 // Subscribe before opening the socket: a disconnect between
                 // connect completion and final identity persistence must not vanish.
@@ -3348,11 +3559,17 @@ final class AppModel {
                         self.recordSuccessfulConnection(resolvedDevice)
                     }
                 }
+                if case .none = connection.pairingRequirement {
+                    self.log.add(.connected(milliseconds: Int((Self.uptime - started) * 1000)), at: Self.uptime)
+                } else {
+                    self.log.add(.needsPairing, at: Self.uptime)
+                }
                 self.requestedWakeDeviceID = nil
                 self.reconnectAttempt = 0
                 self.reconnectTask?.cancel()
                 self.reconnectTask = nil
                 self.connectionState = connection.state
+                self.connectionProblem = nil
                 self.currentCapabilities = connection.capabilities
                 self.pairingRequirement = connection.pairingRequirement
                 self.lastControlError = nil
@@ -3392,7 +3609,7 @@ final class AppModel {
                     self.requestedWakeDeviceID = nil
                     if self.networkAvailable != false,
                        self.shouldAttemptWake(error: error, device: device) {
-                        let result = await TVWakeOnLAN.shared.wake(addresses: device.wakeAddresses)
+                        let result = await self.wake(device.wakeAddresses)
                         guard self.ownsSession(adapter, epoch: epoch),
                               self.currentDevice?.id == deviceID else { return }
                         switch result {
@@ -3414,7 +3631,7 @@ final class AppModel {
                    self.deviceStore.devices.contains(where: { $0.id == deviceID }),
                    self.networkAvailable != false,
                    self.shouldSearchForEndpoint(error: error, deviceID: deviceID) {
-                    if let recovered = await TVReconnectDiscovery.find(saved: device, expectedID: expected),
+                    if let recovered = await findMoved(device, expected),
                        self.ownsSession(adapter, epoch: epoch),
                        self.currentDevice?.id == deviceID,
                        self.deviceStore.updateVerifiedEndpoint(savedID: deviceID, candidate: recovered) {
@@ -3426,6 +3643,9 @@ final class AppModel {
                 }
 
                 self.connectionState = .unavailable
+                let problem = self.problem(for: error, deviceID: deviceID)
+                self.connectionProblem = problem
+                self.log.add(.problem(problem), at: Self.uptime)
                 self.currentCapabilities =
                     self.currentDevice?.capabilities ??
                     self.currentCapabilities
@@ -3439,7 +3659,7 @@ final class AppModel {
 
                 if let controlError = error as? TVControlError {
                     switch controlError {
-                    case .unreachable, .transport:
+                    case .unreachable, .transport, .otherDevice:
                         shouldRetry = true
 
                     case .rejected(let status, _):
@@ -3465,11 +3685,42 @@ final class AppModel {
                         deviceID: deviceID
                     )
                 }
+                if !wakeDenied { await self.lookCloser(at: device, after: error, problem: problem, epoch: epoch) }
             }
         }
     }
 
+    /// Finds out more about a TV that can't be reached. The first tries tell
+    /// everything there is to learn, so later ones don't ask again.
+    private func lookCloser(
+        at device: TVDevice, after error: Error, problem: TVConnectionProblem, epoch: Int
+    ) async {
+        guard problem == .unreachable || problem == .asleep, reconnectAttempt <= 3,
+              let port = Self.servicePort(of: device) else { return }
+        let refined = problem.refined(by: await checkAddress(device.host, port))
+        // While iOS asks about Local Network, Orbit isn't active and "denied"
+        // isn't an answer yet.
+        guard refined != problem, ownsSession(epoch: epoch), connectionState == .unavailable,
+              UIApplication.shared.applicationState == .active else { return }
+        connectionProblem = refined
+        log.add(.problem(refined), at: Self.uptime)
+        // An adapter that knows its TV already said more than "not ready".
+        if refined == .notReady, case .transport = error as? TVControlError { return }
+        if let message = refined.message { lastControlError = message }
+    }
+
+    private static func servicePort(of device: TVDevice) -> UInt16? {
+        let usual: Int? = switch device.platform {
+        case .samsung: 8002
+        case .lgWebOS: 3001
+        case .androidTV: 6466
+        default: device.port
+        }
+        return usual.flatMap(UInt16.init(exactly:))
+    }
+
     func appDidBecomeActive() {
+        if !isForeground { log.add(.backInOrbit, at: Self.uptime) }
         isForeground = true
 
         Task { @MainActor [weak self] in
@@ -3522,7 +3773,7 @@ final class AppModel {
                     }
 
                     self.lastControlError =
-                        error.localizedDescription
+                        self.userFacingMessage(for: error)
                 }
             }
             return
@@ -3536,6 +3787,7 @@ final class AppModel {
     }
 
     func appDidEnterBackground() {
+        log.add(.leftOrbit, at: Self.uptime)
         requestedWakeDeviceID = nil
         heldPresses.clear()
         isForeground = false
@@ -3560,15 +3812,20 @@ final class AppModel {
             connectionState = .connecting
         }
 
+        // Saying goodbye can include letting go of a held button. Without this,
+        // iOS may stop the app before that leaves the phone.
+        let background = BackgroundTime()
         let previous = backgroundDisconnect
         backgroundDisconnect = Task {
             await previous?.value
             await activeAdapter.disconnect()
+            background.end()
         }
     }
 
     private func recordSuccessfulConnection(_ device: TVDevice) {
         markConnected(device.id)
+        lastRecovery.removeValue(forKey: device.id)
         LastReachedTVStore.save(device)
         discovery.refreshLastReachedRecord()
     }
@@ -3607,6 +3864,7 @@ final class AppModel {
             }
             guard ownsSession(adapter, epoch: epoch), pairingAttempt == attempt else { return false }
             recordSuccessfulConnection(resolvedDevice)
+            log.add(.paired, at: Self.uptime)
 
             pairingRequirement = .none
             currentCapabilities = resolvedDevice.capabilities
@@ -3621,6 +3879,7 @@ final class AppModel {
             return true
         } catch {
             guard ownsSession(adapter, epoch: epoch), pairingAttempt == attempt else { return false }
+            log.add(.pairingFailed, at: Self.uptime)
             lastControlError = userFacingMessage(for: error)
             return false
         }
@@ -3692,8 +3951,13 @@ final class AppModel {
                   nativeHoldGestures[token] == nil else { return }
             let epoch = sessionEpoch
             nativeHoldGestures[token] = command
+            // The token is used once, so this does nothing after a release.
+            Task { [weak self, holdLimit] in
+                try? await Task.sleep(for: .seconds(holdLimit))
+                self?.nativeHold(command, token: token, pressed: false)
+            }
             commandQueue.enqueue(
-                command: command, coalescing: false, expiresAfter: RemoteCommandQueue.longestWait
+                command: command, coalescing: false
             ) { [weak self, adapter] in
                 guard let self, self.ownsSession(adapter, epoch: epoch),
                       self.nativeHoldGestures[token] == command else { return }
@@ -3711,12 +3975,13 @@ final class AppModel {
             guard nativeHoldGestures.removeValue(forKey: token) == command,
                   let adapter else { return }
             let epoch = sessionEpoch
-            commandQueue.enqueue(command: command, coalescing: false) { [weak self, adapter] in
+            commandQueue.enqueue(command: command, coalescing: false, isRelease: true) { [weak self, adapter] in
                 guard let self, self.ownsSession(adapter, epoch: epoch) else { return }
                 // Release isn't gated by connectionState, because the TV
                 // could have received Press immediately before a drop.
                 do {
                     try await adapter.endPress(command)
+                    self.deliveredPresses += 1
                 } catch {
                     guard self.ownsSession(adapter, epoch: epoch) else { return }
                     self.applyControlError(error)
@@ -3735,12 +4000,19 @@ final class AppModel {
     @discardableResult
     func send(
         _ command: RemoteCommand,
-        isRepeat: Bool = false,
-        expires: Bool = true
+        isRepeat: Bool = false
     ) -> Bool {
         guard isForeground else { return false }
 
         guard !requiresPairing else { return false }
+
+        // This also keeps a held button from restarting a failed connection
+        // eight times a second.
+        if isRepeat {
+            guard pressEpoch == sessionEpoch else { return false }
+        } else {
+            pressEpoch = sessionEpoch
+        }
 
         if connectionState == .connecting {
             return !isRepeat && takesPressesWhileReconnecting && holdUntilConnected(command)
@@ -3758,8 +4030,7 @@ final class AppModel {
 
         let accepted = commandQueue.enqueue(
             command: command,
-            coalescing: isRepeat,
-            expiresAfter: expires ? RemoteCommandQueue.longestWait : nil
+            coalescing: isRepeat
         ) { [weak self, adapter] in
             guard let self,
                   self.ownsSession(adapter, epoch: epoch) else {
@@ -3767,18 +4038,7 @@ final class AppModel {
             }
 
             do {
-                commandInFlightCount += 1
-                defer { commandInFlightCount -= 1 }
-
-                try await adapter.send(command)
-
-                guard self.ownsSession(adapter, epoch: epoch) else {
-                    return
-                }
-
-                self.lastControlError = nil
-                self.lastFailedCommand = nil
-                self.connectionState = self.liveTVState.powerState ?? .connected
+                try await self.deliver(command, with: adapter, epoch: epoch)
             } catch is CancellationError {
                 return
             } catch {
@@ -3786,12 +4046,61 @@ final class AppModel {
                     return
                 }
 
-                self.lastFailedCommand = command
-                self.applyControlError(error)
+                self.commandFailed(command, error)
             }
         }
 
         return accepted
+    }
+
+    private func deliver(_ command: RemoteCommand, with adapter: TVControlling, epoch: Int) async throws {
+        commandInFlightCount += 1
+        defer { commandInFlightCount -= 1 }
+        let start = Self.uptime
+        try await adapter.send(command)
+        guard ownsSession(adapter, epoch: epoch) else { throw CancellationError() }
+
+        known.sent(command, delivery: adapter.delivery, took: Self.uptime - start, at: Self.uptime)
+        log.sent(took: Self.uptime - start)
+        deliveredPresses += 1
+        commandSucceeded()
+        // Turning on or off takes a TV longer than changing its volume.
+        if command.changesReadableState {
+            readStateSoon(from: adapter, epoch: epoch, after: command == .power ? 2.5 : 0.6)
+        }
+    }
+
+    /// A TV that took a command can still be on standby.
+    private func commandSucceeded() {
+        lastControlError = nil
+        lastFailedCommand = nil
+        connectionState = liveTVState.powerState ?? .connected
+    }
+
+    private func commandFailed(_ command: RemoteCommand, _ error: Error) {
+        // The TV may have taken a Power press whose answer got lost. Offering
+        // to press it again could turn the TV back off.
+        let mayHaveArrived = (error as? TVControlError)?.affectsConnectionState ?? true
+        lastFailedCommand = command == .power && mayHaveArrived ? nil : command
+        applyControlError(error)
+    }
+
+    static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    /// Asks once, after quick presses have ended and the TV had time to act.
+    /// TVs that report changes by themselves have no answer to give here.
+    private func readStateSoon(from adapter: TVControlling, epoch: Int, after delay: TimeInterval = 0.6) {
+        stateTask?.cancel()
+        stateTask = Task { @MainActor [weak self, adapter] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let state = await adapter.readState(),
+                  // A newer press makes this answer old.
+                  !Task.isCancelled,
+                  let self, self.ownsSession(adapter, epoch: epoch),
+                  self.connectionState == .connected || self.connectionState == .off else { return }
+            self.known.answered(state, at: Self.uptime)
+            if let power = state.powerState { self.connectionState = power }
+        }
     }
 
     /// Whether a press is worth taking while Orbit reconnects: only in the
@@ -3821,40 +4130,93 @@ final class AppModel {
         }
     }
 
+    /// How long a shortcut may wait its turn. Siri has given up by then, so
+    /// the press would surprise everyone.
+    static let shortcutLifetime: TimeInterval = 25
+
     /// Does one thing on a saved TV for Siri, Shortcuts or the Action button.
     /// Never pairs: a prompt on the TV with nobody looking helps no one.
-    func runShortcut(_ action: TVShortcutAction, deviceID: String? = nil) async throws {
+    /// `lifetime` is for presses nobody waits for: a tap on the Watch or a
+    /// widget is worth nothing once it is late.
+    func runShortcut(
+        _ action: TVShortcutAction, deviceID: String? = nil, lifetime: TimeInterval = AppModel.shortcutLifetime
+    ) async throws {
+        let deadline = Self.uptime + lifetime
         guard let device = deviceID.map({ id in deviceStore.availableDevices.first { $0.id == id } })
                 ?? deviceStore.availableDevices.first(where: { $0.id == deviceStore.selectedDeviceID }) else {
             throw TVShortcutError.noTV
         }
 
-        await purchases.refreshEntitlements()
-        guard canUse(device) else { throw TVShortcutError.otherTVNeedsPro }
-        if let name = action.proName, !purchases.isPremium { throw TVShortcutError.needsPro(name) }
+        // A basic button on the Free TV needs no answer from the App Store.
+        if action.proName != nil || !isFreeTV(device) { await purchases.refreshEntitlements() }
+        try checkPro(action, on: device)
+
+        // A second tap on the same app while it opens isn't a second request.
+        if action.opensApp, let running = runningShortcut,
+           running.action == action, running.deviceID == device.id {
+            return try await running.task.value
+        }
 
         // One at a time, so quick presses arrive in order.
         let previous = shortcutTask
         let task = Task { @MainActor in
             _ = await previous?.result
+            try Task.checkCancellation()
+            if Self.uptime > deadline { throw TVShortcutError.unreachable(device.shortcutName) }
+            // Pro can end, or the TV be removed, while this waited its turn.
+            guard self.deviceStore.devices.contains(where: { $0.id == device.id }) else { throw TVShortcutError.noTV }
+            try self.checkPro(action, on: device)
             if try await self.runShortcutOnOpenRemote(action, device: device) { return }
+            // That can wait for the remote to connect, and Pro can end meanwhile.
+            try self.checkPro(action, on: device)
             guard self.isPaired(with: device) else { throw TVShortcutError.notPaired(device.shortcutName) }
             try await self.shortcutSession.run(
                 action, on: device,
-                staysConnected: UIApplication.shared.applicationState == .background
+                staysConnected: { UIApplication.shared.applicationState == .background }
             ) { self.makeSessionAdapter(for: device) }
         }
         shortcutTask = task
+        let id = UUID()
+        runningShortcut = (id, action, device.id, task)
+        defer { if runningShortcut?.id == id { runningShortcut = nil } }
         try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    private func checkPro(_ action: TVShortcutAction, on device: TVDevice) throws {
+        guard canUse(device) else { throw TVShortcutError.otherTVNeedsPro }
+        if let name = action.proName, !purchases.isPremium { throw TVShortcutError.needsPro(name) }
     }
 
     /// Uses the remote's own connection when Orbit is open and connected.
     private func runShortcutOnOpenRemote(_ action: TVShortcutAction, device: TVDevice) async throws -> Bool {
-        guard isForeground, connectionState == .connected, !requiresPairing,
-              currentDevice?.id == device.id else { return false }
+        guard isForeground, !requiresPairing, currentDevice?.id == device.id else { return false }
+        // The remote is about to be connected. A second connection next to it
+        // would only be in its way.
+        for _ in 0..<30 where connectionState == .connecting && connectTask != nil && !requiresPairing {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard currentDevice?.id == device.id, !requiresPairing, let adapter,
+              connectionState == .connected || connectionState == .off else { return false }
+        guard connectionState == .connected || action.isPower else {
+            throw TVShortcutError.tvIsOff(device.shortcutName)
+        }
+        let epoch = sessionEpoch
         switch action {
         case .press(let command, let times):
-            for _ in 0..<(command == .power ? 1 : min(max(times, 1), 20)) { send(command, expires: false) }
+            // Waits for each press, so "done" means that it was sent.
+            for _ in 0..<(command == .power ? 1 : min(max(times, 1), 20)) {
+                do {
+                    try await commandQueue.enqueueAndWait { [weak self, adapter] in
+                        guard let self, self.ownsSession(adapter, epoch: epoch) else { throw CancellationError() }
+                        try await self.deliver(command, with: adapter, epoch: epoch)
+                    }
+                } catch {
+                    if !(error is CancellationError), ownsSession(adapter, epoch: epoch) {
+                        commandFailed(command, error)
+                    }
+                    throw TVShortcutSession.explain(error, name: device.shortcutName)
+                }
+            }
         case .open(let app):
             guard await launch(app) else { throw TVShortcutError.refused(lastControlError ?? "The TV didn’t open that app.") }
         case .select(let input):
@@ -3915,8 +4277,7 @@ final class AppModel {
                     throw CancellationError()
                 }
 
-                self.lastControlError = nil
-                self.connectionState = .connected
+                self.commandSucceeded()
             }
         } catch {
             if !(error is CancellationError), ownsSession(adapter, epoch: epoch) {
@@ -3952,13 +4313,20 @@ final class AppModel {
         return result
     }
 
+    /// How long choosing an app or input may wait behind other commands.
+    private static let choiceLifetime: TimeInterval = 6
+
     @discardableResult
     func launch(_ app: TVApp) async -> Bool {
         guard let adapter, isForeground, !requiresPairing, connectionState == .connected, currentCapabilities.contains(.appLaunching) else { return false }
+        // A second tap while the app opens would start it twice on some TVs.
+        guard openingApp != app.id else { return false }
+        openingApp = app.id
         let epoch = sessionEpoch
+        defer { if sessionEpoch == epoch, openingApp == app.id { openingApp = nil } }
 
         do {
-            try await commandQueue.enqueueAndWait { [weak self] in
+            try await commandQueue.enqueueAndWait(lifetime: Self.choiceLifetime) { [weak self] in
                 guard let self, self.ownsSession(adapter, epoch: epoch) else { throw CancellationError() }
                 try await adapter.launch(app: app)
             }
@@ -3967,7 +4335,9 @@ final class AppModel {
             lastFailedCommand = nil
             try await adapter.confirmLaunch()
             guard ownsSession(adapter, epoch: epoch) else { return false }
-            connectionState = .connected
+            known.estimate(.foregroundApp) { $0.foregroundAppID = app.id }
+            commandSucceeded()
+            readStateSoon(from: adapter, epoch: epoch, after: 2)
             return true
         } catch is CancellationError {
             return false
@@ -3985,14 +4355,17 @@ final class AppModel {
         let epoch = sessionEpoch
 
         do {
-            try await commandQueue.enqueueAndWait { [weak self] in
+            try await commandQueue.enqueueAndWait(lifetime: Self.choiceLifetime) { [weak self] in
                 guard let self, self.ownsSession(adapter, epoch: epoch) else { throw CancellationError() }
                 try await adapter.select(input: input)
             }
             guard ownsSession(adapter, epoch: epoch) else { return false }
-            lastControlError = nil
-            lastFailedCommand = nil
-            connectionState = .connected
+            // "Source" only opens the TV's own list.
+            if !["source", "KEY_SOURCE"].contains(input.id) {
+                known.estimate(.input) { $0.inputID = input.id }
+            }
+            commandSucceeded()
+            readStateSoon(from: adapter, epoch: epoch, after: 1.5)
             return true
         } catch is CancellationError {
             return false
@@ -4013,6 +4386,7 @@ final class AppModel {
         favorites.removeAll(for: device.id)
         forgetConnectionHistory(of: device.id)
         lastRecovery.removeValue(forKey: device.id)
+        Task { await shortcutSession.close(for: device.id) }
         if repairRequiredDeviceID == device.id { repairRequiredDeviceID = nil }
 
         if let record = discovery.lastReachedRecord,
@@ -4072,9 +4446,11 @@ final class AppModel {
         eventTask?.cancel()
         eventTask = nil
         connectingDeviceID = nil
+        connectionProblem = nil
         invalidateSession()
 
         let previousAdapter = adapter
+        if previousAdapter?.device.id != currentDevice?.id { log.add(.otherTV, at: Self.uptime) }
         let replacement = currentDevice.map { makeSessionAdapter(for: $0) }
         adapter = replacement
         connectionState = networkAvailable == false ||
@@ -4114,8 +4490,10 @@ final class AppModel {
         if let addresses = adapter.device.macAddresses {
             deviceStore.updateVerifiedMACAddresses(deviceID: deviceID, platform: adapter.device.platform, addresses: addresses)
         }
-        liveTVState = adapter.liveState
+        known = TVKnownState(deviceID: deviceID)
+        known.connected(with: adapter.liveState, at: Self.uptime)
         if let powerState = liveTVState.powerState { connectionState = powerState }
+        readStateSoon(from: adapter, epoch: epoch, after: 0.3)
 
         eventTask = Task { @MainActor [weak self, adapter] in
             for await event in stream {
@@ -4143,6 +4521,9 @@ final class AppModel {
         switch event {
         case .disconnected(let message):
             retireFailedSession(adapter)
+            let problem = problem(for: TVControlError.unreachable, deviceID: deviceID)
+            connectionProblem = problem
+            log.add(.problem(problem), at: Self.uptime)
             lastControlError =
                 userFacingMessage(from: message)
             scheduleReconnect(
@@ -4160,7 +4541,7 @@ final class AppModel {
         case .liveStateChanged(let state):
             // An optional state update must not resurrect a dead session.
             guard connectionState == .connected || connectionState == .off else { return }
-            liveTVState = state
+            known.report(state, at: Self.uptime)
             if let powerState = state.powerState { connectionState = powerState }
 
         case .pairingRevoked(let message):
@@ -4168,6 +4549,8 @@ final class AppModel {
             reconnectTask = nil
             repairRequiredDeviceID = deviceID
             retireFailedSession(adapter)
+            connectionProblem = .notAllowed
+            log.add(.problem(.notAllowed), at: Self.uptime)
             lastControlError = message ??
                 "Your TV removed Orbit. Tap Reconnect and choose Allow on the TV."
         }
@@ -4207,16 +4590,10 @@ final class AppModel {
 
         reconnectTask?.cancel()
 
-        let delays: [UInt64] = [1, 2, 5, 10, 30]
-        let index = min(
-            reconnectAttempt,
-            delays.count - 1
-        )
-        let delay = Double(delays[index]) * Double.random(in: 0.85...1.0)
-        reconnectAttempt = min(
-            reconnectAttempt + 1,
-            delays.count - 1
-        )
+        let delay = TVReconnectPolicy.delay(
+            attempt: reconnectAttempt, isAsleep: connectionProblem == .asleep
+        ) * Double.random(in: 0.85...1.0)
+        reconnectAttempt = min(reconnectAttempt + 1, 10)
 
         reconnectTask = Task { @MainActor [weak self, adapter] in
             try? await Task.sleep(
@@ -4243,7 +4620,7 @@ final class AppModel {
     private func shouldAttemptWake(error: Error, device: TVDevice) -> Bool {
         guard let controlError = error as? TVControlError else { return false }
         switch controlError {
-        case .unreachable, .transport: break
+        case .unreachable, .transport, .otherDevice: break
         default: return false
         }
         guard hasConnectedBefore(device.id), expectedIdentity(for: device) == device.id,
@@ -4257,19 +4634,41 @@ final class AppModel {
     private func shouldSearchForEndpoint(error: Error, deviceID: String) -> Bool {
         if let error = error as? TVControlError {
             switch error {
-            case .transport, .unreachable, .permissionDenied, .invalidResponse: break
+            case .transport, .otherDevice, .unreachable, .permissionDenied, .invalidResponse: break
             default: return false
             }
         }
+        // Searching the network costs battery. Each search without a result
+        // makes the next one wait longer, and a sleeping TV waits longest.
         let now = Date()
-        if let previous = lastRecovery[deviceID], now.timeIntervalSince(previous) < 30 { return false }
-        lastRecovery[deviceID] = now
+        let previous = lastRecovery[deviceID]
+        if let previous {
+            let searches = connectionProblem == .asleep ? .max : previous.count
+            guard now.timeIntervalSince(previous.date) >= TVReconnectPolicy.searchPause(searches: searches) else {
+                return false
+            }
+        }
+        lastRecovery[deviceID] = (now, (previous?.count ?? 0) + 1)
         return true
     }
 
-    private func networkAvailabilityChanged(_ available: Bool) {
+    /// A TV counts as asleep only when it said that it was turning off.
+    private func problem(for error: Error, deviceID: String) -> TVConnectionProblem {
+        switch error as? TVControlError {
+        case .permissionDenied: return .notAllowed
+        case .unsupported, .invalidResponse: return .incompatible
+        case .otherDevice: return .otherDevice
+        default:
+            let saidOff = known.deviceID == deviceID && known.values.powerState == .off &&
+                known.knowledge(of: .power) != .unknown
+            return saidOff ? .asleep : .unreachable
+        }
+    }
+
+    func networkAvailabilityChanged(_ available: Bool) {
         guard networkAvailable != available else { return }
         networkAvailable = available
+        log.add(available ? .networkBack : .networkLost, at: Self.uptime)
         if available {
             lastRecovery.removeAll()
             networkBecameAvailable()
@@ -4287,15 +4686,11 @@ final class AppModel {
         invalidateSession()
         pairingRequirement = .none
         connectionState = .unavailable
+        connectionProblem = .noNetwork
         if repairRequiredDeviceID != currentDevice?.id {
-            lastControlError = "Waiting for network. Orbit will reconnect when the network returns."
+            lastControlError = TVConnectionProblem.noNetworkMessage
         }
-        let previous = backgroundDisconnect
-        let activeAdapter = adapter
-        backgroundDisconnect = Task {
-            await previous?.value
-            await activeAdapter?.disconnect()
-        }
+        if let adapter { enqueueDisconnect(adapter) }
     }
 
     private func networkBecameAvailable() {
@@ -4314,8 +4709,7 @@ final class AppModel {
     }
 
     var localNetworkAccessLikelyDenied: Bool {
-        lastControlError ==
-            "Local Network access is off. Enable it in Settings, then return to Orbit."
+        connectionProblem == .localNetworkOff || lastControlError == TVConnectionProblem.localNetworkMessage
     }
 
     private func userFacingMessage(
@@ -4338,6 +4732,9 @@ final class AppModel {
 
             case .invalidResponse:
                 return "Orbit received an unexpected response from the TV. Try reconnecting."
+
+            case .otherDevice:
+                return TVConnectionProblem.otherDeviceMessage
 
             case .transport(let message):
                 return userFacingMessage(
@@ -4383,7 +4780,7 @@ final class AppModel {
             lowered.contains("policy denied") ||
             lowered.contains("operation not permitted") ||
             lowered.contains("local network access") {
-            return "Local Network access is off. Enable it in Settings, then return to Orbit."
+            return TVConnectionProblem.localNetworkMessage
         }
 
         if lowered.contains("timed out") ||
@@ -4418,6 +4815,7 @@ final class AppModel {
         let message = userFacingMessage(for: error)
         lastControlError = message
         controlFailureCount += 1
+        log.add(.pressFailed, at: Self.uptime)
         Haptics.shared.play(.failure)
 
         // Optional-command permission errors are not revocation; only the
@@ -4427,6 +4825,7 @@ final class AppModel {
 
         if let adapter, let deviceID = currentDevice?.id {
             retireFailedSession(adapter)
+            connectionProblem = problem(for: error, deviceID: deviceID)
             lastControlError = message
             scheduleReconnect(adapter: adapter, deviceID: deviceID)
         } else {

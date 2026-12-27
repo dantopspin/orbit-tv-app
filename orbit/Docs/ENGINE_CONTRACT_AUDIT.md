@@ -144,3 +144,44 @@ forward compatibility and the non-destructive unreadable-record guard.
   in the test target only.
 
 Not covered: real Wi-Fi loss, sleep and wake, and real TVs. These need hardware.
+
+## Engine phase two, December 2026
+
+- `TVControlling.delivery` says what a finished `send` proves: `transmitted`
+  for sockets, `acknowledged` for TVs that answer each request. Only a matching
+  report within 3 seconds makes a press `verified`.
+- `readState()` returns nil when the TV can't be asked. That is never "off".
+- A TV either reports by itself or answers questions. `TVKnownState.report`
+  relies on that: a repeated value counts as old news.
+- `AppModel.makeAdapter` lets tests stand in for TVs. The app never sets it.
+- `RemoteCommandPolicy` replaces the single 4-second limit. Releases of held
+  buttons never expire.
+
+## Engine phase three, December 2026
+
+**Purchases.** `ProAccess` turns verified purchases into rights and knows when
+the next one ends; `PurchaseManager` looks again at that moment. Refreshes run
+one after the other, so an old answer can't replace a newer one. A purchase
+Apple has just verified counts until Apple lists it. Without a Free TV on
+record, the selected TV becomes it. A shortcut checks Pro again after waiting.
+
+**Held buttons.** A repeat needs a real press on the same connection
+(`pressEpoch`). A native hold ends after `AppModel.longestHold`. Releases go to
+the connection that got the press or nowhere: `disconnect()` sends them from
+the adapter's own `NativePressLedger`, inside a background task when the user
+leaves. A connection that is already gone can't deliver a release.
+
+**Reasons.** `TVConnectionProblem` holds only what there is evidence for. After
+a failed connection Orbit makes one more attempt to the TV's port and reads the
+state Apple documents in TN3179 (`unsatisfiedReason == .localNetworkDenied`,
+`kDNSServiceErr_PolicyDenied`). Silence stays "unreachable".
+
+**Who runs a command.** Widgets, Control Center, Siri, Shortcuts and the Action
+button all run inside the iPhone app (`AudioPlaybackIntent` or an app intent),
+and the Watch asks the iPhone. There is one `AppModel` and one queue. The App
+Group store has one writer, the app; widgets only read it. So no lock between
+processes is needed, and none was added.
+
+**What the network can say.** An SSDP reply must be under 4 KB and its address
+must be plain HTTP on the sender itself. An announced Bonjour service must lead
+to an address inside the home. Answers from a TV are cut off at a fixed size.

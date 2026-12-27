@@ -27,7 +27,46 @@ Orbit is in release-candidate stabilization. Feature scope for 1.0 is frozen.
 - Vizio, Philips, Vestel and older Panasonic Viera adapters, marked Beta in the app until they pass on real TVs
 - Home Screen and Lock Screen widgets, Control Center buttons (iOS 18 and later) and an Apple Watch app. Basic buttons are free, favorite apps need Pro
 - Release builds compile Roku and Fire TV adapters out; those platforms remain experimental/debug-only
-- Debug build, unit tests and Release simulator build in CI
+- Debug build, unit tests and Release iPhone build with package check in CI
+
+### Engine phase two (December 2026)
+
+- One record of what is known about the TV (`TVKnownState`): each value is
+  confirmed, estimated, stale or unknown. A lost connection is never "off".
+- Each kind of press has its own time limit and queue length. Power never waits
+  twice and isn't offered again after an uncertain failure.
+- Watch and widget presses name their TV, count once, expire, and are reported
+  as done only once they were sent.
+- An Android TV voice engine without any button or microphone request. It
+  waits for an approved design.
+- `check-package.sh` checks a finished app: versions, widgets, Watch app, and
+  no test code inside.
+
+All of this was tested with pretend TVs only. No real TV has confirmed it.
+
+### Engine phase three (December 2026)
+
+- Pro ends when the subscription does, even while Orbit stays open. It lasts
+  through Apple's payment grace period, and only Apple's verified transactions
+  decide (`ProAccess`).
+- The Free place is taken only once a TV has worked. A wrong pick doesn't lead
+  to the paywall.
+- Pro is offered once, four seconds after the first presses the TV took, and
+  never before the App Store has said whether the customer already owns it.
+- Entering an address with Local Network off says so and opens Settings.
+- The Free TV connects without waiting for the App Store. Other TVs wait until
+  Pro is confirmed.
+- A held button stops after 30 seconds at the latest, never repeats on another
+  TV, and gets a few seconds to let go when the user leaves Orbit.
+- Orbit says that Local Network is off only when iOS says so.
+- A search reply only counts when the device points at itself.
+- Every finished Release build is checked in CI with `check-package.sh`.
+- `TV_TEST_CHECKLIST.md` is ready for real TVs. None has been checked yet.
+
+Measured on a MacBook Air M4 against a pretend TV that answers at once:
+Orbit's own part of a press takes 0.06 ms, changing TVs 1 ms. Each Samsung
+search or connection used to leave 6.6 KB behind, now 0.3 KB. Discovery,
+pairing, battery and real delays can only be measured on an iPhone.
 
 ## Remaining before internal TestFlight
 
@@ -47,6 +86,8 @@ Items requiring Apple/developer-account setup:
 ## Hardware validation required
 
 Do not advertise a TV platform as production-supported until it passes the hardware matrix.
+
+The steps are in [TV_TEST_CHECKLIST.md](TV_TEST_CHECKLIST.md).
 
 Priority matrix:
 1. Samsung Tizen — at least two model years

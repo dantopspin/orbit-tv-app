@@ -224,3 +224,48 @@ Volume, mute and power are read from messages the TV already sends. "Off" is
 only believed from a TV that has also said "on". After its first ping, 16
 seconds of silence ends the connection so Orbit can reconnect. Voice is not
 included: it needs microphone permission and an approved button first.
+
+## What each TV can tell Orbit
+
+Read or reported only; an empty field is shown as unknown, never guessed.
+
+| Brand | Power | Volume and mute | Input | App on screen | Playback |
+| --- | --- | --- | --- | --- | --- |
+| LG | reported | reported | reported (HDMI) | reported | reported |
+| Android / Google TV | reported | reported | no | reported | no |
+| Samsung | asked | asked, not with a soundbar | no | only an app Orbit opened | no |
+| Vizio (Beta) | asked | asked | asked | no | no |
+| Philips v1 (Beta) | no | asked | asked | no | no |
+| Panasonic (Beta) | no | asked | no | no | no |
+| Vestel (Beta) | no | no | no | no | no |
+
+"Asked" means once after connecting and once after a press that changes it.
+Orbit doesn't ask on a timer.
+
+### Needs a real TV
+
+- LG: the exact playback answer, and pointer speed.
+- Samsung: port 9197 per model year, and `PowerState` right after Power.
+- Vizio: the separate on and off keys, and `power_mode` on older firmware.
+- Vestel: waking by hardware address, which many sets may ignore on standby.
+- Panasonic and Philips: whether sound answers on standby.
+- Android TV: whether a box takes voice from Orbit. Nothing starts it yet.
+
+### Looked at and left out
+
+- Samsung direct input selection: no local answer proves which input is shown.
+- Philips Ambilight and channel lists: they need a screen of their own, which
+  isn't designed, and a TV to verify them on.
+- Sony power, inputs and volume control: these need a key the user enters on
+  the TV. There is no design for that. Debug builds can read power and volume.
+- Newer Panasonic and Philips protocols: they need secrets taken from the
+  makers' apps.
+- **Samsung's current input** (`MainTVAgent2`, `GetCurrentExternalSource`, port
+  7676): the only evidence is from a 2013 model, which Orbit doesn't support.
+  Nothing shows that TVs from 2016 on answer it, so the input stays unknown.
+  The checklist asks for the answer from a real TV.
+- **Waking a Vestel TV:** Orbit sends one round of wake messages, each three
+  times, for a saved TV it has connected to before. This happens only when the
+  user asks to connect, at most every 30 seconds. Whether the TV listens
+  depends on the model and its settings, and iOS may not let the message out
+  without Apple's multicast permission.

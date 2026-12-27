@@ -15,11 +15,19 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     private(set) var liveState = TVLiveState()
     private var liveSubscriptionTask: Task<Void, Never>?
     private var activeSubscriptions: [String: LGStateSubscription] = [:]
+    /// Subscriptions already tried a second time on this connection.
+    private var renewedSubscriptions: Set<LGStateSubscription> = []
+    /// How long a TV that is still starting gets before that second try.
+    var renewalDelay: TimeInterval = 10
+    private var pointerMotion = LGPointerMotion()
+    private var pointerMoveTask: Task<Void, Never>?
 
     private var transport: JSONWebSocketTransport?
     private var connectionGeneration = 0
     private var pointerSession: URLSession?
-    private var pointerTask: URLSessionWebSocketTask?
+    private var pointerTask: (any JSONWebSocketChannel)?
+    /// For tests, which bring their own arrow-key connection.
+    var makePointer: ((URL) -> any JSONWebSocketChannel)?
     private var pointerReaderTask: Task<Void, Never>?
     private var pointerPingTask: Task<Void, Never>?
     private var requestCounter = 0
@@ -146,7 +154,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             let identified = try await identify()
             try checkConnection(generation)
             if let expectedIdentity, identified.id != expectedIdentity {
-                throw TVControlError.transport("The saved LG TV could not be verified at this address.")
+                throw TVControlError.otherDevice
             }
             device = identified
 
@@ -303,6 +311,10 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         liveSubscriptionTask?.cancel()
         liveSubscriptionTask = nil
         activeSubscriptions.removeAll()
+        renewedSubscriptions.removeAll()
+        pointerMoveTask?.cancel()
+        pointerMoveTask = nil
+        pointerMotion = LGPointerMotion()
         liveState = TVLiveState()
         pointerPingTask?.cancel()
         pointerPingTask = nil
@@ -632,27 +644,22 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             throw TVControlError.invalidResponse
         }
 
-        let configuration =
-            URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 60
-        configuration.timeoutIntervalForResource = 0
-        configuration.waitsForConnectivity = false
-
-        let session = URLSession(
-            configuration: configuration,
-            delegate:
-                url.scheme == "wss"
-                ? trustDelegate
-                : nil,
-            delegateQueue: nil
-        )
-
-        pointerSession = session
-
-        let task = session.webSocketTask(
-            with: url
-        )
-        task.maximumMessageSize = TVMessageLimit.pointer
+        let task: any JSONWebSocketChannel
+        if let makePointer {
+            task = makePointer(url)
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 60
+            configuration.timeoutIntervalForResource = 0
+            configuration.waitsForConnectivity = false
+            let session = URLSession(
+                configuration: configuration,
+                delegate: url.scheme == "wss" ? trustDelegate : nil,
+                delegateQueue: nil
+            )
+            pointerSession = session
+            task = URLSessionJSONWebSocketChannel(task: session.webSocketTask(with: url), atMost: TVMessageLimit.pointer)
+        }
         pointerTask = task
         task.resume()
 
@@ -715,7 +722,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     }
 
     private func sendPing(
-        on task: URLSessionWebSocketTask
+        on task: any JSONWebSocketChannel
     ) async throws {
         let gate = AdapterCallbackGate<Void>()
         try await gate.wait {
@@ -733,23 +740,42 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             for subscription in LGStateSubscription.allCases {
                 guard !Task.isCancelled, self.connectionGeneration == generation,
                       self.transport === transport else { return }
-                self.requestCounter += 1
-                let id = "orbit_live_\(self.requestCounter)"
-                self.activeSubscriptions[id] = subscription
-                do {
-                    try await transport.sendJSONObject([
-                        "type": "subscribe", "id": id, "uri": subscription.rawValue
-                    ], timeout: 2)
-                } catch {
-                    guard self.connectionGeneration == generation else { return }
-                    self.activeSubscriptions.removeValue(forKey: id)
-                    if Task.isCancelled { return }
-                }
+                await self.subscribe(to: subscription, on: transport, generation: generation)
             }
             guard self.connectionGeneration == generation, !Task.isCancelled else { return }
             await self.refreshWakeAddressesIfAvailable(generation: generation)
             guard self.connectionGeneration == generation, !Task.isCancelled else { return }
             await self.refreshDeviceMetadataIfAvailable(generation: generation)
+        }
+    }
+
+    private func subscribe(
+        to subscription: LGStateSubscription, on transport: JSONWebSocketTransport, generation: Int
+    ) async {
+        requestCounter += 1
+        let id = "orbit_live_\(requestCounter)"
+        activeSubscriptions[id] = subscription
+        do {
+            try await transport.sendJSONObject([
+                "type": "subscribe", "id": id, "uri": subscription.rawValue
+            ], timeout: 2)
+        } catch {
+            guard connectionGeneration == generation else { return }
+            activeSubscriptions.removeValue(forKey: id)
+        }
+    }
+
+    /// A TV that has just started refuses some of these at first. One more
+    /// try, unless it said that Orbit may not or that it doesn't have it.
+    private func renew(_ subscription: LGStateSubscription, after error: String) {
+        guard !["401", "403", "404"].contains(where: error.contains),
+              renewedSubscriptions.insert(subscription).inserted, let transport else { return }
+        let generation = connectionGeneration
+        Task { @MainActor [weak self, weak transport, renewalDelay] in
+            try? await Task.sleep(nanoseconds: UInt64(renewalDelay * 1_000_000_000))
+            guard let self, let transport, self.connectionGeneration == generation,
+                  self.transport === transport else { return }
+            await self.subscribe(to: subscription, on: transport, generation: generation)
         }
     }
 
@@ -762,6 +788,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             if root["type"] as? String == "error" || payload["returnValue"] as? Bool == false {
                 // A denied optional subscription is not revoked pairing.
                 activeSubscriptions.removeValue(forKey: id)
+                renew(subscription, after: root["error"] as? String ?? "")
                 // If support disappears mid-session, do not retain stale
                 // app/input caches or audio data as if still subscribed.
                 if LGStateReducer.clear(subscription, state: &liveState) {
@@ -875,15 +902,35 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         return result
     }
 
-    private func sendPointerButton(
-        _ name: String
-    ) async throws {
+    /// Moves the TV's own pointer. For a pointer pad, which Orbit doesn't
+    /// show yet: Swipe steps through the TV's menus instead.
+    func movePointer(dx: Double, dy: Double) {
+        guard pointerTask != nil else { return }
+        pointerMotion.add(dx: dx, dy: dy)
+        guard pointerMoveTask == nil else { return }
+        pointerMoveTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled, let self, let step = self.pointerMotion.next() {
+                do {
+                    try await self.sendPointerMessage(LGPointerMotion.message(dx: step.dx, dy: step.dy))
+                } catch { break }
+            }
+            if !Task.isCancelled { self?.pointerMoveTask = nil }
+        }
+    }
+
+    func clickPointer() async throws {
+        await pointerMoveTask?.value
+        try await sendPointerMessage("type:click\n\n")
+    }
+
+    private func sendPointerButton(_ name: String) async throws {
+        try await sendPointerMessage("type:button\nname:\(name)\n\n")
+    }
+
+    private func sendPointerMessage(_ message: String) async throws {
         guard let task = pointerTask else {
             throw TVControlError.unreachable
         }
-
-        let message =
-            "type:button\nname:\(name)\n\n"
 
         do {
             let gate = AdapterCallbackGate<Void>()
@@ -1075,9 +1122,44 @@ enum LGStateSubscription: String, CaseIterable {
     case soundOutput = "ssap://com.webos.service.apiadapter/audio/getSoundOutput"
     case apps = "ssap://com.webos.applicationManager/listLaunchPoints"
     case inputs = "ssap://tv/getExternalInputList"
+    case playback = "ssap://com.webos.media/getForegroundAppInfo"
+}
+
+/// Adds up finger movement while an earlier step is still on its way, so the
+/// TV's pointer keeps up with the finger instead of trailing behind it.
+struct LGPointerMotion {
+    private var x = 0.0
+    private var y = 0.0
+    /// One step never jumps further than this.
+    private static let longest = 100.0
+
+    mutating func add(dx: Double, dy: Double) {
+        guard dx.isFinite, dy.isFinite else { return }
+        x += dx
+        y += dy
+    }
+
+    /// The next whole step. Parts of a point wait for the next one.
+    mutating func next() -> (dx: Int, dy: Int)? {
+        let step = (dx: Int(min(max(x, -Self.longest), Self.longest)), dy: Int(min(max(y, -Self.longest), Self.longest)))
+        guard step != (0, 0) else { return nil }
+        x -= Double(step.dx)
+        y -= Double(step.dy)
+        return step
+    }
+
+    static func message(dx: Int, dy: Int) -> String { "type:move\ndx:\(dx)\ndy:\(dy)\ndown:0\n\n" }
 }
 
 enum LGStateReducer {
+    /// An input shows as an app: "com.webos.app.hdmi1" is the input "HDMI_1".
+    static func input(showing appID: String) -> String? {
+        let prefix = "com.webos.app.hdmi"
+        guard appID.hasPrefix(prefix), let number = Int(appID.dropFirst(prefix.count)),
+              (1...8).contains(number) else { return nil }
+        return "HDMI_\(number)"
+    }
+
     static func clear(_ subscription: LGStateSubscription, state: inout TVLiveState) -> Bool {
         let previous = state
         switch subscription {
@@ -1085,7 +1167,10 @@ enum LGStateReducer {
         // Volume and mute may be reported by two independent endpoints.
         case .volume: state.volume = nil
         case .mute: state.muted = nil
-        case .foreground: state.foregroundAppID = nil
+        case .foreground:
+            state.foregroundAppID = nil
+            state.inputID = nil
+        case .playback: state.playback = nil
         case .soundOutput: state.soundOutput = nil
         case .apps: state.apps = nil
         case .inputs: state.inputs = nil
@@ -1120,7 +1205,21 @@ enum LGStateReducer {
                 state.muted = muted
             }
         case .foreground:
-            if let appID = payload["appId"] as? String { state.foregroundAppID = appID }
+            if let appID = payload["appId"] as? String {
+                state.foregroundAppID = appID
+                state.inputID = input(showing: appID)
+            }
+        case .playback:
+            // An empty list means that nothing is playing.
+            guard let items = payload["foregroundAppInfo"] as? [[String: Any]] else { break }
+            let states = items.compactMap { ($0["playState"] as? String)?.lowercased() }
+            if states.contains("playing") {
+                state.playback = .playing
+            } else if states.contains("paused") {
+                state.playback = .paused
+            } else {
+                state.playback = .stopped
+            }
         case .soundOutput:
             if let output = payload["soundOutput"] as? String { state.soundOutput = output }
         case .apps:

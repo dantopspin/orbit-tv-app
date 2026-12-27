@@ -59,6 +59,19 @@ struct SSDPResponse: Hashable, Sendable {
         return trimmed.lowercased()
     }
 
+    /// The largest reply Orbit reads. Real ones are a few hundred bytes.
+    static let largestReply = 4_096
+
+    /// A reply counts only when the device talks about itself. Anything on the
+    /// network can answer, and must not send Orbit to another address.
+    static func reply(_ data: Data, from sender: String) -> SSDPResponse? {
+        guard data.count <= largestReply, let response = parse(data: data),
+              response.location.scheme?.lowercased() == "http",
+              response.location.user == nil, response.location.password == nil,
+              response.location.host == sender, LocalTVTrust.isPrivateIPv4(sender) else { return nil }
+        return response
+    }
+
     static func parse(data: Data) -> SSDPResponse? {
         guard let text = String(
             data: data,
@@ -97,7 +110,7 @@ struct SSDPResponse: Hashable, Sendable {
                 )
 
             if !name.isEmpty,
-               !value.isEmpty {
+               !value.isEmpty, headers[name] == nil {
                 headers[name] = value
             }
         }
@@ -197,7 +210,8 @@ enum SSDPScanner {
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         var nextSearchDate = ProcessInfo.processInfo.systemUptime + 1.5
         var seen = Set<SSDPResponse>()
-        var buffer = [UInt8](repeating: 0, count: 65_535)
+        // One byte more than allowed, so a longer reply is noticed.
+        var buffer = [UInt8](repeating: 0, count: SSDPResponse.largestReply + 1)
 
         while !Task.isCancelled && ProcessInfo.processInfo.systemUptime < deadline {
             let now = ProcessInfo.processInfo.systemUptime
@@ -235,7 +249,8 @@ enum SSDPScanner {
                 let data = Data(buffer.prefix(received))
 
                 // The cap keeps a noisy network from growing this forever.
-                if let response = SSDPResponse.parse(data: data),
+                if let sender = address(of: source),
+                   let response = SSDPResponse.reply(data, from: sender),
                    seen.count < 512, seen.insert(response).inserted {
                     onResponse(response)
                 }
@@ -251,6 +266,14 @@ enum SSDPScanner {
         }
 
         return multicastSendSucceeded
+    }
+
+    private static func address(of source: sockaddr_storage) -> String? {
+        guard source.ss_family == sa_family_t(AF_INET) else { return nil }
+        var ip = withUnsafeBytes(of: source) { $0.loadUnaligned(as: sockaddr_in.self).sin_addr }
+        var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        guard inet_ntop(AF_INET, &ip, &text, socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+        return String(cString: text)
     }
 
     private static func sendSearches(
@@ -364,7 +387,8 @@ actor TVWakeOnLAN {
         if let wifiBroadcast = Self.wifiBroadcast() { destinations.insert(wifiBroadcast) }
         var sent = false
         var denied = false
-        for packet in packets {
+        // Wi-Fi loses such messages, and nothing answers them.
+        for packet in packets + packets + packets {
             for address in destinations {
                 guard !Task.isCancelled else { return .cancelled }
                 var target = sockaddr_in()

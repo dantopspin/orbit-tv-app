@@ -4,9 +4,34 @@ import Foundation
 enum WatchRequest: Codable, Equatable {
     /// Send the current TV and apps.
     case refresh
-    /// A `RemoteCommand` raw value.
-    case press(String)
+    /// A `RemoteCommand` raw value, for the TV the Watch was showing.
+    case press(String, tvID: String?)
     case open(OrbitSnapshot.App, tvID: String)
+}
+
+/// A request with a number and a time, so the iPhone can tell a new press from
+/// one that was delivered twice or much too late.
+struct WatchEnvelope: Codable, Equatable {
+    var id = UUID()
+    var sentAt = Date.now
+    let request: WatchRequest
+}
+
+/// Decides which of the Watch's requests still count.
+struct WatchInbox {
+    enum Verdict { case run, repeated, late }
+
+    /// The Watch and iPhone share the time to well within this.
+    static let lifetime: TimeInterval = 8
+    private var seen: [UUID] = []
+
+    mutating func check(_ envelope: WatchEnvelope, now: Date = .now) -> Verdict {
+        guard !seen.contains(envelope.id) else { return .repeated }
+        seen = Array((seen + [envelope.id]).suffix(32))
+        // Asking what's on the iPhone does no harm, however late.
+        if envelope.request == .refresh { return .run }
+        return now.timeIntervalSince(envelope.sentAt) > Self.lifetime ? .late : .run
+    }
 }
 
 struct WatchReply: Codable, Equatable {
@@ -18,6 +43,8 @@ struct WatchReply: Codable, Equatable {
     var problem: Problem?
     /// Why, in words, when the problem is `other`.
     var message: String?
+    /// Whether something is playing, when the TV says so.
+    var isPlaying: Bool?
 }
 
 enum WatchWire {

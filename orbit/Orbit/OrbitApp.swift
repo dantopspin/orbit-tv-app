@@ -7,16 +7,29 @@ struct OrbitApp: App {
     @AppStorage(AppSettings.Keys.darkMode) private var darkMode = false
 
     init() {
+        #if DEBUG
+        if AppModel.isUnderTest { return }
+        #endif
         _ = OrbitDiagnostics.shared
         OrbitCompanions.shared.start(AppModel.shared)
     }
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environment(appModel)
-                .background(WindowAppearance(style: darkMode ? .dark : .unspecified))
+            #if DEBUG
+            // Unit tests bring their own TVs. The app's screens would search
+            // the real network next to them.
+            if !AppModel.isUnderTest { root }
+            #else
+            root
+            #endif
         }
+    }
+
+    private var root: some View {
+        RootView()
+            .environment(appModel)
+            .background(WindowAppearance(style: darkMode ? .dark : .unspecified))
     }
 }
 

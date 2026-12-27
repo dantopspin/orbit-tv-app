@@ -136,6 +136,7 @@ final class LGCodePairingTests: XCTestCase {
             self?.channels.append(channel)
             return JSONWebSocketTransport(channel: channel)
         }
+        adapter.makePointer = { _ in FaultyChannel() }
         self.adapter = adapter
     }
 
@@ -221,6 +222,35 @@ final class LGCodePairingTests: XCTestCase {
         XCTAssertFalse(isPaired)
     }
 
+    private func subscriptions(to uri: String) -> [String] {
+        channels.flatMap(\.sent).filter { $0["type"] as? String == "subscribe" && $0["uri"] as? String == uri }
+            .compactMap { $0["id"] as? String }
+    }
+
+    /// A TV that is still starting refuses at first. One more try, and none
+    /// after a clear no.
+    func testARefusedSubscriptionIsTriedOnceMore() async throws {
+        adapter.renewalDelay = 0.02
+        replyToCode = { $0.say(#"{"type":"registered","id":"register_0","payload":{"client-key":"key-4"}}"#) }
+        try await askForCode()
+        try await adapter.pair(using: .pin("12345678"))
+        _ = try await adapter.connect()
+        let playback = LGStateSubscription.playback.rawValue, input = LGStateSubscription.foreground.rawValue
+        await eventually("Never subscribed") {
+            !self.subscriptions(to: playback).isEmpty && !self.subscriptions(to: input).isEmpty
+        }
+        let channel = try XCTUnwrap(channels.first { !$0.isClosed && $0.sent.contains { $0["uri"] as? String == playback } })
+        channel.say(#"{"type":"error","id":"\#(subscriptions(to: playback).last!)","error":"500 Application error"}"#)
+        channel.say(#"{"type":"error","id":"\#(subscriptions(to: input).last!)","error":"401 insufficient permissions"}"#)
+        let before = subscriptions(to: playback).count, refused = subscriptions(to: input).count
+        await eventually("No second try") { self.subscriptions(to: playback).count == before + 1 }
+        channel.say(#"{"type":"error","id":"\#(subscriptions(to: playback).last!)","error":"500 Application error"}"#)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(subscriptions(to: playback).count, before + 1)
+        XCTAssertEqual(subscriptions(to: input).count, refused)
+        XCTAssertFalse(channel.isClosed, "Something optional must not end the connection")
+    }
+
     func testOnlyDigitsAreSent() async throws {
         try await askForCode()
         for code in ["", "12", "123456789", "12A456", "１２３４５６"] {
@@ -279,6 +309,38 @@ final class SamsungHandshakeTests: XCTestCase {
         XCTAssertTrue(isPaired)
     }
 
+    func testItsStateIsReadUnlessAnotherTVAnswers() async throws {
+        greeting = [#"{"event":"ms.channel.connect","data":{"token":"1234"}}"#]
+        _ = try await adapter.connect()
+        adapter.soundReader.http = VestelHTTP {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [TVHTTPFixtureProtocol.self]
+            return configuration
+        }
+        func about(_ id: String) -> TVHTTPFixtureProtocol.Fixture {
+            .init(body: Data(#"{"device":{"OS":"Tizen","id":"\#(id)","name":"TV","PowerState":"standby"}}"#.utf8))
+        }
+        let sound = TVHTTPFixtureProtocol.Fixture(
+            body: Data("<a><CurrentVolume>8</CurrentVolume><CurrentMute>0</CurrentMute></a>".utf8)
+        )
+        TVHTTPFixtureProtocol.install([about("uuid:orbit-fault-test"), sound, sound], host: host)
+        let state = await adapter.readState()
+        XCTAssertEqual(state?.powerState, .off)
+        XCTAssertEqual(state?.volume, 8)
+        XCTAssertEqual(state?.muted, false)
+        XCTAssertNil(state?.foregroundAppID)
+
+        // No sound service, as on some models: the rest still counts.
+        TVHTTPFixtureProtocol.install([about("uuid:orbit-fault-test"), .init(status: 404), .init(status: 404)], host: host)
+        let quiet = await adapter.readState()
+        XCTAssertEqual(quiet?.powerState, .off)
+        XCTAssertNil(quiet?.volume)
+
+        TVHTTPFixtureProtocol.install([about("uuid:someone-else"), sound, sound], host: host)
+        let other = await adapter.readState()
+        XCTAssertNil(other)
+    }
+
     func testAClearNoAndAnUnansweredQuestionBothStop() async {
         for event in ["ms.channel.unauthorized", "ms.channel.timeOut"] {
             greeting = [#"{"event":"\#(event)"}"#]
@@ -327,18 +389,18 @@ final class LatePressTests: XCTestCase {
         var time: TimeInterval = 100
         let queue = RemoteCommandQueue { time }
         var delivered: [String] = []
-        queue.enqueue(command: .up, coalescing: false, expiresAfter: 4) {
+        queue.enqueue(command: .up, coalescing: false) {
             delivered.append("slow")
             time += 5
         }
-        queue.enqueue(command: .power, coalescing: false, expiresAfter: 4) { delivered.append("late") }
-        queue.enqueue(command: .volumeUp, coalescing: true, expiresAfter: 4) { delivered.append("late repeat") }
-        queue.enqueue(command: .up, coalescing: false) { delivered.append("release") }
+        queue.enqueue(command: .power, coalescing: false) { delivered.append("late") }
+        queue.enqueue(command: .volumeUp, coalescing: true) { delivered.append("late repeat") }
+        queue.enqueue(command: .up, coalescing: false, isRelease: true) { delivered.append("release") }
         await queue.waitUntilIdle()
         XCTAssertEqual(delivered, ["slow", "release"])
 
         // A dropped repeat must not block the next one.
-        XCTAssertTrue(queue.enqueue(command: .volumeUp, coalescing: true, expiresAfter: 4) { delivered.append("new") })
+        XCTAssertTrue(queue.enqueue(command: .volumeUp, coalescing: true) { delivered.append("new") })
         await queue.waitUntilIdle()
         XCTAssertEqual(delivered.last, "new")
     }
@@ -559,7 +621,7 @@ final class PanasonicTests: XCTestCase {
 
         let saved = adapter(state, "192.168.1.93", id: id)
         let refused = await problem { _ = try await saved.connect() }
-        XCTAssertNotNil(refused)
+        guard case .otherDevice = refused as? TVControlError else { return XCTFail("\(String(describing: refused))") }
     }
 
     func testAPressIsNeverRepeatedAndFailuresAreToldApart() async throws {

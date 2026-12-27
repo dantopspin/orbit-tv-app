@@ -226,7 +226,7 @@ final class RokuAdapter: NSObject, TVControlling {
             throw TVControlError.invalidResponse
         }
 
-        let (data, response) = try await session.data(from: url)
+        let (data, response) = try await session.data(for: URLRequest(url: url), atMost: TVMessageLimit.message)
         try validate(response)
         return data
     }
@@ -240,7 +240,7 @@ final class RokuAdapter: NSObject, TVControlling {
         request.httpMethod = "POST"
         request.httpBody = Data()
 
-        let (_, response) = try await session.data(for: request)
+        let (_, response) = try await session.data(for: request, atMost: TVMessageLimit.pointer)
         try validate(response)
     }
 

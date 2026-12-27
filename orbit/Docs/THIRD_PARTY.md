@@ -143,3 +143,35 @@ Shopify/toxiproxy (MIT) and apple/swift-protobuf (Apache-2.0) were considered an
 not used: the faulty TVs are small test classes, and Orbit reads only a few message
 fields. Panasonic's encrypted pairing was left out because it needs a value taken
 from Panasonic's own library.
+
+## Engine phase two references, December 2026
+
+Facts about messages and addresses were checked against these revisions. All
+Swift code is Orbit's own; no source was copied and no package was added.
+
+| Project | License | Revision | Used for |
+| --- | --- | --- | --- |
+| [tronikos/androidtvremote2](https://github.com/tronikos/androidtvremote2) | Apache-2.0 | `387de891bd7d` | Voice messages 30 to 32, sound format and piece size (`AndroidTVVoice.swift`) |
+| [Stoeckie/smartthings-samsung-tv-local](https://github.com/Stoeckie/smartthings-samsung-tv-local) | Apache-2.0 | `f37a397be8bb` | Samsung volume and mute over UPnP, power state (`TVSoundReader.swift`) |
+| [StevenLooman/async_upnp_client](https://github.com/StevenLooman/async_upnp_client) | Apache-2.0 | `51c155d8759a` | UPnP request shape |
+| [AntonioMeireles/homebridge-vieramatic](https://github.com/AntonioMeireles/homebridge-vieramatic) | Apache-2.0 | reviewed December 2026 | Panasonic volume and mute address |
+| [raman325/vizaio](https://github.com/raman325/vizaio) | MIT | `5131743ecc62` | Separate on, off and mute keys, power, volume and mute readings |
+| [jareksedy/WebOSClient](https://github.com/jareksedy/WebOSClient) | MIT | `46f708bfe908` | LG pointer messages, address for what is playing |
+| [Drafteed/pybravia](https://github.com/Drafteed/pybravia) | MIT | `83aa9ca78c22` | Sony power and volume questions (Debug only) |
+
+swift-clocks, swift-property-based, toxiproxy and swift-protobuf were
+considered and not added. The tests use a small clock and a repeatable random
+generator of their own, and Orbit reads only a few protobuf fields.
+
+## Engine phase three references, December 2026
+
+No code was copied and no package was added. Read for comparison:
+
+- CreatureSurvive/LocalNetworkAccess (MIT, 2dba296b70ce): that a "denied" while
+  iOS still shows its question isn't an answer yet.
+- casperboone/homey-samsung-smart-tv, `samsung.md`: reference only.
+- Apple TN3179, "Understanding local network privacy".
+
+Looked at and not needed: danielsaidi/GestureButton,
+dropbox/StoreKitTestHelpers, avnerbarr/FlockKit and apple/swift-async-algorithms.
+Apple's StoreKitTest and the project's own test helpers cover the same ground.

@@ -10,6 +10,27 @@ The native app recognizes `orbit.weekly`, `orbit.monthly`, `orbit.yearly`, and `
 
 ## Upgrade gate
 
+**Who can update (checked in App Store Connect on 2026-12-27):** no version of
+Orbit has been approved for sale. 1.2.0 with build 1.0.1 (8) was rejected on
+2026-10-21. The only people who can update are TestFlight testers with builds
+of 1.0.0, 1.0.1, 1.0.2 or 1.2.0. This matters again from the first approved
+version on.
+
+**Compared with the oldest source in this repository (2cb6a30, 1.0.2):**
+
+| Data | Result |
+| --- | --- |
+| Saved TVs, rooms, chosen TV, Free TV | Same names and format. Tested with records written by the old code. |
+| Favorites, remote layout, settings, onboarding | Same names and format. Tested the same way. |
+| Samsung, LG and Google TV pairing keys | Same Keychain service, names and contents. |
+| Purchases | Kept by Apple. The four product IDs are unchanged. |
+| Pinned TVs, list sorting, "don't reconnect after Forget" | No longer used. The old values are left alone. |
+
+**Not verified:** builds 1.0.0, 1.0.1 and 1.2.0 (11 and 12). Their source and
+storage are not in this repository. If one of them used other names, Orbit
+starts as if new: nothing is deleted from its settings, but pairing keys under
+the same Keychain service are cleared, as on any fresh install.
+
 The original released binary/source and its storage schema were not available for comparison. Native UserDefaults use `orbit.*` keys; credentials are stored in Keychain. A previously initialized native install is preserved, and the initialization guard now also protects existing native state when the marker is absent. This is not a migration from an unknown Rork/React Native data store.
 
 Before releasing, test an actual upgrade over the installed App Store version without uninstalling: saved TVs and room labels, pairing/reconnect including DHCP, onboarding/settings, Free slot, paid entitlements and restore purchases. Obtain the previous release's storage keys, Keychain access groups and IAP identifiers if it uses different formats; implement only verified migrations. Also test a fresh installation separately.

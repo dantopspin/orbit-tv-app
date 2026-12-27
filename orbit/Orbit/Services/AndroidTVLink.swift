@@ -299,6 +299,13 @@ final class AndroidTVRemoteSession {
     private var graceTask: Task<Void, Never>?
     private var isStarted = false
     private var textField = AndroidTVTextField()
+    private var voice: AndroidTVVoiceStream?
+    private var voiceStart: AdapterCallbackGate<Int>?
+    /// The TV was asked to listen, but Orbit stopped waiting for it.
+    private var gaveUpOnVoice = false
+    /// Whether the TV said that it listens to voice.
+    private(set) var canHear = false
+    private static let voiceFeature = 8
     /// False only when the TV says that it can't take text.
     private(set) var canType = true
 
@@ -313,6 +320,7 @@ final class AndroidTVRemoteSession {
             guard let self else { return }
             graceTask?.cancel()
             silenceTask?.cancel()
+            endVoice()
             if isStarted { onDisconnect?() } else { gate.fail(error) }
         }
 
@@ -326,9 +334,43 @@ final class AndroidTVRemoteSession {
 
     func type(_ text: String) { link.send(textField.message(typing: text)) }
 
+    /// Asks the TV to listen, like the search key on its own remote.
+    func startVoice(timeout: TimeInterval = 2) async throws -> AndroidTVVoiceStream {
+        guard isStarted, canHear else { throw TVControlError.unsupported }
+        guard voiceStart == nil, voice?.isOpen != true else {
+            throw TVControlError.rejected(status: nil, message: "Your TV is already listening.")
+        }
+        let gate = AdapterCallbackGate<Int>()
+        voiceStart = gate
+        gaveUpOnVoice = true
+        defer { voiceStart = nil }
+        let searchKey = AndroidTVWire.bytes(10, AndroidTVWire.number(1, 84) + AndroidTVWire.number(2, 3))
+        let id = try await gate.wait { [link] in
+            gate.fail(after: timeout, with: AndroidTVLinkError.noAnswer)
+            link.send(searchKey)
+        }
+        gaveUpOnVoice = false
+        let session = AndroidTVWire.number(1, UInt(bitPattern: id))
+        link.send(AndroidTVWire.bytes(30, session))
+        let stream = AndroidTVVoiceStream { [link] piece in
+            link.send(AndroidTVWire.bytes(31, session + AndroidTVWire.bytes(2, Array(piece))))
+        } end: { [link] in
+            link.send(AndroidTVWire.bytes(32, session))
+        }
+        voice = stream
+        return stream
+    }
+
+    private func endVoice() {
+        voice?.lost()
+        voice = nil
+        voiceStart?.fail(AndroidTVLinkError.closed(beforeFirstMessage: false))
+    }
+
     func close() {
         graceTask?.cancel()
         silenceTask?.cancel()
+        endVoice()
         onDisconnect = nil
         onReport = nil
         link.close()
@@ -346,6 +388,7 @@ final class AndroidTVRemoteSession {
         } else if let introduction = message.bytes(1) {
             if let offered = AndroidTVMessage(introduction)?.number(1) {
                 canType = offered & Self.typingFeature != 0
+                canHear = offered & Self.voiceFeature != 0
             }
             link.send(Self.introduction)
         } else if message.has(2) {
@@ -360,6 +403,17 @@ final class AndroidTVRemoteSession {
             finishStarting()
         } else if let volume = message.bytes(50) {
             readVolume(volume)
+        } else if let begin = message.bytes(30) {
+            // Only an answer to Orbit's own question. A TV can't start this.
+            let id = AndroidTVMessage(begin)?.number(1) ?? 0
+            if let voiceStart {
+                voiceStart.succeed(id)
+            } else if gaveUpOnVoice {
+                gaveUpOnVoice = false
+                link.send(AndroidTVWire.bytes(32, AndroidTVWire.number(1, UInt(bitPattern: id))))
+            }
+        } else if message.has(32) {
+            voice?.lost()
         }
     }
 

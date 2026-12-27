@@ -106,7 +106,7 @@ final class AndroidTVAdapter: TVControlling {
 
             // Never ask a different TV at a saved address to show a code.
             if let expectedIdentity, observedServerIdentity() != expectedIdentity {
-                throw TVControlError.transport("The saved Android TV could not be verified at this address.")
+                throw TVControlError.otherDevice
             }
 
             if wasPaired {
@@ -180,7 +180,7 @@ final class AndroidTVAdapter: TVControlling {
             try Task.checkCancellation()
             guard pairing === session else { throw CancellationError() }
             if let expectedIdentity, observedServerIdentity() != expectedIdentity {
-                throw TVControlError.transport("The saved Android TV could not be verified during pairing.")
+                throw TVControlError.otherDevice
             }
             schedulePairingExpiry()
             return requirement
@@ -352,6 +352,19 @@ final class AndroidTVAdapter: TVControlling {
         remote.send(KeyPress(key).data)
     }
 
+    /// Starts listening only when asked. See AndroidTVVoice.swift.
+    func startVoice() async throws -> AndroidTVVoiceStream {
+        guard let remote else { throw TVControlError.unreachable }
+        do {
+            return try await remote.startVoice()
+        } catch let error as AndroidTVLinkError {
+            if error == .noAnswer {
+                throw TVControlError.rejected(status: nil, message: "Your TV didn’t start listening. Try again.")
+            }
+            throw Self.controlError(for: error)
+        }
+    }
+
     private var capabilities: Set<TVCapability> {
         let typing: Set<TVCapability> = remote?.canType == false ? [] : [.keyboard]
         return typing.union([
@@ -436,7 +449,7 @@ final class AndroidTVAdapter: TVControlling {
 
             try Task.checkCancellation()
             if let expectedIdentity, let observed = observedServerIdentity(), observed != expectedIdentity {
-                throw TVControlError.transport("The saved Android TV could not be verified at this address.")
+                throw TVControlError.otherDevice
             }
             throw error
         }
@@ -482,7 +495,7 @@ final class AndroidTVAdapter: TVControlling {
 
     private func acceptObservedIdentity(_ identity: String) throws {
         if let expectedIdentity, identity != expectedIdentity {
-            throw TVControlError.transport("The saved Android TV could not be verified at this address.")
+            throw TVControlError.otherDevice
         }
         guard device.id != identity else { return }
         device.discoveryIDs = device.discoveryAliases.filter { Self.isStableIdentity($0) }

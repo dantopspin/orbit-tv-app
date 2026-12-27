@@ -38,6 +38,8 @@ final class OrbitDiagnostics: NSObject,
                 category = "unreachable"
             case .transport:
                 category = "transport"
+            case .otherDevice:
+                category = "other_device"
             case .permissionDenied:
                 category = "permission_denied"
             case .rejected(let status, _):

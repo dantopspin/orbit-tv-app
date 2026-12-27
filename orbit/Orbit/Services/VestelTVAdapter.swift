@@ -135,7 +135,7 @@ final class VestelTVAdapter: TVControlling {
         }
         // Never press buttons on a different TV that took over this address.
         for expected in [expectedIdentity, TVReconnectIdentity.expectedID(for: device)] {
-            if let expected, expected != tv.id { throw TVControlError.invalidResponse }
+            if let expected, expected != tv.id { throw TVControlError.otherDevice }
         }
         return tv
     }
@@ -219,6 +219,8 @@ final class VestelTVAdapter: TVControlling {
         return try await withTaskCancellationHandler { try await sending.value } onCancel: { sending.cancel() }
     }
 
+    var delivery: TVDelivery { .acknowledged }
+
     func send(text: String) async throws { throw TVControlError.unsupported }
 
     /// Only the apps this TV says it has.
@@ -281,7 +283,7 @@ final class VestelTVAdapter: TVControlling {
             guard let port = device.port, let url = URL(string: "http://\(device.host):\(port)/dd.xml"),
                   let reply = try? await http.send(URLRequest(url: url), timeout: 2.5),
                   let tv = VestelTV(host: device.host, port: port, reply: reply) else { return }
-            if tv.id != device.id { throw TVControlError.unreachable }
+            if tv.id != device.id { throw TVControlError.otherDevice }
         }
     }
 
