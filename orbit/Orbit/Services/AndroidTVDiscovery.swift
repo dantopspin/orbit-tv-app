@@ -155,6 +155,15 @@ enum LocalTCPProbe {
         ) != nil
     }
 
+    /// Whether a device is there but keeps the port closed. An address
+    /// nobody uses stays silent instead of refusing.
+    static func refuses(host: String, port: UInt16, timeout: TimeInterval) async -> Bool {
+        guard let port = NWEndpoint.Port(rawValue: port) else { return false }
+        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: port)
+        guard case .refused = await EndpointResolver.answer(endpoint: endpoint, timeout: timeout) else { return false }
+        return true
+    }
+
     /// For the known TV protocol ports, stop at the first successful
     /// connection. Cancellation is propagated to the losing probes.
     static func anyReachable(
@@ -186,35 +195,47 @@ private struct ResolvedEndpoint: Sendable {
 }
 
 private enum EndpointResolver {
+    enum Answer: Sendable {
+        case open(ResolvedEndpoint?)
+        case refused
+        case none
+    }
+
     static func resolve(
         endpoint: NWEndpoint,
         timeout: TimeInterval
     ) async -> ResolvedEndpoint? {
-        guard !Task.isCancelled else { return nil }
+        guard case .open(let resolved) = await answer(endpoint: endpoint, timeout: timeout) else { return nil }
+        return resolved
+    }
+
+    static func answer(endpoint: NWEndpoint, timeout: TimeInterval) async -> Answer {
+        guard !Task.isCancelled else { return .none }
         let connection = NWConnection(to: endpoint, using: .tcp)
-        let gate = AdapterCallbackGate<ResolvedEndpoint?>()
+        let gate = AdapterCallbackGate<Answer>()
         defer {
             connection.stateUpdateHandler = nil
             connection.cancel()
         }
-        return try? await gate.wait {
+        let answer = try? await gate.wait {
             gate.fail(after: timeout, with: TVControlError.unreachable)
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
-                    gate.succeed(resolvedEndpoint(for: connection, fallback: endpoint))
-                case .failed, .cancelled:
-                    gate.succeed(nil)
-                case .waiting(.posix(.ECONNREFUSED)):
+                    gate.succeed(.open(resolvedEndpoint(for: connection, fallback: endpoint)))
+                case .waiting(.posix(.ECONNREFUSED)), .failed(.posix(.ECONNREFUSED)):
                     // The device answered that the port is closed. Other
                     // waits (such as the Local Network prompt) can still clear.
-                    gate.succeed(nil)
+                    gate.succeed(.refused)
+                case .failed, .cancelled:
+                    gate.succeed(.none)
                 default:
                     break
                 }
             }
             connection.start(queue: resolveQueue)
         }
+        return answer ?? .none
     }
 
     private static let resolveQueue = DispatchQueue(label: "orbit.discovery.resolve")

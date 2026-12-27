@@ -1038,7 +1038,7 @@ struct RemoteView: View {
                     }
                     .buttonStyle(StatusBarButtonStyle(isProminent: true))
                 } else {
-                    Button("Retry") {
+                    Button("Reconnect") {
                         Haptics.shared.play(.key)
                         appModel.connectFromUserAction()
                     }
@@ -1332,6 +1332,7 @@ struct TVPairingSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var code = ""
+    @State private var codeLength: Int?
     @State private var isSubmitting = false
     @State private var submitTask: Task<Void, Never>?
     @State private var errorMessage: String?
@@ -1344,12 +1345,14 @@ struct TVPairingSheet: View {
     var body: some View {
         NavigationStack {
             Group {
-                switch appModel.pairingRequirement {
-                case .pin(let length, _):
-                    codeScreen(length: length ?? 6)
-                case .confirmation, .none:
+                if let shownCodeLength {
+                    codeScreen(length: shownCodeLength)
+                } else {
                     approveScreen
                 }
+            }
+            .onChange(of: shownCodeLength, initial: true) { _, length in
+                codeLength = length
             }
             .animation(OrbitMotion.fade, value: errorMessage)
             .navigationBarTitleDisplayMode(.inline)
@@ -1368,6 +1371,16 @@ struct TVPairingSheet: View {
         .presentationDetents([.large])
         .interactiveDismissDisabled(isSubmitting)
         .onDisappear { submitTask?.cancel() }
+    }
+
+    /// Pairing ends before the sheet has closed, so the code screen stays
+    /// until it's gone instead of turning into the approval screen.
+    private var shownCodeLength: Int? {
+        switch appModel.pairingRequirement {
+        case .pin(let length, _): length ?? 6
+        case .confirmation: nil
+        case .none: codeLength
+        }
     }
 
     private var usesDigitsOnly: Bool {
@@ -1578,7 +1591,8 @@ private struct PairingCodeField: View {
         }
         .accessibilityHidden(true)
         .overlay {
-            TextField("Pairing code", text: $code)
+            // A placeholder would show through the empty boxes.
+            TextField("", text: $code)
                 .textFieldStyle(.plain)
                 .textInputAutocapitalization(.characters)
                 .autocorrectionDisabled()
@@ -1587,6 +1601,7 @@ private struct PairingCodeField: View {
                 .tint(.clear)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
+                .accessibilityLabel("Pairing code")
                 .accessibilityHint("\(length) characters, shown on your TV")
         }
         .onChange(of: code) { _, newValue in

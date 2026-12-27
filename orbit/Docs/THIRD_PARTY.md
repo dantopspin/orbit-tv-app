@@ -12,7 +12,7 @@ License: MIT
 
 Copyright (c) 2023 Roman Odyshew
 
-Orbit uses this Swift package for Android / Google TV Remote Service v2 wire messages and session state. Orbit owns its surrounding device discovery, product state, certificate creation, pairing UX, persistence and capability routing.
+Orbit uses this Swift package for Android / Google TV Remote Service v2 key codes, key-press messages and app-link messages. Orbit owns the pairing and remote connections (`AndroidTVLink.swift`), whose message formats follow this package, and its surrounding device discovery, product state, certificate creation, pairing UX, persistence and capability routing.
 
 The upstream MIT license is available at:
 https://github.com/odyshewroman/AndroidTVRemoteControl/blob/main/LICENSE.md
