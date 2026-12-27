@@ -364,7 +364,10 @@ jobs:
           -project Orbit.xcodeproj
           -scheme Orbit
           -configuration Release
-          -sdk iphonesimulator
-          -destination 'generic/platform=iOS Simulator'
+          -destination 'generic/platform=iOS'
+          -derivedDataPath "$RUNNER_TEMP/release"
           CODE_SIGNING_ALLOWED=NO
           build
+
+      - name: Check the finished app package
+        run: ./check-package.sh "$RUNNER_TEMP/release/Build/Products/Release-iphoneos/Orbit.app"
