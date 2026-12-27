@@ -1462,7 +1462,12 @@ struct TVPairingSheet: View {
     }
 
     private var usesDigitsOnly: Bool {
-        [.fireTV, .vizio].contains(appModel.currentDevice?.platform ?? .unknown)
+        [.fireTV, .vizio, .lgWebOS].contains(appModel.currentDevice?.platform ?? .unknown)
+    }
+
+    /// LG codes vary in length, so Pair works before every box is filled.
+    private func isComplete(_ code: String, length: Int) -> Bool {
+        appModel.currentDevice?.platform == .lgWebOS ? LGWebOSAdapter.validCode(code) : code.count == length
     }
 
     // MARK: Code
@@ -1505,7 +1510,7 @@ struct TVPairingSheet: View {
                 .buttonStyle(OrbitPrimaryButtonStyle())
                 .disabled(
                     isSubmitting ||
-                    (errorMessage == nil && code.count != length)
+                    (errorMessage == nil && !isComplete(code, length: length))
                 )
             }
         } footer: {}

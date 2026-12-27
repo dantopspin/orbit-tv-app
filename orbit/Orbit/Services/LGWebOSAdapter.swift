@@ -10,6 +10,8 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 
     private let trustDelegate: LocalTVTrust
     private let eventEmitter = TVAdapterEventEmitter()
+    /// Lets tests stand in for the TV without a network.
+    var makeTransport: ((URL) -> JSONWebSocketTransport)?
     private(set) var liveState = TVLiveState()
     private var liveSubscriptionTask: Task<Void, Never>?
     private var activeSubscriptions: [String: LGStateSubscription] = [:]
@@ -22,6 +24,11 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     private var pointerPingTask: Task<Void, Never>?
     private var requestCounter = 0
     private var turnedOffAt: TimeInterval?
+    /// The connection that is showing a code on the TV. The code only works
+    /// on that same connection.
+    private weak var codeTransport: JSONWebSocketTransport?
+
+    static let codeMessage = "Enter the code shown on your LG TV."
 
     /// Called when the TV asks its viewer to allow Orbit. A saved pairing
     /// doesn't rule that out: the TV may have forgotten it.
@@ -69,7 +76,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         configuration.timeoutIntervalForResource = 8
         configuration.waitsForConnectivity = false
 
-        let probe = JSONWebSocketTransport(
+        let probe = makeTransport?(url) ?? JSONWebSocketTransport(
             url: url,
             configuration: configuration,
             delegate: trustDelegate
@@ -143,42 +150,144 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             }
             device = identified
 
-            try await connect(
+            let registered = try await connect(
                 using: "wss",
                 port: Self.securePort
             )
 
             try checkConnection(generation)
-            // Optional metadata and subscriptions must not delay the remote.
-
-            let capabilities: Set<TVCapability> = [
-                .directionalNavigation,
-                .touchpad,
-                .keyboard,
-                .power,
-                .volume,
-                .mute,
-                .inputSelection,
-                .appLaunching,
-                .playback,
-                .channels
-            ]
-
-            device.capabilities = capabilities
-
-            try await connectPointerSocket(generation: generation)
-            try checkConnection(generation)
-            startLiveSubscriptions(generation: generation)
-            trustDelegate.remember(.lgWebOS, deviceID: device.id)
-
-            return TVConnectionInfo(
-                state: .connected,
-                capabilities: capabilities,
-                pairingRequirement: .none
-            )
+            guard registered else {
+                device.capabilities = Self.capabilities
+                return TVConnectionInfo(
+                    state: .connecting,
+                    capabilities: Self.capabilities,
+                    pairingRequirement: .pin(length: Self.longestCode, message: Self.codeMessage)
+                )
+            }
+            return try await finishConnecting(generation: generation)
         } catch {
             if connectionGeneration == generation { await disconnect() }
             throw trustDelegate.refusal(.lgWebOS, deviceID: device.id) ?? error
+        }
+    }
+
+    private static let capabilities: Set<TVCapability> = [
+        .directionalNavigation, .touchpad, .keyboard, .power, .volume, .mute,
+        .inputSelection, .appLaunching, .playback, .channels
+    ]
+
+    /// Optional metadata and subscriptions must not delay the remote.
+    private func finishConnecting(generation: Int) async throws -> TVConnectionInfo {
+        device.capabilities = Self.capabilities
+        try await connectPointerSocket(generation: generation)
+        try checkConnection(generation)
+        startLiveSubscriptions(generation: generation)
+        trustDelegate.remember(.lgWebOS, deviceID: device.id)
+        return TVConnectionInfo(
+            state: .connected,
+            capabilities: Self.capabilities,
+            pairingRequirement: .none
+        )
+    }
+
+    // MARK: Pairing with a code
+
+    /// LG doesn't say how long its codes are, so shorter ones are accepted.
+    static let longestCode = 8
+
+    static func validCode(_ code: String) -> Bool {
+        (3...longestCode).contains(code.utf8.count) && code.utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    /// A used or expired code can't be tried again, so this asks the TV for a
+    /// new one when the old connection is gone.
+    func pairingRequirement() async throws -> TVPairingRequirement {
+        if let codeTransport, codeTransport === transport, codeTransport.isOpen {
+            return .pin(length: Self.longestCode, message: Self.codeMessage)
+        }
+        if transport?.isOpen == true { return .none }
+        let requirement = try await connect().pairingRequirement
+        if case .none = requirement {
+            // Allowed without a code this time. The pairing is saved, so a
+            // normal connection picks it up.
+            await disconnect()
+            throw TVControlError.permissionDenied("Your TV is paired. Close this and tap Reconnect.")
+        }
+        return requirement
+    }
+
+    func pair(using response: TVPairingResponse) async throws {
+        guard case .pin(let code) = response, Self.validCode(code) else {
+            throw TVControlError.rejected(status: nil, message: "Enter the digits shown on your TV.")
+        }
+        guard let transport, transport === codeTransport, transport.isOpen else {
+            throw TVControlError.permissionDenied("The code expired. Tap Try Again for a new one.")
+        }
+        let generation = connectionGeneration
+        codeTransport = nil
+        do {
+            try await submit(code: code, on: transport)
+            try checkConnection(generation)
+            _ = try await finishConnecting(generation: generation)
+        } catch {
+            if connectionGeneration == generation { await disconnect() }
+            throw trustDelegate.refusal(.lgWebOS, deviceID: device.id) ?? error
+        }
+    }
+
+    /// The answer arrives as the reply to the first registration message, and
+    /// a wrong code as an error to either message.
+    private func submit(code: String, on transport: JSONWebSocketTransport) async throws {
+        let id = "orbit_pin"
+        try await transport.sendJSONObject([
+            "type": "request", "id": id, "uri": "ssap://pairing/setPin", "payload": ["pin": code]
+        ], timeout: 5)
+        let deadline = ProcessInfo.processInfo.systemUptime + 15
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            let root: [String: Any]
+            do {
+                root = try decode(try await transport.nextEvent(
+                    timeout: max(0.01, deadline - ProcessInfo.processInfo.systemUptime)
+                ))
+            } catch {
+                if error is CancellationError || Task.isCancelled || self.transport !== transport {
+                    throw CancellationError()
+                }
+                throw TVControlError.permissionDenied("Your TV didn’t accept the code in time. Tap Try Again for a new one.")
+            }
+            try Task.checkCancellation()
+            guard self.transport === transport else { throw CancellationError() }
+            switch LGRegistrationEvent.codeReply(root, requestID: id) {
+            case .registered(let key?):
+                try acceptRegistration(key: key, replacing: nil, on: transport)
+                return
+            case .registered(nil):
+                throw TVControlError.invalidResponse
+            case .denied:
+                throw TVControlError.permissionDenied("That code didn’t match. Tap Try Again for a new one.")
+            case .busy:
+                throw TVControlError.permissionDenied(
+                    "Your TV isn’t accepting new remotes right now. Wait a minute, then tap Try Again."
+                )
+            case .ignore, .prompt, .pin:
+                continue
+            }
+        }
+        throw TVControlError.permissionDenied("Your TV didn’t accept the code in time. Tap Try Again for a new one.")
+    }
+
+    private func acceptRegistration(
+        key: String, replacing saved: String?, on transport: JSONWebSocketTransport
+    ) throws {
+        if key != saved {
+            try PairingCredentialStore.save(
+                LGCredential(clientKey: key), platform: .lgWebOS, deviceID: device.id
+            )
+        }
+        let connectedDeviceID = device.id
+        transport.onEvent = { [weak self, weak transport] data in
+            guard let self, let transport, self.transport === transport else { return }
+            self.routeLiveEvent(data, connectedDeviceID: connectedDeviceID)
         }
     }
 
@@ -190,6 +299,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     func disconnect() async {
         connectionGeneration += 1
         turnedOffAt = nil
+        codeTransport = nil
         liveSubscriptionTask?.cancel()
         liveSubscriptionTask = nil
         activeSubscriptions.removeAll()
@@ -367,10 +477,11 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         )
     }
 
+    /// False when the TV is showing a code that has to be typed in first.
     private func connect(
         using scheme: String,
         port: Int
-    ) async throws {
+    ) async throws -> Bool {
         guard let url = URL(
             string:
                 "\(scheme)://\(TVEndpointAddress.urlHost(device.host)):\(port)"
@@ -391,7 +502,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         let usedStoredClientKey = credential?.clientKey != nil
         trustDelegate.expect(.lgWebOS, deviceID: device.id, hasPairing: usedStoredClientKey)
 
-        let transport = JSONWebSocketTransport(
+        let transport = makeTransport?(url) ?? JSONWebSocketTransport(
             url: url,
             configuration: configuration,
             delegate:
@@ -451,24 +562,15 @@ final class LGWebOSAdapter: NSObject, TVControlling {
                     onApprovalPrompt?()
                 }
             case .pin:
-                // Do not mistake a PIN-only challenge for a successful prompt.
-                throw TVControlError.permissionDenied("This LG TV requests PIN pairing. Orbit currently supports on-TV approval prompts.")
+                codeTransport = transport
+                return false
             case .registered(let clientKey):
                 // Some TVs accept a saved pairing without repeating its key.
                 guard let key = clientKey ?? credential?.clientKey else {
                     throw TVControlError.invalidResponse
                 }
-                if key != credential?.clientKey {
-                    try PairingCredentialStore.save(
-                        LGCredential(clientKey: key), platform: .lgWebOS, deviceID: device.id
-                    )
-                }
-                let connectedDeviceID = device.id
-                transport.onEvent = { [weak self, weak transport] data in
-                    guard let self, let transport, self.transport === transport else { return }
-                    self.routeLiveEvent(data, connectedDeviceID: connectedDeviceID)
-                }
-                return
+                try acceptRegistration(key: key, replacing: credential?.clientKey, on: transport)
+                return true
             case .busy:
                 // Says nothing about the pairing, so a saved one is kept and
                 // tried again. A first pairing waits for the user instead: more
@@ -564,10 +666,8 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             while !Task.isCancelled {
                 do {
                     _ = try await task.receive()
-                } catch is CancellationError {
-                    return
                 } catch {
-                    guard let self,
+                    guard !Task.isCancelled, let self,
                           self.pointerTask === task else {
                         return
                     }
@@ -951,6 +1051,17 @@ enum LGRegistrationEvent: Equatable {
             return .denied(authorizationFailure: message.contains("401") || message.contains("403") || message.contains("unauthorized"))
         default: return .ignore
         }
+    }
+
+    /// Reads replies after a code was sent. An error to the code itself means
+    /// it was wrong.
+    static func codeReply(_ root: [String: Any], requestID: String) -> LGRegistrationEvent {
+        guard root["id"] as? String == requestID else { return parse(root) }
+        let payload = root["payload"] as? [String: Any]
+        if root["type"] as? String == "error" || payload?["returnValue"] as? Bool == false {
+            return .denied(authorizationFailure: true)
+        }
+        return .ignore
     }
 }
 

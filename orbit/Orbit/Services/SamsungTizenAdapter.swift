@@ -13,6 +13,8 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     private let restSession: URLSession
     private let trustDelegate: LocalTVTrust
     private let eventEmitter = TVAdapterEventEmitter()
+    /// Lets tests stand in for the TV without a network.
+    var makeTransport: ((URL) -> JSONWebSocketTransport)?
 
     private var transport: JSONWebSocketTransport?
     private var connectionGeneration = 0
@@ -118,7 +120,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         configuration.timeoutIntervalForResource = 86_400
         configuration.waitsForConnectivity = false
 
-        let transport = JSONWebSocketTransport(
+        let transport = makeTransport?(url) ?? JSONWebSocketTransport(
             url: url,
             configuration: configuration,
             delegate: trustDelegate
@@ -132,44 +134,16 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             }
         }
 
-        transport.onUnexpectedClose = {
-            [weak eventEmitter] error in
-
-            eventEmitter?.yield(
-                .disconnected(
-                    message: error?.localizedDescription
-                )
-            )
+        transport.onUnexpectedClose = { [weak self, weak transport] error in
+            guard let self, let transport, self.transport === transport else { return }
+            self.eventEmitter.yield(.disconnected(message: error?.localizedDescription))
         }
 
         transport.start()
 
-        let data = try await transport.nextEvent(
-            timeout: storedCredential == nil ? 60 : 8
+        let envelope = try await handshake(
+            on: transport, generation: generation, hasPairing: storedCredential != nil
         )
-        try Task.checkCancellation()
-        guard connectionGeneration == generation, self.transport === transport else {
-            throw CancellationError()
-        }
-        let envelope = try parseEnvelope(data)
-
-        guard envelope.event == "ms.channel.connect" else {
-            transport.disconnect()
-            self.transport = nil
-
-            if envelope.event == "ms.channel.unauthorized" {
-                if expectedIdentity == device.id, storedCredential != nil {
-                    PairingCredentialStore.remove(platform: .samsung, deviceID: device.id)
-                }
-                throw TVControlError.permissionDenied(
-                    "Orbit was blocked on your Samsung TV. On the TV, open Settings → General (or General & Privacy) → External Device Manager → Device Connection Manager → Device List, remove Orbit, then tap Reconnect and choose Allow."
-                )
-            }
-
-            throw TVControlError.permissionDenied(
-                "Check your Samsung TV and allow Orbit to connect."
-            )
-        }
 
         if let token = envelope.token,
            !token.isEmpty {
@@ -181,30 +155,15 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         }
 
         let connectedDeviceID = device.id
-
-        transport.onEvent = {
-            [weak eventEmitter] data in
-
-            guard let root = try? JSONSerialization.jsonObject(
-                with: data
-            ) as? [String: Any],
-            let event = root["event"] as? String else {
-                return
-            }
-
-            if event == "ms.channel.unauthorized" {
-                PairingCredentialStore.remove(
-                    platform: .samsung,
-                    deviceID: connectedDeviceID
-                )
-
-                eventEmitter?.yield(
-                    .pairingRevoked(
-                        message:
-                            "Your Samsung TV removed Orbit. Tap Reconnect, then choose Allow on the TV."
-                    )
-                )
-            }
+        transport.onEvent = { [weak self, weak transport] data in
+            // A late message from an old connection must not remove the
+            // pairing of the one in use.
+            guard let self, let transport, self.transport === transport,
+                  Self.eventName(data) == "ms.channel.unauthorized" else { return }
+            PairingCredentialStore.remove(platform: .samsung, deviceID: connectedDeviceID)
+            self.eventEmitter.yield(.pairingRevoked(
+                message: "Your Samsung TV removed Orbit. Tap Reconnect, then choose Allow on the TV."
+            ))
         }
 
         connected = true
@@ -213,6 +172,56 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             capabilities: device.capabilities,
             pairingRequirement: .none
         )
+    }
+
+    /// TVs may send other messages before their answer. Those say nothing
+    /// about permission, so only a clear yes, no or timeout ends the wait.
+    private func handshake(
+        on transport: JSONWebSocketTransport, generation: Int, hasPairing: Bool
+    ) async throws -> SamsungWebSocketEnvelope {
+        let deadline = ProcessInfo.processInfo.systemUptime + (hasPairing ? 8 : 60)
+        while true {
+            let data: Data
+            do {
+                data = try await transport.nextEvent(
+                    timeout: max(0.01, deadline - ProcessInfo.processInfo.systemUptime)
+                )
+            } catch {
+                // The TV is still there, so nobody answered its question.
+                // Asking again by itself would only show it once more.
+                guard !hasPairing, !Task.isCancelled, !(error is CancellationError), transport.isOpen else { throw error }
+                throw Self.notAllowed
+            }
+            try Task.checkCancellation()
+            guard connectionGeneration == generation, self.transport === transport else {
+                throw CancellationError()
+            }
+            switch Self.eventName(data) {
+            case "ms.channel.connect":
+                return try parseEnvelope(data)
+            case "ms.channel.unauthorized":
+                if hasPairing, expectedIdentity == device.id {
+                    PairingCredentialStore.remove(platform: .samsung, deviceID: device.id)
+                }
+                throw TVControlError.permissionDenied(
+                    "Orbit was blocked on your Samsung TV. On the TV, open Settings → General (or General & Privacy) → External Device Manager → Device Connection Manager → Device List, remove Orbit, then tap Reconnect and choose Allow."
+                )
+            case "ms.channel.timeOut":
+                throw Self.notAllowed
+            default:
+                guard ProcessInfo.processInfo.systemUptime < deadline else {
+                    throw hasPairing ? TVControlError.unreachable : Self.notAllowed
+                }
+            }
+        }
+    }
+
+    private static let notAllowed = TVControlError.permissionDenied(
+        "Check your Samsung TV and allow Orbit to connect."
+    )
+
+    static func eventName(_ data: Data) -> String? {
+        (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["event"] as? String
     }
 
     func disconnect() async {
@@ -263,7 +272,10 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             text.utf8
         ).base64EncodedString()
 
-        try await sendJSON([
+        // Both halves go to the same connection, never the second half to a
+        // new one.
+        guard let transport else { throw TVControlError.unreachable }
+        try await transport.sendJSONObject([
             "method": "ms.remote.control",
             "params": [
                 "Cmd": encoded,
@@ -271,12 +283,9 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
                 "TypeOfRemote": "SendInputString"
             ]
         ])
-
-        try await sendJSON([
+        try await transport.sendJSONObject([
             "method": "ms.remote.control",
-            "params": [
-                "TypeOfRemote": "SendInputEnd"
-            ]
+            "params": ["TypeOfRemote": "SendInputEnd"]
         ])
     }
 
