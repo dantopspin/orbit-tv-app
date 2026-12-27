@@ -129,3 +129,18 @@ callbacks still run nonisolated and read only the immutable logger. Verify
 this removes the previous Swift 6 warning on the pinned compiler; the
 app still uses Swift 5 language mode. See MIGRATION.md for saved-device
 forward compatibility and the non-destructive unreadable-record guard.
+
+## Engine hardening, December 2026
+
+- A connection whose reader stops for any reason Orbit didn't ask for is closed
+  and reported, instead of staying open with nobody listening.
+- Samsung: messages that say nothing about permission no longer end pairing.
+  A message from an old connection can't remove the current pairing. The
+  ownership idea came from the open pull request 16.
+- Taps wait at most 4 seconds behind a slow connection, then are dropped.
+  Releases are never dropped. Shortcuts keep their own time limit.
+- `EngineFaultTests` has pretend TVs that lose connections, answer out of order,
+  refuse codes, change identity at the same address and send garbage. They are
+  in the test target only.
+
+Not covered: real Wi-Fi loss, sleep and wake, and real TVs. These need hardware.

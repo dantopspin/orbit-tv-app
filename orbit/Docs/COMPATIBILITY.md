@@ -67,7 +67,7 @@ Orbit contains an experimental Fire TV interoperability adapter based on communi
 
 ## Out of 1.0 scope
 
-VIDAA and Apple TV are not part of the 1.0 release scope. Vizio, Philips and Vestel ship as Beta, see below.
+VIDAA and Apple TV are not part of the 1.0 release scope. Vizio, Philips, Vestel and older Panasonic TVs ship as Beta, see below.
 
 
 ## Optional LG live state and native holds
@@ -118,11 +118,11 @@ remain required.
 
 ## Beta brands
 
-Vizio, Philips and Vestel (`TVPlatform.isBeta`) are included in Release builds. Orbit marks them "Beta" in the TV list and, before the first connection, says that some buttons may not work and that the basic buttons are free to try. None of them has been tested on a real TV yet, so do not advertise them as supported. Take a brand out of Beta only after it passes on real hardware.
+Vizio, Philips, Vestel and Panasonic (`TVPlatform.isBeta`) are included in Release builds. Orbit marks them "Beta" in the TV list and, before the first connection, says that some buttons may not work and that the basic buttons are free to try. None of them has been tested on a real TV yet, so do not advertise them as supported. Take a brand out of Beta only after it passes on real hardware.
 
 ## Regional expansion — Vizio SmartCast (Beta)
 
-A Swift SmartCast adapter now accepts a manually supplied private IPv4 address or bounded _viziocast._tcp Bonjour candidates, checks HTTPS ports 7345 and 9000, and requires the actual TV settings namespace plus a durable serial identity. Open ports, Cast names and soundbar metadata alone do not qualify. It implements on-screen four-digit PIN authorization, installation-stable device ID, Keychain-scoped token and leaf-certificate fingerprint, and the essential keypress remote. Authentication failure is handled both at HTTP and SmartCast response-envelope level. A changed leaf certificate requires deliberate user intervention rather than sending the previous token. Initial trust is local trust-on-first-use with an on-TV pairing confirmation, not public PKI authentication. No app catalog, discrete inputs, standby state tracking, or hardware-verified automatic discovery is claimed yet. The reconnect scan matches the canonical serial identity before changing an endpoint; token use still requires the saved certificate pin.
+A Swift SmartCast adapter now accepts a manually supplied private IPv4 address or bounded _viziocast._tcp Bonjour candidates, checks HTTPS ports 7345 and 9000, and requires the actual TV settings namespace plus a durable serial identity. Open ports, Cast names and soundbar metadata alone do not qualify. It implements on-screen four-digit PIN authorization, installation-stable device ID, Keychain-scoped token and leaf-certificate fingerprint, and the essential keypress remote. Authentication failure is handled both at HTTP and SmartCast response-envelope level. A changed leaf certificate requires deliberate user intervention rather than sending the previous token. Initial trust is local trust-on-first-use with an on-TV pairing confirmation, not public PKI authentication. Inputs come from the TV's own list and are switched with the number it gives for the current input. No app catalog, standby state tracking, or hardware-verified automatic discovery is claimed yet. The reconnect scan matches the canonical serial identity before changing an endpoint; token use still requires the saved certificate pin.
 
 Release builds cannot enable Roku, Fire TV, VIDAA or unknown devices. Hardware validation on at least a recent and a legacy Vizio TV, TLS certificate behavior and platform policy review are required before Vizio leaves Beta.
 
@@ -141,8 +141,10 @@ The existing Codable Set<TVCapability> is the registry, rather than introducing 
 The LG registration attempt is correlated to its own request ID and has
 one monotonic deadline (eight seconds for a stored key; up to sixty seconds
 if the TV explicitly prompts). Unrelated response IDs do not complete
-pairing or revoke credentials. An explicit PIN-only request is reported as
-unsupported rather than silently treated as a prompt. Prompt rejection and
+pairing or revoke credentials. When the TV
+shows a code instead, the same connection stays open for it: the code is sent
+with `ssap://pairing/setPin` and only a `registered` reply saves a pairing.
+A wrong or expired code needs a new one from the TV. Prompt rejection and
 timeout are recoverable user actions; a matched registration authorization
 failure with a stored token and no new prompt invalidates that token.
 Ordinary endpoint failures, including response envelopes with
@@ -196,3 +198,29 @@ supported until tested on legacy Philips hardware and reviewed for release.
 Synthetic fixture tests exercise the actual HTTP path, optional source
 permission rejection, identity recheck, source allowlist and explicit legacy
 write acknowledgement. They do not simulate a physical TV.
+
+## Panasonic Viera (Beta)
+
+Only older TVs, about 2012 to 2017, that accept a phone remote without
+encryption. Orbit reads `/nrc/ddd.xml` and `/nrc/sdd_0.xml` on port 55000
+without pressing anything, and requires the maker's name, a UUID and
+`X_SendKey`. If the TV lists `X_GetEncryptSessionId`, Orbit says it isn't
+supported: that pairing needs a value extracted from Panasonic's own library,
+which must not be added. Buttons, the Source button, and the TV's own app list
+(when offered) work through `/nrc/control_0`. A press is never sent twice, and
+the TV's identity is checked again after 20 seconds without a check. Plain HTTP
+can't prove a TV's identity. Wake-on-LAN is off. Not tested on a real TV.
+
+## Vestel buttons and apps (Beta)
+
+Channel, playback and Source codes agree in three independent projects. Power
+stays out because its behaviour differs between TVs. Netflix, Prime Video and
+YouTube are listed only when the TV's DIAL service says they are installed.
+Orbit never contacts the ports that run system commands.
+
+## Android TV state (Google TV / Android TV)
+
+Volume, mute and power are read from messages the TV already sends. "Off" is
+only believed from a TV that has also said "on". After its first ping, 16
+seconds of silence ends the connection so Orbit can reconnect. Voice is not
+included: it needs microphone permission and an approved button first.

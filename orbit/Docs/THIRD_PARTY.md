@@ -116,3 +116,30 @@ bedirhanyildirim/philips-titan-os-55pml9019-remote, KaneCheshire/Peasy,
 mgopsill/TestURLProtocol and alpozcan/iOSAgentSkills. Orbit uses an
 independent Foundation URLProtocol test harness and its existing transport,
 not bundled copies of these packages. Sony sources remain reference material only. The Philips v1 adapter independently implements publicly documented system, input key and sources endpoints using Foundation; no vendor manifests, PSKs, keys or certificate material were imported.
+
+## Engine hardening references, December 2026
+
+Protocol facts were checked against these projects. Orbit's Swift code was written
+independently and no package was added.
+
+MIT:
+
+- [jareksedy/WebOSClient](https://github.com/jareksedy/WebOSClient), Copyright (c) 2023 Yaroslav Sedyshev: LG pairing with a code (`ssap://pairing/setPin`).
+- [neoge/vestel_vr_remote](https://github.com/neoge/vestel_vr_remote), Copyright (c) 2025 neoge: Vestel key codes.
+- [Seagey/couch-tv](https://github.com/Seagey/couch-tv), Copyright (c) 2026 Seagey: Vestel key codes and app names, Panasonic cross-check.
+- [bahorn/DIALScan](https://github.com/bahorn/DIALScan), Copyright (c) 2018 B Horn: DIAL app discovery.
+- [florianholzapfel/panasonic-viera](https://github.com/florianholzapfel/panasonic-viera), Copyright (c) 2016 Florian Holzapfel: Panasonic requests and key names for TVs without encryption.
+
+Vizio inputs use raman325/vizaio, credited above. The MIT notice printed above
+applies to each of these projects with its own copyright line.
+
+Apache-2.0:
+
+- [tronikos/androidtvremote2](https://github.com/tronikos/androidtvremote2): Android TV power and volume messages.
+- [AntonioMeireles/homebridge-vieramatic](https://github.com/AntonioMeireles/homebridge-vieramatic): Panasonic app list format.
+- [hyttysmyrkky/node-red-contrib-vestel-tv](https://github.com/hyttysmyrkky/node-red-contrib-vestel-tv): Vestel key codes.
+
+Shopify/toxiproxy (MIT) and apple/swift-protobuf (Apache-2.0) were considered and
+not used: the faulty TVs are small test classes, and Orbit reads only a few message
+fields. Panasonic's encrypted pairing was left out because it needs a value taken
+from Panasonic's own library.
