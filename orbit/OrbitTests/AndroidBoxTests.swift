@@ -68,6 +68,10 @@ final class FakeAndroidBox {
         connections.last.map { send([0x42, 0x02, 0x08, value], on: $0) }
     }
 
+    func say(_ body: [UInt8]) {
+        connections.last.map { send(body, on: $0) }
+    }
+
     /// Opens a text field on the box, the way Android TV announces one.
     func openTextField(app: UInt8, field number: UInt8) {
         let body = field([0x0a], [0x08, app]) + field([0x12], [0x08, number])
@@ -263,11 +267,12 @@ final class AndroidBoxTests: XCTestCase {
         try await box.start()
     }
 
-    private func makeAdapter(id: String = "box", expecting: String? = nil) -> AndroidTVAdapter {
+    private func makeAdapter(id: String = "box", expecting: String? = nil, silence: TimeInterval = 16) -> AndroidTVAdapter {
         let adapter = AndroidTVAdapter(
             device: TVDevice(id: id, name: "Box", platform: .androidTV, host: "127.0.0.1"),
             expectedIdentity: expecting,
-            ports: AndroidTVPorts(remote: box.remotePort, pairing: box.pairingPort)
+            ports: AndroidTVPorts(remote: box.remotePort, pairing: box.pairingPort),
+            silence: silence
         )
         adapters.append(adapter)
         return adapter
@@ -393,6 +398,59 @@ final class AndroidBoxTests: XCTestCase {
             return
         }
         XCTFail("The loss was never reported")
+    }
+
+    /// Wi-Fi can vanish without a goodbye. Pings that stop are the only sign.
+    func testSilenceAfterPingsIsALostConnection() async throws {
+        try await start { $0.isPaired = true }
+        let adapter = makeAdapter(silence: 0.4)
+        _ = try await adapter.connect()
+        // Without pings, silence means nothing.
+        try await Task.sleep(nanoseconds: 700_000_000)
+        try await adapter.send(.up)
+        try await eventually("The box never saw the button") { box.keysPressed == 1 }
+
+        let events = adapter.events
+        box.ping(1)
+        for await event in events {
+            guard case .disconnected = event else { continue }
+            return
+        }
+        XCTFail("The loss was never reported")
+    }
+
+    // MARK: What the box reports
+
+    func testVolumeMuteAndPowerAreReported() async throws {
+        try await start { $0.isPaired = true }
+        let adapter = makeAdapter()
+        _ = try await adapter.connect()
+        try await eventually("No volume") { adapter.liveState.volume == 10 }
+        XCTAssertEqual(adapter.liveState.muted, false)
+        XCTAssertEqual(adapter.liveState.powerState, .connected)
+
+        box.say([0x92, 0x03, 0x04, 0x30, 0x64, 0x40, 0x01])
+        try await eventually("Zero and muted") { adapter.liveState.volume == 0 && adapter.liveState.muted == true }
+        box.say([0xc2, 0x02, 0x00])
+        try await eventually("Never went off") { adapter.liveState.powerState == .off }
+        box.say([0xc2, 0x02, 0x02, 0x08, 0x01])
+        try await eventually("Never came back") { adapter.liveState.powerState == .connected }
+
+        await adapter.disconnect()
+        XCTAssertEqual(adapter.liveState, TVLiveState())
+    }
+
+    /// Some boxes never say that they are on. They must not be called off.
+    func testABoxThatOnlyEverSaysOffIsNotBelieved() async throws {
+        try await start { $0.isPaired = true; $0.reportsPower = false; $0.reportsVolume = false }
+        let adapter = makeAdapter()
+        _ = try await adapter.connect()
+        box.say([0xc2, 0x02, 0x00])
+        box.say([0x92, 0x03, 0x02, 0x38, 0x05])
+        box.ping(1)
+        try await eventually("No answer") { box.pongs == 1 }
+        XCTAssertNil(adapter.liveState.powerState)
+        XCTAssertNil(adapter.liveState.volume, "Without a highest level there is no volume")
     }
 
     // MARK: Typing and apps

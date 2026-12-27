@@ -719,6 +719,8 @@ protocol TVControlling: AnyObject {
     func disconnect() async
 
     func pairingRequirement() async throws -> TVPairingRequirement
+    /// What the TV has reported by itself so far. Empty when it reports nothing.
+    var liveState: TVLiveState { get }
     func pair(using response: TVPairingResponse) async throws
 
     func send(_ command: RemoteCommand) async throws
@@ -741,6 +743,8 @@ extension TVControlling {
             continuation.finish()
         }
     }
+    var liveState: TVLiveState { TVLiveState() }
+
 
     func disconnect() async {}
 
@@ -2279,8 +2283,8 @@ final class RemoteCommandQueue {
         coalescing: Bool,
         _ operation: @escaping @MainActor () async -> Void
     ) -> Bool {
-        // Only long-press repeat ticks are coalesced. Normal taps are never
-        // dropped, even when a slow TV has work queued ahead of them.
+        // Only long-press repeat ticks are coalesced. Normal taps are kept,
+        // unless a slow TV leaves them waiting past their time.
         if coalescing,
            pendingCoalescedCommands.contains(
                command
@@ -2298,11 +2302,22 @@ final class RemoteCommandQueue {
         let currentGeneration = generation
 
         let id = UUID()
+    private let now: () -> TimeInterval
         let next = Task { @MainActor [weak self] in
+    /// A press the TV gets much later does something nobody asked for by then.
+    static let longestWait: TimeInterval = 4
+
+    init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.now = now
+    }
+
+    /// Drops the press if it is still waiting after `expiresAfter`. Releases
+    /// of held buttons never expire.
             if let previous {
                 await previous.value
             }
 
+        expiresAfter: TimeInterval? = nil,
             guard let self else { return }
 
             defer {
@@ -2322,6 +2337,7 @@ final class RemoteCommandQueue {
                 return
             }
 
+        let deadline = expiresAfter.map { now() + $0 }
             await operation()
         }
 
@@ -2347,6 +2363,7 @@ final class RemoteCommandQueue {
             }
 
             guard !Task.isCancelled,
+            if let deadline, self.now() > deadline { return }
                   self.generation == currentGeneration else {
                 return .failure(CancellationError())
             }
@@ -3664,7 +3681,9 @@ final class AppModel {
             guard nativeHoldGestures.removeValue(forKey: token) == command,
                   let adapter else { return }
             let epoch = sessionEpoch
-            commandQueue.enqueue(command: command, coalescing: false) { [weak self, adapter] in
+            commandQueue.enqueue(
+                command: command, coalescing: false, expiresAfter: RemoteCommandQueue.longestWait
+            ) { [weak self, adapter] in
                 guard let self, self.ownsSession(adapter, epoch: epoch) else { return }
                 // Release isn't gated by connectionState, because the TV
                 // could have received Press immediately before a drop.
@@ -3688,7 +3707,8 @@ final class AppModel {
     @discardableResult
     func send(
         _ command: RemoteCommand,
-        isRepeat: Bool = false
+        isRepeat: Bool = false,
+        expires: Bool = true
     ) -> Bool {
         guard isForeground else { return false }
 
@@ -3710,7 +3730,8 @@ final class AppModel {
 
         let accepted = commandQueue.enqueue(
             command: command,
-            coalescing: isRepeat
+            coalescing: isRepeat,
+            expiresAfter: expires ? RemoteCommandQueue.longestWait : nil
         ) { [weak self, adapter] in
             guard let self,
                   self.ownsSession(adapter, epoch: epoch) else {
@@ -3805,7 +3826,7 @@ final class AppModel {
               currentDevice?.id == device.id else { return false }
         switch action {
         case .press(let command, let times):
-            for _ in 0..<(command == .power ? 1 : min(max(times, 1), 20)) { send(command) }
+            for _ in 0..<(command == .power ? 1 : min(max(times, 1), 20)) { send(command, expires: false) }
         case .open(let app):
             guard await launch(app) else { throw TVShortcutError.refused(lastControlError ?? "The TV didn’t open that app.") }
         case .select(let input):
@@ -4065,10 +4086,8 @@ final class AppModel {
         if let addresses = adapter.device.macAddresses {
             deviceStore.updateVerifiedMACAddresses(deviceID: deviceID, platform: adapter.device.platform, addresses: addresses)
         }
-        if let lg = adapter as? LGWebOSAdapter {
-            liveTVState = lg.liveState
-            if let powerState = lg.liveState.powerState { connectionState = powerState }
-        }
+        liveTVState = adapter.liveState
+        if let powerState = liveTVState.powerState { connectionState = powerState }
 
         eventTask = Task { @MainActor [weak self, adapter] in
             for await event in stream {
