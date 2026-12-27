@@ -336,6 +336,15 @@ final class InterruptionTests: XCTestCase {
 
     // MARK: Speed
 
+    /// Looks all the time, so it measures finely. Gives up after 5 seconds.
+    private func soon(_ condition: () -> Bool) async {
+        let end = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            guard ContinuousClock.now < end else { return XCTFail("Took far too long") }
+            await Task.yield()
+        }
+    }
+
     /// Orbit's own part of the wait, against a TV that answers at once.
     /// Limits are about a hundred times what a MacBook Air M4 measured (0.06 and 1 ms),
     /// so a busy test machine passes and a real slowdown doesn't.
@@ -349,12 +358,12 @@ final class InterruptionTests: XCTestCase {
         let press = await clock.measure {
             for count in 1...200 {
                 model.send(count.isMultiple(of: 2) ? .up : .down)
-                while tv.log.count < count + 1 { await Task.yield() }
+                await soon { tv.log.count > count }
             }
         } / 200
         let change = await clock.measure {
             model.activate(second)
-            while tvs.last?.device.id != second.id || model.connectionState != .connected { await Task.yield() }
+            await soon { tvs.last?.device.id == second.id && model.connectionState == .connected }
         }
         print("BASELINE press \(press), change of TV \(change)")
         XCTAssertLessThan(press, .milliseconds(5))

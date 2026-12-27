@@ -49,6 +49,8 @@ All of this was tested with pretend TVs only. No real TV has confirmed it.
 - Pro ends when the subscription does, even while Orbit stays open. It lasts
   through Apple's payment grace period, and only Apple's verified transactions
   decide (`ProAccess`).
+- The Free TV connects without waiting for the App Store. Other TVs wait until
+  Pro is confirmed.
 - A held button stops after 30 seconds at the latest, never repeats on another
   TV, and gets a few seconds to let go when the user leaves Orbit.
 - Orbit says that Local Network is off only when iOS says so.

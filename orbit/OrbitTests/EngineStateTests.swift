@@ -323,7 +323,8 @@ final class EngineModelTests: XCTestCase {
         model.deviceStore.addOrUpdate(device)
         model.connect()
         await eventually("Never connected") { self.model.connectionState != .connecting && !self.tvs.isEmpty }
-        return tvs.last!
+        // A crash here would restart the whole app for the next test.
+        return tvs.last ?? PretendTV(device)
     }
 
     func testASentPressDoesNotTurnAStandbyTVOn() async {
