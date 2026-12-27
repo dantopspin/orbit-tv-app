@@ -23,7 +23,7 @@ struct RootView: View {
         .background(Color.orbitBackground.ignoresSafeArea())
         .task {
             if onboardingCompleted, appModel.currentDevice != nil {
-                appModel.connectFromLaunch()
+                appModel.connect()
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -43,87 +43,50 @@ struct RootView: View {
     }
 }
 
-
-private struct NoTVHomeView: View {
+/// Shown while there is no TV and setup was put off with Later.
+struct NoTVHomeView: View {
     @State private var showDiscovery = false
     @State private var showSettings = false
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 22) {
-                Spacer()
+            OrbitScreen(fillsHeight: true) {
+                Spacer(minLength: 0)
 
-                ZStack {
-                    Circle()
-                        .fill(Color.orbitSurface)
-                        .orbitShadow(.hero)
-
-                    OrbitMark(size: 82)
-                }
-                .frame(
-                    width: 132,
-                    height: 132
+                OrbitHero(
+                    title: "No TV Yet",
+                    message: "Set it up when you’re near your TV."
                 )
 
-                VStack(spacing: 8) {
-                    Text("No TV connected")
-                        .font(.title2.bold())
-
-                    Text(
-                        "Set up when you’re near your TV. Orbit supports Samsung Tizen, LG webOS, and Google TV / Android TV on the same Wi-Fi."
+                VStack(alignment: .leading, spacing: OrbitLayout.isSmallPhone ? 12 : 20) {
+                    OrbitFact(
+                        symbol: .icon("tv"),
+                        title: "Works with",
+                        detail: "Samsung, LG, Google TV, Android TV",
+                        fillsWidth: false
                     )
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 28)
+                    OrbitFact(
+                        symbol: .icon("wifi"),
+                        title: "Same Wi-Fi",
+                        detail: "For both your iPhone and your TV",
+                        fillsWidth: false
+                    )
                 }
 
+                Spacer(minLength: 0)
+            } footer: {
                 Button("Set Up My TV") {
                     showDiscovery = true
                 }
                 .buttonStyle(OrbitPrimaryButtonStyle())
-                .padding(.horizontal, 28)
-
-                Button("Settings") {
-                    showSettings = true
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .frame(minHeight: OrbitDesign.minimumTouchTarget)
-
-                Spacer()
             }
-            .padding(.vertical, 24)
-            .navigationTitle("Orbit")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(
-                    placement: .topBarTrailing
-                ) {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .font(.headline)
-                            .frame(
-                                width: 40,
-                                height: 40
-                            )
-                            .background(
-                                Circle()
-                                    .fill(
-                                        Color.orbitSurface
-                                    )
-                            )
-                        .orbitShadow(.control)
-                    }
-                    .buttonStyle(
-                        OrbitPressStyle(
-                            cornerRadius: 20
-                        )
-                    )
-                    .foregroundStyle(.primary)
-                    .accessibilityLabel("Settings")
+                OrbitBarItem(placement: .topBarTrailing) {
+                    showSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .accessibilityLabel("Settings")
                 }
             }
             .sheet(isPresented: $showDiscovery) {
@@ -133,6 +96,5 @@ private struct NoTVHomeView: View {
                 SettingsView()
             }
         }
-        .background(Color.orbitBackground.ignoresSafeArea())
     }
 }

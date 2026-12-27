@@ -11,310 +11,602 @@ struct SettingsView: View {
     @AppStorage(AppSettings.Keys.darkMode) private var darkMode = false
 
     @State private var showPremium = false
+    @State private var showYearly = false
     @State private var showManageSubscriptions = false
+    /// Kept here, so an older price-loading error never shows up as if
+    /// restoring had failed.
+    @State private var restoreError: String?
+
+    private var purchases: PurchaseManager { appModel.purchases }
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Toggle("Haptic Feedback", isOn: $hapticsEnabled)
-                    Toggle("Keep Screen Awake", isOn: $keepScreenAwake)
-                    Toggle("Dark Mode", isOn: $darkMode)
-                } footer: {
-                    Text(
-                        "When Dark Mode is off, Orbit follows your iPhone appearance."
-                    )
-                }
+            OrbitPage {
+                SettingsPlanCard(
+                    purchases: purchases,
+                    onSeePro: { showPremium = true },
+                    onSeeYearly: { showYearly = true },
+                    onManage: { showManageSubscriptions = true }
+                )
 
-                Section("Remote") {
-                    if appModel.purchases.isPremium {
-                        NavigationLink {
-                            CustomRemoteView()
-                        } label: {
-                            Label(
-                                "Customize Remote",
-                                systemImage:
-                                    "slider.horizontal.3"
-                            )
-                        }
-                    } else {
-                        Button {
-                            showPremium = true
-                        } label: {
-                            Label(
-                                "Customize Remote",
-                                systemImage:
-                                    "slider.horizontal.3"
-                            )
-                        }
-                    }
-                }
+                underPlan
 
-                Section {
-                    HStack {
-                        Text("Current plan")
-                        Spacer()
-                        Text(currentPlanLabel)
-                            .foregroundStyle(.secondary)
-                    }
+                preferences
 
-                    if appModel.purchases.isPremium {
-                        Button {
-                            showManageSubscriptions = true
-                        } label: {
-                            Label(
-                                "Manage Subscription",
-                                systemImage:
-                                    "calendar.badge.clock"
-                            )
-                        }
-                    } else {
-                        Button {
-                            showPremium = true
-                        } label: {
-                            Label(
-                                "View Orbit Pro",
-                                systemImage: "sparkles"
-                            )
-                        }
-                    }
+                about
+                    .padding(.top, 12)
 
-                    Button("Restore Purchases") {
-                        Task {
-                            await appModel.purchases.restore()
-
-                            if appModel.purchases.isPremium {
-                                appModel.resumePendingProSelection()
-                                dismiss()
-                            }
-                        }
-                    }
-                    .disabled(appModel.purchases.isPurchasing)
-
-                    if let error = appModel.purchases.errorMessage {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                } header: {
-                    HStack(spacing: 8) {
-                        Text("Orbit Pro")
-
-                        if appModel.purchases.isPremium {
-                            Label(
-                                "Orbit Pro active",
-                                systemImage: "checkmark"
-                            )
-                            .labelStyle(.titleAndIcon)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Color.orbitSuccess)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule()
-                                    .fill(Color.orbitSuccess.opacity(0.12))
-                            )
-                        }
-                    }
-                } footer: {
-                    if appModel.purchases.hasLifetime
-                        && appModel.purchases.hasActiveSubscription {
-                        Text(
-                            "You have Orbit Pro Lifetime and an active subscription. Apple doesn’t cancel the subscription automatically — cancel it in Settings → Apple Account → Subscriptions to stop future charges."
-                        )
-                    } else {
-                        Text(
-                            "Manage your plan, billing, and renewal in the App Store."
-                        )
-                    }
-                }
-
-                Section("Support & Legal") {
-                    NavigationLink {
-                        SupportView()
-                    } label: {
-                        Label(
-                            "Support",
-                            systemImage:
-                                "lifepreserver"
-                        )
-                    }
-
-                    NavigationLink {
-                        FAQView()
-                    } label: {
-                        Label(
-                            "FAQ",
-                            systemImage:
-                                "questionmark.circle"
-                        )
-                    }
-
-                    NavigationLink {
-                        PrivacyPolicyView()
-                    } label: {
-                        Label(
-                            "Privacy Policy",
-                            systemImage:
-                                "hand.raised"
-                        )
-                    }
-
-                    NavigationLink {
-                        TermsOfServiceView()
-                    } label: {
-                        Label(
-                            "Terms of Service",
-                            systemImage:
-                                "doc.text"
-                        )
-                    }
-
-                    NavigationLink {
-                        AcknowledgementsView()
-                    } label: {
-                        Label(
-                            "Acknowledgements",
-                            systemImage:
-                                "shippingbox"
-                        )
-                    }
-                }
-
-                Section {
-                    HStack {
-                        Text("Version")
-                        Spacer()
-                        Text(appVersion)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                Text("Orbit \(AppVersion.text)")
+                    .font(.footnote)
+                    .foregroundStyle(Color.orbitSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 12)
             }
-            .scrollContentBackground(.hidden)
-            .background(Color.orbitBackground)
             .navigationTitle("Settings")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") {
-                        dismiss()
-                    }
+                OrbitBarItem(placement: .topBarLeading) {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .accessibilityLabel("Close")
                 }
             }
             .sheet(isPresented: $showPremium) {
                 PremiumView()
             }
-            .manageSubscriptionsSheet(
-                isPresented:
-                    $showManageSubscriptions
+            .sheet(isPresented: $showYearly) {
+                PremiumView(hideWeekly: true)
+            }
+            .manageSubscriptionsSheet(isPresented: $showManageSubscriptions)
+            .task(id: showManageSubscriptions) {
+                // Also after Apple's sheet closes: it may have canceled.
+                guard !showManageSubscriptions else { return }
+                await purchases.refreshEntitlements()
+            }
+        }
+        .tint(.primary)
+    }
+
+    // MARK: Plan
+
+    @ViewBuilder
+    private var underPlan: some View {
+        if !purchases.isPremium {
+            Button("Restore Purchases", action: restore)
+                .buttonStyle(QuietButtonStyle())
+                .disabled(purchases.isPurchasing)
+
+            if let restoreError {
+                OrbitErrorText(restoreError, font: .footnote)
+                    .padding(.top, -8)
+                    .padding(.bottom, 12)
+            }
+        } else if purchases.isInWeeklyTrial {
+            Button("Manage Subscription") {
+                showManageSubscriptions = true
+            }
+            .buttonStyle(QuietButtonStyle())
+        } else {
+            Color.clear.frame(height: 12)
+        }
+    }
+
+    private func restore() {
+        restoreError = nil
+
+        Task {
+            await purchases.restore()
+
+            if purchases.isPremium {
+                appModel.resumePendingProSelection()
+                dismiss()
+            } else if let error = purchases.errorMessage {
+                restoreError = error
+                UIAccessibility.post(notification: .announcement, argument: error)
+            }
+        }
+    }
+
+    // MARK: Groups
+
+    private var preferences: some View {
+        OrbitGroup {
+            customizeRow
+
+            OrbitRowDivider()
+
+            OrbitToggleRow(
+                icon: "iphone.radiowaves.left.and.right",
+                title: "Haptic Feedback",
+                detail: "A small tap when you press",
+                isOn: $hapticsEnabled
+            )
+
+            OrbitRowDivider()
+
+            OrbitToggleRow(
+                icon: "sun.max",
+                title: "Keep Screen Awake",
+                detail: "While the remote is open",
+                isOn: $keepScreenAwake
+            )
+
+            OrbitRowDivider()
+
+            OrbitToggleRow(
+                icon: "moon",
+                title: "Dark Mode",
+                detail: "When off, follows your iPhone",
+                isOn: $darkMode
             )
         }
     }
 
-    private var currentPlanLabel: String {
-        guard appModel.purchases.isPremium else {
-            return "Free"
-        }
+    @ViewBuilder
+    private var customizeRow: some View {
+        let isPremium = purchases.isPremium
+        let row = OrbitRow(
+            icon: "slider.horizontal.3",
+            title: "Customize Remote",
+            detail: "Pick which keys show",
+            isPro: !isPremium
+        )
 
-        switch appModel.purchases.activeProductID {
-        case PurchaseManager.monthlyID:
-            return "Monthly"
-        case PurchaseManager.weeklyID:
-            return "Weekly"
-        case PurchaseManager.yearlyID:
-            return "Yearly"
-        case PurchaseManager.lifetimeID:
-            return "Orbit Pro · Lifetime"
-        default:
-            return "Pro"
+        if isPremium {
+            NavigationLink {
+                CustomRemoteView()
+            } label: {
+                row
+            }
+            .buttonStyle(OrbitRowButtonStyle())
+        } else {
+            Button {
+                showPremium = true
+            } label: {
+                row
+            }
+            .buttonStyle(OrbitRowButtonStyle())
         }
     }
 
-    private var appVersion: String {
-        let version = Bundle.main.object(
-            forInfoDictionaryKey: "CFBundleShortVersionString"
-        ) as? String ?? "—"
+    private var about: some View {
+        OrbitGroup {
+            link("Help", icon: "questionmark.circle") { HelpView() }
+            OrbitRowDivider()
+            link("Privacy Policy", icon: "hand.raised") { PrivacyPolicyView() }
+            OrbitRowDivider()
+            link("Terms of Service", icon: "doc.text") { TermsOfServiceView() }
+            OrbitRowDivider()
+            link("Acknowledgements", icon: "shippingbox") { AcknowledgementsView() }
+        }
+    }
 
-        let build = Bundle.main.object(
-            forInfoDictionaryKey: "CFBundleVersion"
-        ) as? String ?? "—"
+    private func link<Destination: View>(
+        _ title: String,
+        icon: String,
+        @ViewBuilder destination: () -> Destination
+    ) -> some View {
+        NavigationLink(destination: destination) {
+            OrbitRow(icon: icon, title: title)
+        }
+        .buttonStyle(OrbitRowButtonStyle())
+    }
+}
 
+/// Which plan this is, and the one thing to do about it.
+private struct SettingsPlanCard: View {
+    let purchases: PurchaseManager
+    let onSeePro: () -> Void
+    let onSeeYearly: () -> Void
+    let onManage: () -> Void
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 14) {
+                OrbitMark(size: 26)
+                    .frame(width: 48, height: 48)
+                    .background(Circle().fill(Color.orbitBadge))
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.title3.bold())
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.orbitSecondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityElement(children: .combine)
+
+            if purchases.paysBesidesLifetime {
+                Text("You still have a subscription that renews. Buying Lifetime didn’t cancel it.")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.orbitError)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            action
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(Color.orbitSurface)
+        )
+    }
+
+    @ViewBuilder
+    private var action: some View {
+        if !purchases.isPremium {
+            Button("See Orbit Pro", action: onSeePro)
+                .buttonStyle(OrbitPrimaryButtonStyle(height: 48))
+        } else if purchases.paysBesidesLifetime {
+            Button("Cancel Old Subscription", action: onManage)
+                .buttonStyle(OrbitPrimaryButtonStyle(height: 48))
+        } else if purchases.isInWeeklyTrial {
+            Button("See Yearly", action: onSeeYearly)
+                .buttonStyle(OrbitPrimaryButtonStyle(height: 48))
+        } else if !purchases.hasLifetime {
+            Button("Manage Subscription", action: onManage)
+                .buttonStyle(OrbitSecondaryButtonStyle(height: 48))
+        }
+    }
+
+    private var title: String {
+        guard purchases.isPremium else { return "Orbit Free" }
+
+        return switch purchases.activeProductID {
+        case PurchaseManager.weeklyID: "Orbit Pro Weekly"
+        case PurchaseManager.monthlyID: "Orbit Pro Monthly"
+        case PurchaseManager.yearlyID: "Orbit Pro Yearly"
+        case PurchaseManager.lifetimeID: "Orbit Pro Lifetime"
+        default: "Orbit Pro"
+        }
+    }
+
+    private var detail: String {
+        guard purchases.isPremium else { return "One TV and the basic buttons" }
+
+        if purchases.isInWeeklyTrial, let end = purchases.trialEndDate {
+            let day = end.formatted(.dateTime.month(.abbreviated).day())
+            return "Free until \(day)"
+        }
+
+        return switch purchases.activeProductID {
+        case PurchaseManager.weeklyID: "Billed every week by Apple"
+        case PurchaseManager.monthlyID: "Billed every month by Apple"
+        case PurchaseManager.yearlyID: "Billed once a year by Apple"
+        case PurchaseManager.lifetimeID:
+            purchases.paysBesidesLifetime
+                ? "Yours for good"
+                : "Yours for good, nothing to renew"
+        default: "Every feature is on"
+        }
+    }
+}
+
+/// A gray text button for the less common action.
+private struct QuietButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color.orbitSecondary)
+            .opacity(configuration.isPressed || !isEnabled ? 0.5 : 1)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+    }
+}
+
+private enum AppVersion {
+    static var text: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "—"
+        let build = info?["CFBundleVersion"] as? String ?? "—"
         return "\(version) (\(build))"
     }
 }
 
-private struct SupportView: View {
+// MARK: - Customize Remote
+
+private struct CustomRemoteView: View {
     @Environment(AppModel.self) private var appModel
 
-    private let issueURL = URL(
-        string:
-            "https://github.com/dantopspin/orbit-tv-app/issues/new?title=Orbit%20support%20request"
-    )!
+    private var store: RemoteCustomizationStore { appModel.customization }
 
     var body: some View {
-        Form {
-            Section {
-                Link(destination: issueURL) {
-                    Label(
-                        "Contact Support",
-                        systemImage:
-                            "message"
-                    )
-                }
+        OrbitScreen(spacing: 0) {
+            OrbitGroupTitle("Open with")
 
-                ShareLink(
-                    item: diagnosticReport,
-                    subject:
-                        Text("Orbit diagnostics")
-                ) {
-                    Label(
-                        "Share Diagnostics",
-                        systemImage:
-                            "square.and.arrow.up"
+            RemoteModeBar(
+                mode: store.preferences.defaultMode,
+                isSwipeLocked: false
+            ) { mode in
+                guard mode != store.preferences.defaultMode else { return }
+                store.setDefaultMode(mode)
+                Haptics.shared.play(.selection)
+            }
+
+            OrbitGroupTitle("Show on the remote")
+
+            OrbitGroup {
+                OrbitToggleRow(
+                    icon: "rectangle.portrait.and.arrow.right",
+                    title: "Input",
+                    detail: "HDMI and other sources",
+                    isOn: Binding(
+                        get: { store.preferences.showInput },
+                        set: { store.setShowInput($0) }
                     )
-                }
-            } footer: {
-                Text(
-                    "Support requests currently open Orbit’s public issue tracker. Don’t include personal information, pairing codes, or TV network addresses."
+                )
+
+                OrbitRowDivider()
+
+                OrbitToggleRow(
+                    icon: "playpause",
+                    title: "Playback",
+                    detail: "Play, pause and rewind",
+                    isOn: Binding(
+                        get: { store.preferences.showPlayback },
+                        set: { store.setShowPlayback($0) }
+                    )
+                )
+
+                OrbitRowDivider()
+
+                OrbitToggleRow(
+                    icon: "keyboard",
+                    title: "Keyboard",
+                    detail: "Type on your iPhone",
+                    isOn: Binding(
+                        get: { store.preferences.showKeyboard },
+                        set: { store.setShowKeyboard($0) }
+                    )
+                )
+
+                OrbitRowDivider()
+
+                OrbitToggleRow(
+                    icon: "square.grid.2x2",
+                    title: "Apps",
+                    detail: "Open your TV’s apps",
+                    isOn: Binding(
+                        get: { store.preferences.showApps },
+                        set: { store.setShowApps($0) }
+                    )
                 )
             }
 
-            Section("Diagnostic Report") {
-                Text(diagnosticReport)
-                    .font(.footnote.monospaced())
-                    .textSelection(.enabled)
-            }
-
-            Section {
-                Text(
-                    "The report intentionally excludes TV IP addresses, device IDs, pairing tokens, PINs, and text typed through the remote."
-                )
+            Text("Arrows, Home, Back and volume always stay.")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.orbitSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+        } footer: {
+            Button("Reset to Default") {
+                store.reset()
+                Haptics.shared.play(.key)
             }
+            .buttonStyle(OrbitSecondaryButtonStyle())
         }
-        .scrollContentBackground(.hidden)
-        .background(Color.orbitBackground)
-        .navigationTitle("Support")
+        .navigationTitle("Customize Remote")
         .navigationBarTitleDisplayMode(.inline)
     }
+}
 
-    private var diagnosticReport: String {
-        let version =
-            Bundle.main.object(
-                forInfoDictionaryKey:
-                    "CFBundleShortVersionString"
-            ) as? String ?? "—"
+// MARK: - Help
 
-        let build =
-            Bundle.main.object(
-                forInfoDictionaryKey:
-                    "CFBundleVersion"
-            ) as? String ?? "—"
+enum OrbitSupport {
+    static let email = "3762663087@qq.com"
 
+    static var mailURL: URL {
+        var parts = URLComponents()
+        parts.scheme = "mailto"
+        parts.path = email
+        parts.queryItems = [URLQueryItem(name: "subject", value: "Orbit support")]
+        return parts.url!
+    }
+}
+
+private struct HelpView: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.openURL) private var openURL
+
+    @State private var openQuestion: String? = HelpQuestion.all.first?.title
+    @State private var showNoMailApp = false
+
+    var body: some View {
+        OrbitPage {
+            OrbitGroup {
+                ForEach(HelpQuestion.all) { question in
+                    if question.id != HelpQuestion.all.first?.id {
+                        OrbitRowDivider(leading: 18)
+                    }
+
+                    HelpQuestionRow(
+                        question: question,
+                        isOpen: openQuestion == question.id
+                    ) {
+                        withAnimation(OrbitMotion.fade) {
+                            openQuestion = openQuestion == question.id
+                                ? nil
+                                : question.id
+                        }
+                    }
+                }
+            }
+
+            OrbitGroupTitle("Still stuck?")
+
+            OrbitGroup {
+                Button {
+                    openURL(OrbitSupport.mailURL) { accepted in
+                        showNoMailApp = !accepted
+                    }
+                } label: {
+                    OrbitRow(
+                        icon: "envelope",
+                        title: "Report a Problem",
+                        detail: OrbitSupport.email
+                    )
+                }
+                .buttonStyle(OrbitRowButtonStyle())
+
+                OrbitRowDivider()
+
+                ShareLink(
+                    item: DiagnosticReport.text(for: appModel),
+                    subject: Text("Orbit diagnostics")
+                ) {
+                    OrbitRow(
+                        icon: "square.and.arrow.up",
+                        title: "Share Diagnostics",
+                        detail: "No addresses, codes or typed text"
+                    )
+                }
+                .buttonStyle(OrbitRowButtonStyle())
+
+                OrbitRowDivider()
+
+                NavigationLink {
+                    DiagnosticReportView()
+                } label: {
+                    OrbitRow(
+                        icon: "eye",
+                        title: "See the Report",
+                        detail: "Exactly what gets shared"
+                    )
+                }
+                .buttonStyle(OrbitRowButtonStyle())
+            }
+        }
+        .navigationTitle("Help")
+        .alert("No email app is set up", isPresented: $showNoMailApp) {
+            Button("Copy Address") {
+                UIPasteboard.general.string = OrbitSupport.email
+            }
+            Button("Close", role: .cancel) {}
+        } message: {
+            Text("Write to \(OrbitSupport.email) from any email account.")
+        }
+    }
+}
+
+private struct HelpQuestion: Identifiable {
+    let title: String
+    let answer: String
+
+    var id: String { title }
+
+    static let all = [
+        HelpQuestion(
+            title: "Orbit can’t find my TV",
+            answer: "Turn the TV on and check it uses the same Wi-Fi as your iPhone. Then tap Scan Again, or Enter IP Address."
+        ),
+        HelpQuestion(
+            title: "I didn’t allow Local Network",
+            answer: "Open iPhone Settings → Orbit → Local Network and turn it on. Come back to Orbit and it searches again by itself."
+        ),
+        HelpQuestion(
+            title: "I tapped Deny on a Samsung",
+            answer: "On the TV, open Settings → General (or General & Privacy) → External Device Manager → Device Connection Manager → Device List and remove Orbit. Then return to Orbit, tap Reconnect, and choose Allow on the TV."
+        ),
+        HelpQuestion(
+            title: "Orbit can’t turn my TV on",
+            answer: "Some TVs can’t be reached while they are off. Turn the TV on with its own remote or power button. Orbit reconnects when the TV is available."
+        ),
+        HelpQuestion(
+            title: "Where is my TV’s address?",
+            answer: "Samsung: Settings → Connection or General → Network → Network Status → IP Settings.\n\nLG: Settings → Network → Wi-Fi Connection → your Wi-Fi network.\n\nGoogle TV: Settings → Network & Internet → your Wi-Fi network.\n\nMenu names can vary by model."
+        ),
+        HelpQuestion(
+            title: "How does Orbit connect?",
+            answer: "Orbit controls your TV over your own Wi-Fi, so your iPhone and TV need to be on the same network. You don’t need an account."
+        )
+    ]
+}
+
+private struct HelpQuestionRow: View {
+    let question: HelpQuestion
+    let isOpen: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button(action: onTap) {
+                HStack(spacing: 12) {
+                    Text(question.title)
+                        .font(.body.weight(.medium))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(Color.orbitSecondary)
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(.primary)
+                .padding(.vertical, 8)
+                .padding(.horizontal, 18)
+                .frame(minHeight: 52)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(OrbitRowButtonStyle())
+            .accessibilityValue(isOpen ? "Open" : "Closed")
+
+            if isOpen {
+                Text(question.answer)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.orbitSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 14)
+                    .transition(.opacity)
+            }
+        }
+    }
+}
+
+private struct DiagnosticReportView: View {
+    @Environment(AppModel.self) private var appModel
+
+    var body: some View {
+        OrbitPage {
+            OrbitGroup {
+                Text(DiagnosticReport.text(for: appModel))
+                    .font(.footnote.monospaced())
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(18)
+            }
+
+            Text("Left out on purpose: TV addresses, device IDs, pairing codes, PINs, and anything you type on the remote.")
+                .font(.footnote)
+                .foregroundStyle(Color.orbitSecondary)
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+        }
+        .navigationTitle("Report")
+    }
+}
+
+@MainActor
+private enum DiagnosticReport {
+    static func text(for appModel: AppModel) -> String {
         let platform =
             appModel.currentDevice?
                 .platform.displayName
             ?? "No TV selected"
+
+        // Without a TV the state still reads "Connecting…".
+        let connection = appModel.currentDevice == nil
+            ? "None"
+            : appModel.connectionState.label
 
         let capabilities =
             appModel.currentCapabilities
@@ -341,200 +633,102 @@ private struct SupportView: View {
         }
 
         return """
-        Orbit \(version) (\(build))
+        Orbit \(AppVersion.text)
         iOS \(UIDevice.current.systemVersion)
         TV platform: \(platform)
-        Connection: \(appModel.connectionState.label)
+        Connection: \(connection)
         Plan: \(plan)
         Capabilities: \(capabilities.isEmpty ? "none reported" : capabilities)
         """
     }
 }
 
-private struct CustomRemoteView: View {
-    @Environment(AppModel.self) private var appModel
+/// The locked feature that opened the paywall. It leads the screen.
+enum ProFeature {
+    case swipe, keyboard, apps
 
-    var body: some View {
-        Form {
-            Section("Default Control") {
-                Picker(
-                    "Open with",
-                    selection: Binding(
-                        get: { appModel.customization.preferences.defaultMode },
-                        set: { appModel.customization.setDefaultMode($0) }
-                    )
-                ) {
-                    ForEach(RemoteControlMode.allCases, id: \.self) { mode in
-                        Text(mode.title).tag(mode)
-                    }
-                }
-            }
-
-            Section("Visible Controls") {
-                Toggle(
-                    "Input",
-                    isOn: Binding(
-                        get: { appModel.customization.preferences.showInput },
-                        set: { appModel.customization.setShowInput($0) }
-                    )
-                )
-
-                Toggle(
-                    "Playback",
-                    isOn: Binding(
-                        get: { appModel.customization.preferences.showPlayback },
-                        set: { appModel.customization.setShowPlayback($0) }
-                    )
-                )
-
-                Toggle(
-                    "Keyboard",
-                    isOn: Binding(
-                        get: { appModel.customization.preferences.showKeyboard },
-                        set: { appModel.customization.setShowKeyboard($0) }
-                    )
-                )
-
-                Toggle(
-                    "Apps",
-                    isOn: Binding(
-                        get: { appModel.customization.preferences.showApps },
-                        set: { appModel.customization.setShowApps($0) }
-                    )
-                )
-            }
-
-            Section {
-                Button("Reset to Default") {
-                    appModel.customization.reset()
-                }
-            } footer: {
-                Text("Core navigation, Home, Back and volume controls remain available when the connected TV supports them.")
-            }
+    var title: String {
+        switch self {
+        case .swipe: "Swipe to control"
+        case .keyboard: "Type on your iPhone"
+        case .apps: "Open your TV’s apps"
         }
-        .scrollContentBackground(.hidden)
-        .background(Color.orbitBackground)
-        .navigationTitle("Customize Remote")
-        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    var systemImage: String {
+        switch self {
+        case .swipe: "arrow.left.and.right"
+        case .keyboard: "keyboard"
+        case .apps: "square.grid.2x2"
+        }
     }
 }
 
-private struct FAQView: View {
-    var body: some View {
-        List {
-            Section("How does Orbit connect?") {
-                Text("Orbit controls supported TVs over your local Wi-Fi network. Your iPhone and TV need to be on the same local network for normal control.")
-            }
+/// The words around prices. Every amount comes from the App Store.
+enum PaywallText {
+    /// How much less a year of Yearly costs than 52 weeks of Weekly,
+    /// rounded down so the claim is never too big.
+    static func percentSaved(yearly: Decimal, weekly: Decimal) -> Int? {
+        guard yearly > 0, weekly > 0 else { return nil }
 
-            Section("Do I need an account?") {
-                Text("No. Orbit does not require an Orbit account.")
-            }
-
-            Section("Why can’t Orbit find my TV?") {
-                Text(
-                    "Make sure the TV is powered on and using the same Wi-Fi as your iPhone. If it still doesn’t appear, scan again or use Enter TV Address."
-                )
-            }
-
-            Section("Where do I find my TV address?") {
-                Text(
-                    "Samsung: Settings → Connection or General → Network → Network Status → IP Settings.\n\nLG: Settings → Network → Wi-Fi Connection → your Wi-Fi network.\n\nGoogle TV: Settings → Network & Internet → your Wi-Fi network.\n\nMenu names can vary by model."
-                )
-            }
-
-            Section("I pressed Deny on my Samsung TV") {
-                Text(
-                    "On the TV, open Settings → General (or General & Privacy) → External Device Manager → Device Connection Manager → Device List, remove Orbit, then return to Orbit, tap Reconnect, and choose Allow."
-                )
-            }
-
-            Section("Why can’t Orbit turn my TV on?") {
-                Text(
-                    "If Orbit can’t reach a TV that is off, turn it on with the TV’s own remote or power button. Orbit will reconnect automatically when the TV becomes available."
-                )
-            }
-
-            Section("I denied Local Network access") {
-                Text(
-                    "Open iPhone Settings → Orbit → Local Network and turn it on. Return to Orbit and it will search again automatically."
-                )
-            }
-        }
-        .scrollContentBackground(.hidden)
-        .background(Color.orbitBackground)
-        .navigationTitle("FAQ")
+        let saved = (1 - yearly / (weekly * 52)) * 100
+        let percent = Int(NSDecimalNumber(decimal: saved).doubleValue)
+        return percent > 0 ? percent : nil
     }
-}
 
-private struct PaywallLayout {
-    let availableHeight: CGFloat
-    let constrained: Bool
-    let fillsAvailableHeight: Bool
+    static func trialEnding(
+        _ end: Date?,
+        now: Date = .now,
+        calendar: Calendar = .current
+    ) -> String {
+        guard let end, end > now else {
+            return "Your free trial is ending."
+        }
 
-    private var progress: CGFloat {
-        guard !constrained else { return 0 }
+        let days = calendar.dateComponents(
+            [.day],
+            from: calendar.startOfDay(for: now),
+            to: calendar.startOfDay(for: end)
+        ).day ?? 0
 
-        return min(
-            max(
-                (availableHeight - 560) / 280,
-                0
-            ),
-            1
+        switch days {
+        case ...0: return "Your free trial ends today."
+        case 1: return "Your free trial ends tomorrow."
+        default: return "Your free trial ends in \(days) days."
+        }
+    }
+
+    static func duration(_ period: Product.SubscriptionPeriod) -> String {
+        // Apple reports a 7-day trial as one week, so count both in days.
+        let (value, unit): (Int, String) = switch period.unit {
+        case .day: (period.value, "day")
+        case .week: (period.value * 7, "day")
+        case .month: (period.value, "month")
+        case .year: (period.value, "year")
+        @unknown default: (period.value, "day")
+        }
+
+        return "\(value) \(unit)\(value == 1 ? "" : "s")"
+    }
+
+    static func end(
+        of period: Product.SubscriptionPeriod,
+        from start: Date = .now
+    ) -> Date? {
+        let component: Calendar.Component = switch period.unit {
+        case .day: .day
+        case .week: .weekOfYear
+        case .month: .month
+        case .year: .year
+        @unknown default: .day
+        }
+
+        return Calendar.current.date(
+            byAdding: component,
+            value: period.value,
+            to: start
         )
     }
-
-    var horizontalPadding: CGFloat {
-        constrained ? 16 : 18 + (4 * progress)
-    }
-
-    var verticalPadding: CGFloat {
-        constrained ? 8 : 10 + (2 * progress)
-    }
-
-    var sectionMinimumGap: CGFloat {
-        constrained ? 8 : 12 + (6 * progress)
-    }
-
-    var minorMinimumGap: CGFloat {
-        constrained ? 6 : 9 + (4 * progress)
-    }
-
-    var headerSpacing: CGFloat {
-        constrained ? 4 : 6 + (3 * progress)
-    }
-
-    var markSize: CGFloat {
-        constrained ? 32 : 40 + (6 * progress)
-    }
-
-    var featureSpacing: CGFloat {
-        constrained ? 7 : 10 + (5 * progress)
-    }
-
-    var planSpacing: CGFloat {
-        constrained ? 8 : 10 + (4 * progress)
-    }
-
-    var purchaseSpacing: CGFloat {
-        constrained ? 6 : 8 + (5 * progress)
-    }
-
-    var footerSpacing: CGFloat {
-        constrained ? 3 : 4 + (4 * progress)
-    }
-
-    var footerGap: CGFloat {
-        constrained ? 14 : 18 + (12 * progress)
-    }
-
-    var planVerticalPadding: CGFloat {
-        constrained ? 9 : 12 + (2 * progress)
-    }
-
-    var ctaHeight: CGFloat {
-        constrained ? 46 : 48 + (4 * progress)
-    }
-
 }
 
 struct PremiumView: View {
@@ -542,10 +736,8 @@ struct PremiumView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    /// Names the Pro feature that led here, e.g.
-    /// "Type with your iPhone keyboard". When nil the paywall shows its
-    /// general headline.
-    var featureHeadline: String?
+    /// The locked feature that led here, or nil for the general screen.
+    var feature: ProFeature?
 
     /// Set from the trial banner's "Switch to Yearly" button: hides the
     /// weekly row so the choice is Yearly (preselected) or Lifetime —
@@ -553,75 +745,68 @@ struct PremiumView: View {
     var hideWeekly = false
 
     @State private var selectedID = PurchaseManager.yearlyID
-    @State private var weeklyTrialEligible = false
+    @State private var weeklyTrial: Product.SubscriptionPeriod?
     @State private var showReplaceConfirmation = false
     @State private var showLifetimeCelebration = false
     @State private var showUpgradeConfirmation = false
 
+    private var purchases: PurchaseManager { appModel.purchases }
+    private var isSmall: Bool { OrbitLayout.isSmallPhone }
+
+    /// The TV a Free user tried to add, when that is why they are here.
+    private var secondTVName: String? {
+        guard feature == nil, !hideWeekly, !purchases.isPremium else {
+            return nil
+        }
+        return appModel.pendingProCandidateName
+    }
+
+    private var planIDs: [String] {
+        PurchaseManager.paywallPlanIDs.filter { id in
+            if hideWeekly, id == PurchaseManager.weeklyID { return false }
+            // Once prices are in, a plan the App Store left out is hidden.
+            return purchases.products.isEmpty || purchases.product(id: id) != nil
+        }
+    }
+
+    private var currentID: String {
+        planIDs.contains(selectedID) ? selectedID : planIDs.first ?? selectedID
+    }
+
+    private var isWaitingForApproval: Bool {
+        purchases.pendingProductID == currentID
+    }
+
     var body: some View {
         NavigationStack {
-            Group {
-                if dynamicTypeSize.isAccessibilitySize {
-                    ScrollView {
-                        paywallContent(
-                            layout: PaywallLayout(
-                                availableHeight: 0,
-                                constrained: true,
-                                fillsAvailableHeight: false
-                            )
-                        )
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                } else {
-                    GeometryReader { proxy in
-                        ViewThatFits(in: .vertical) {
-                            paywallContent(
-                                layout: PaywallLayout(
-                                    availableHeight:
-                                        proxy.size.height,
-                                    constrained: false,
-                                    fillsAvailableHeight: true
-                                )
-                            )
+            let gap: CGFloat = isSmall ? 8 : 16
 
-                            paywallContent(
-                                layout: PaywallLayout(
-                                    availableHeight:
-                                        proxy.size.height,
-                                    constrained: true,
-                                    fillsAvailableHeight: true
-                                )
-                            )
-                        }
-                        .frame(
-                            width: proxy.size.width,
-                            height: proxy.size.height,
-                            alignment: .center
-                        )
-                    }
+            OrbitScreen(spacing: 0, fillsHeight: true) {
+                hero
+                Spacer(minLength: gap)
+                featureList
+                Spacer(minLength: gap)
+
+                if purchases.products.isEmpty, purchases.productsUnavailable {
+                    pricesUnavailable
+                    Spacer(minLength: gap)
+                } else {
+                    planList
                 }
+            } footer: {
+                footer
             }
-            .background(Color.orbitBackground)
-            .toolbar {
-                ToolbarItem(
-                    placement: .cancellationAction
-                ) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                    }
-                    .accessibilityLabel("Close")
-                }
+            .overlay(alignment: .topLeading) {
+                closeButton
             }
+            .toolbar(.hidden, for: .navigationBar)
             .confirmationDialog(
                 "Replace your current Free TV?",
                 isPresented: $showReplaceConfirmation,
                 titleVisibility: .visible
             ) {
                 Button("Replace TV", role: .destructive) {
-                    if appModel
-                        .replaceFreeTVWithPendingCandidate() {
+                    if appModel.replaceFreeTVWithPendingCandidate() {
                         dismiss()
                     }
                 }
@@ -633,13 +818,17 @@ struct PremiumView: View {
                 )
             }
             .task {
-                await appModel.purchases.refreshForForeground()
+                // An old failure is not about this visit.
+                purchases.errorMessage = nil
+
+                if let pending = purchases.pendingProductID {
+                    selectedID = pending
+                }
+
+                await purchases.refreshForForeground()
             }
-            .task(id: selectedID) {
-                await updateWeeklyTrialEligibility()
-            }
-            .onDisappear {
-                appModel.clearPendingProSelection()
+            .task(id: purchases.products.map(\.id)) {
+                await updateWeeklyTrial()
             }
             .sheet(isPresented: $showLifetimeCelebration) {
                 LifetimeCelebrationView {
@@ -648,7 +837,7 @@ struct PremiumView: View {
                 }
             }
             .alert(
-                "You're on Orbit Pro Yearly",
+                "You’re on Orbit Pro Yearly",
                 isPresented: $showUpgradeConfirmation
             ) {
                 Button("Done") {
@@ -656,883 +845,559 @@ struct PremiumView: View {
                     dismiss()
                 }
             } message: {
-                Text(
-                    "Your upgrade was applied immediately. Apple refunds the unused part of your weekly plan, prorated."
-                )
+                Text("Yearly started today and replaced Weekly.")
             }
         }
+        // On the stack, not the screen: opening Terms must not forget
+        // the TV this purchase is for.
+        .onDisappear {
+            appModel.clearPendingProSelection()
+        }
     }
 
-    @ViewBuilder
-    private func paywallContent(
-        layout: PaywallLayout
-    ) -> some View {
-        VStack(spacing: 0) {
-            paywallHeader(layout: layout)
+    // MARK: Header
 
-            sectionSpace(layout)
+    private var closeButton: some View {
+        Button {
+            dismiss()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(Color.orbitSurface))
+                .contentShape(Circle())
+        }
+        .buttonStyle(OrbitPressStyle(cornerRadius: 22))
+        .accessibilityLabel("Close")
+        .padding(.leading, OrbitLayout.margin)
+        .padding(.top, isSmall ? 12 : 16)
+    }
 
-            if let context =
-                appModel.proGateContextMessage {
-                proGateContext(
-                    context,
-                    layout: layout
-                )
+    private var hero: some View {
+        let badgeSize: CGFloat = isSmall ? 44 : 56
 
-                sectionSpace(layout)
+        return VStack(spacing: isSmall ? 6 : 12) {
+            if let heroImage {
+                OrbitBadge(symbol: .icon(heroImage), size: badgeSize)
+            } else {
+                OrbitMark(size: isSmall ? 36 : badgeSize)
+                    .accessibilityHidden(true)
             }
 
-            premiumBenefits(layout: layout)
-
-            sectionSpace(layout)
-
-            plansSection(layout: layout)
-
-            minorSpace(layout)
-
-            purchaseButton(layout: layout)
-
-            minorSpace(layout)
-
-            purchaseMeta(layout: layout)
-
-            footerSpace(layout)
-
-            paywallFooter(layout: layout)
-        }
-        .frame(
-            maxWidth: .infinity,
-            maxHeight:
-                layout.fillsAvailableHeight
-                ? .infinity
-                : nil,
-            alignment: .top
-        )
-        .padding(
-            .horizontal,
-            layout.horizontalPadding
-        )
-        .padding(
-            .vertical,
-            layout.verticalPadding
-        )
-    }
-
-    @ViewBuilder
-    private func sectionSpace(
-        _ layout: PaywallLayout
-    ) -> some View {
-        if layout.fillsAvailableHeight {
-            Spacer(
-                minLength:
-                    layout.sectionMinimumGap
-            )
-        } else {
-            Color.clear
-                .frame(
-                    height:
-                        layout.sectionMinimumGap
-                )
-                .accessibilityHidden(true)
-        }
-    }
-
-    @ViewBuilder
-    private func minorSpace(
-        _ layout: PaywallLayout
-    ) -> some View {
-        if layout.fillsAvailableHeight {
-            Spacer(
-                minLength:
-                    layout.minorMinimumGap
-            )
-        } else {
-            Color.clear
-                .frame(
-                    height:
-                        layout.minorMinimumGap
-                )
-                .accessibilityHidden(true)
-        }
-    }
-
-    /// The quiet zone between the purchase decision and the legal
-    /// footer. It takes all leftover height, so the reassurance line
-    /// stays with the CTA and the legal block anchors to the bottom.
-    @ViewBuilder
-    private func footerSpace(
-        _ layout: PaywallLayout
-    ) -> some View {
-        if layout.fillsAvailableHeight {
-            Spacer(minLength: layout.footerGap)
-                .layoutPriority(1)
-        } else {
-            Color.clear
-                .frame(height: layout.footerGap)
-                .accessibilityHidden(true)
-        }
-    }
-
-    @ViewBuilder
-    private func paywallHeader(
-        layout: PaywallLayout
-    ) -> some View {
-        VStack(spacing: layout.headerSpacing) {
-            OrbitMark(size: layout.markSize)
-                .padding(
-                    .bottom,
-                    layout.constrained ? 2 : 4
-                )
-
-            Text("Orbit Pro")
-                .font(
-                    layout.constrained
-                    ? .caption.weight(.semibold)
-                    : .subheadline.weight(.semibold)
-                )
-                .foregroundStyle(.secondary)
-
-            Text(featureHeadline ?? "Get the full remote.")
-                .font(
-                    layout.constrained
-                    ? .title3.bold()
-                    : .title2.bold()
-                )
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .minimumScaleFactor(0.88)
-
-            Text(
-                "More TVs, custom controls, favorite shortcuts."
-            )
-            .font(
-                layout.constrained
-                ? .caption
-                : .subheadline
-            )
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .lineLimit(1)
-            .minimumScaleFactor(0.88)
-        }
-    }
-
-    @ViewBuilder
-    private func proGateContext(
-        _ context: String,
-        layout: PaywallLayout
-    ) -> some View {
-        VStack(
-            spacing:
-                layout.constrained ? 4 : 7
-        ) {
-            Text(context)
-                .font(
-                    layout.constrained
-                    ? .caption2
-                    : .caption
-                )
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-
-            if appModel
-                .canReplaceFreeTVWithPendingCandidate {
-                Button("Replace My Current TV") {
-                    showReplaceConfirmation = true
-                }
-                .font(
-                    .caption.weight(.semibold)
-                )
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-        }
-        .padding(
-            layout.constrained ? 7 : 10
-        )
-        .frame(maxWidth: .infinity)
-        .orbitRaisedPanel(
-            cornerRadius:
-                layout.constrained ? 12 : 15,
-            elevation: .subtlePanel
-        )
-    }
-
-    @ViewBuilder
-    private func premiumBenefits(
-        layout: PaywallLayout
-    ) -> some View {
-        VStack(
-            alignment: .leading,
-            spacing: 0
-        ) {
-            PremiumFeature(
-                icon: "keyboard",
-                title: "Touchpad & keyboard",
-                compact: layout.constrained
-            )
-            .padding(.vertical, layout.featureSpacing / 2)
-
-            Divider()
-                .background(Color.orbitSeparator)
-                .padding(.leading, layout.constrained ? 40 : 46)
-
-            PremiumFeature(
-                icon: "square.grid.2x2",
-                title: "All your apps & inputs",
-                compact: layout.constrained
-            )
-            .padding(.vertical, layout.featureSpacing / 2)
-
-            Divider()
-                .background(Color.orbitSeparator)
-                .padding(.leading, layout.constrained ? 40 : 46)
-
-            PremiumFeature(
-                icon: "tv.and.mediabox",
-                title: "Every TV in the house",
-                compact: layout.constrained
-            )
-            .padding(.vertical, layout.featureSpacing / 2)
-
-            Divider()
-                .background(Color.orbitSeparator)
-                .padding(.leading, layout.constrained ? 40 : 46)
-
-            PremiumFeature(
-                icon: "slider.horizontal.3",
-                title: "Your own layout",
-                compact: layout.constrained
-            )
-            .padding(.vertical, layout.featureSpacing / 2)
-        }
-        .frame(
-            maxWidth: .infinity,
-            alignment: .leading
-        )
-        .padding(
-            layout.constrained ? 11 : 14
-        )
-        .orbitRaisedPanel(
-            cornerRadius:
-                layout.constrained ? 14 : 18,
-            elevation: .subtlePanel
-        )
-    }
-
-    @ViewBuilder
-    private func plansSection(
-        layout: PaywallLayout
-    ) -> some View {
-        VStack(
-            spacing: layout.planSpacing
-        ) {
-            planRow(
-                id: PurchaseManager.yearlyID,
-                layout: layout
-            )
-
-            if hideWeekly,
-               let yearly = appModel.purchases.product(
-                    id: PurchaseManager.yearlyID
-               ),
-               let weekly = appModel.purchases.product(
-                    id: PurchaseManager.weeklyID
-               ),
-               weekly.price > 0 {
-                Text(
-                    Self.yearlySwitchNote(
-                        yearly: yearly,
-                        weekly: weekly
-                    )
-                )
-                .font(
-                    layout.constrained
-                    ? .caption2
-                    : .caption
-                )
-                .foregroundStyle(.secondary)
-                .frame(
-                    maxWidth: .infinity,
-                    alignment: .leading
-                )
-                .padding(
-                    .horizontal,
-                    layout.constrained ? 13 : 16
-                )
-                .padding(.top, 3)
-            }
-
-            if !hideWeekly {
-                planRow(
-                    id: PurchaseManager.weeklyID,
-                    layout: layout
-                )
-            }
-
-            planRow(
-                id: PurchaseManager.lifetimeID,
-                layout: layout
-            )
-
-            trialEndNote(layout: layout)
-        }
-    }
-
-    /// Shows exactly when the selected weekly free trial ends and how
-    /// many days remain before the first charge.
-    @ViewBuilder
-    private func trialEndNote(
-        layout: PaywallLayout
-    ) -> some View {
-        if selectedID == PurchaseManager.weeklyID,
-           weeklyTrialEligible,
-           let product = appModel.purchases.product(
-                id: PurchaseManager.weeklyID
-           ),
-           let line = Self.trialEndLine(product) {
-            Text(line)
-                .font(
-                    layout.constrained
-                    ? .caption2
-                    : .caption
-                )
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity)
-                .padding(.top, layout.constrained ? 3 : 5)
-        }
-    }
-
-    @ViewBuilder
-    private func purchaseButton(
-        layout: PaywallLayout
-    ) -> some View {
-        Button(
-            selectedID == PurchaseManager.weeklyID
-                && weeklyTrialEligible
-            ? "Start free trial"
-            : "Continue"
-        ) {
-            guard let product =
-                    appModel.purchases.product(
-                        id: selectedID
-                    ) else {
-                return
-            }
-
-            Task {
-                if await appModel.purchases.purchase(
-                    product
-                ) {
-                    if selectedID == PurchaseManager.lifetimeID {
-                        // Celebrate the one-time purchase; the sheet's
-                        // done button resumes and dismisses.
-                        showLifetimeCelebration = true
-                    } else if hideWeekly {
-                        // Banner upgrade path: confirm the immediate
-                        // switch before closing.
-                        showUpgradeConfirmation = true
-                    } else {
-                        appModel
-                            .resumePendingProSelection()
-                        dismiss()
-                    }
-                }
-            }
-        }
-        .buttonStyle(
-            OrbitPrimaryButtonStyle(
-                height: layout.ctaHeight
-            )
-        )
-        .disabled(
-            appModel.purchases.product(
-                id: selectedID
-            ) == nil ||
-            appModel.purchases.isPurchasing
-        )
-        .overlay {
-            if appModel.purchases.isPurchasing {
-                ProgressView()
-                    .tint(
-                        Color(
-                            uiColor: .systemBackground
-                        )
-                    )
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func purchaseMeta(
-        layout: PaywallLayout
-    ) -> some View {
-        VStack(
-            spacing:
-                layout.footerSpacing
-        ) {
-            Text(
-                selectedID == PurchaseManager.lifetimeID
-                    ? "One-time purchase • No subscription, no renewal"
-                    : "Cancel anytime • Managed through Apple"
-            )
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-
-            purchaseStatus(
-                compact: layout.constrained
-            )
-        }
-    }
-
-    @ViewBuilder
-    private func paywallFooter(
-        layout: PaywallLayout
-    ) -> some View {
-        VStack(
-            spacing: layout.footerSpacing
-        ) {
-            Button("Restore Purchases") {
-                Task {
-                    await appModel.purchases.restore()
-
-                    if appModel.purchases.isPremium {
-                        appModel
-                            .resumePendingProSelection()
-                        dismiss()
-                    }
-                }
-            }
-            .disabled(
-                appModel.purchases.isPurchasing
-            )
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(.secondary)
-            .frame(minHeight: OrbitDesign.minimumTouchTarget)
-            .contentShape(Rectangle())
-
-            Text(
-                selectedID == PurchaseManager.lifetimeID
-                    ? "Charged to your Apple ID once. Orbit Pro stays unlocked forever on this Apple Account."
-                    : "Charged to your Apple ID. Renews automatically unless canceled at least 24 hours before renewal. Manage in App Store Subscriptions."
-            )
-            .font(.caption2)
-            .foregroundStyle(.tertiary)
-            .multilineTextAlignment(.center)
-            .lineLimit(3)
-
-            HStack(spacing: 20) {
-                NavigationLink {
-                    TermsOfServiceView()
-                } label: {
-                    Text("Terms")
-                        .frame(minHeight: OrbitDesign.minimumTouchTarget)
-                        .contentShape(Rectangle())
-                }
-
-                NavigationLink {
-                    PrivacyPolicyView()
-                } label: {
-                    Text("Privacy")
-                        .frame(minHeight: OrbitDesign.minimumTouchTarget)
-                        .contentShape(Rectangle())
-                }
-            }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    private func purchaseStatus(
-        compact: Bool
-    ) -> some View {
-        if appModel.purchases.isLoading &&
-            appModel.purchases.products.isEmpty {
-            ProgressView("Loading plans…")
-                .font(.caption)
-        }
-
-        if appModel.purchases.purchasePending {
-            Text(
-                compact
-                ? "Purchase pending Apple approval."
-                : "Purchase pending approval. Orbit Pro will activate automatically when Apple completes it."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .lineLimit(compact ? 1 : 2)
-        }
-
-        if let error =
-            appModel.purchases.errorMessage {
             VStack(spacing: 4) {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(compact ? 2 : 3)
+                Text(heroTitle)
+                    .font(isSmall ? .title.bold() : .largeTitle.bold())
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .minimumScaleFactor(0.7)
+                    .accessibilityAddTraits(.isHeader)
 
-                if appModel.purchases.products.isEmpty,
-                   !appModel.purchases.isLoading {
-                    Button("Try Loading Prices Again") {
-                        Task {
-                            await appModel
-                                .purchases.refresh()
+                Text(heroMessage)
+                    .font(isSmall ? .subheadline : .body)
+                    .foregroundStyle(Color.orbitSecondary)
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, isSmall ? 12 : 16)
+    }
+
+    private var heroImage: String? {
+        if hideWeekly { return nil }
+        return feature?.systemImage ?? (secondTVName == nil ? nil : "tv")
+    }
+
+    private var heroTitle: String {
+        if hideWeekly { return "Keep Orbit Pro" }
+        if let feature { return feature.title }
+        if let secondTVName { return "Add \(secondTVName)" }
+        return "Get the full remote."
+    }
+
+    private var heroMessage: String {
+        if hideWeekly {
+            return PaywallText.trialEnding(purchases.trialEndDate)
+        }
+        if feature != nil { return "Part of Orbit Pro." }
+        if secondTVName != nil { return "Free includes one TV. Pro adds them all." }
+        return "More ways to control every TV."
+    }
+
+    // MARK: Features
+
+    private var featureList: some View {
+        // The trial screen has one plan less, so its list can breathe.
+        let spacing: CGFloat = switch (isSmall, hideWeekly) {
+        case (true, false): 4
+        case (true, true): 10
+        case (false, false): 8
+        case (false, true): 16
+        }
+
+        return VStack(alignment: .leading, spacing: spacing) {
+            ForEach(featureRows) { row in
+                HStack(spacing: 14) {
+                    OrbitBadge(
+                        symbol: .icon(row.icon),
+                        size: isSmall ? 34 : 44
+                    )
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(row.title)
+                            .font(isSmall ? .subheadline.weight(.semibold) : .headline)
+                        if showsFeatureDetails {
+                            Text(row.detail)
+                                .font(.footnote)
+                                .foregroundStyle(Color.orbitSecondary)
                         }
                     }
-                    .font(
-                        .caption.weight(.semibold)
-                    )
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
+                .accessibilityElement(children: .combine)
             }
         }
     }
 
-    private func updateWeeklyTrialEligibility() async {
-        guard selectedID == PurchaseManager.weeklyID,
-              let product = appModel.purchases.product(
-                id: selectedID
-              ) else {
-            weeklyTrialEligible = false
+    /// At the largest regular text sizes the plans need the room. At
+    /// accessibility sizes everything scrolls, so the details return.
+    private var showsFeatureDetails: Bool {
+        dynamicTypeSize < .xxLarge || dynamicTypeSize.isAccessibilitySize
+    }
+
+    private struct FeatureRow: Identifiable {
+        let icon: String
+        let title: String
+        let detail: String
+
+        var id: String { title }
+
+        static let control = FeatureRow(
+            icon: "keyboard",
+            title: "Swipe pad and keyboard",
+            detail: "Search without hunting for letters"
+        )
+        static let apps = FeatureRow(
+            icon: "square.grid.2x2",
+            title: "Your TV’s apps",
+            detail: "Open one in a tap, favorites first"
+        )
+        static let tvs = FeatureRow(
+            icon: "tv",
+            title: "Every TV in the house",
+            detail: "One remote for all of them"
+        )
+        static let layout = FeatureRow(
+            icon: "slider.horizontal.3",
+            title: "Your own remote layout",
+            detail: "Keep the buttons you use, hide the rest"
+        )
+    }
+
+    /// The reason they came is the first row.
+    private var featureRows: [FeatureRow] {
+        if secondTVName != nil { return [.tvs, .control, .apps] }
+        if feature == .apps { return [.apps, .control, .tvs, .layout] }
+        return [.control, .apps, .tvs, .layout]
+    }
+
+    // MARK: Plans
+
+    private var planList: some View {
+        VStack(spacing: 8) {
+            ForEach(planIDs, id: \.self) { id in
+                Button {
+                    guard selectedID != id else { return }
+                    selectedID = id
+                    purchases.errorMessage = nil
+                    Haptics.shared.play(.selection)
+                } label: {
+                    let product = purchases.product(id: id)
+
+                    PaywallPlanRow(
+                        name: Self.name(of: id),
+                        detail: detail(of: id, product: product),
+                        price: product?.displayPrice,
+                        unit: Self.unit(of: id),
+                        badge: id == PurchaseManager.yearlyID ? "Best value" : nil,
+                        isSelected: currentID == id,
+                        isRoomy: hideWeekly
+                    )
+                }
+                .buttonStyle(OrbitPressStyle(cornerRadius: 24))
+                .accessibilityAddTraits(currentID == id ? .isSelected : [])
+                .disabled(purchases.products.isEmpty || purchases.isPurchasing)
+            }
+        }
+    }
+
+    private static func name(of id: String) -> String {
+        switch id {
+        case PurchaseManager.weeklyID: "Weekly"
+        case PurchaseManager.lifetimeID: "Lifetime"
+        default: "Yearly"
+        }
+    }
+
+    private static func unit(of id: String) -> String {
+        switch id {
+        case PurchaseManager.weeklyID: "a week"
+        case PurchaseManager.lifetimeID: "once"
+        default: "a year"
+        }
+    }
+
+    private func detail(of id: String, product: Product?) -> String {
+        switch id {
+        case PurchaseManager.lifetimeID:
+            return "Pay once, no renewal"
+
+        case PurchaseManager.weeklyID:
+            guard let weeklyTrial else { return "Billed every week" }
+            return "\(PaywallText.duration(weeklyTrial)) free first"
+
+        default:
+            guard let product else { return "Billed once a year" }
+
+            if hideWeekly,
+               let weekly = purchases.product(id: PurchaseManager.weeklyID),
+               let percent = PaywallText.percentSaved(
+                    yearly: product.price,
+                    weekly: weekly.price
+               ) {
+                return "\(percent)% less than Weekly"
+            }
+
+            return "\((product.price / 12).formatted(product.priceFormatStyle)) a month"
+        }
+    }
+
+    private var pricesUnavailable: some View {
+        VStack(spacing: 4) {
+            Text("Prices didn’t load")
+                .font(.headline)
+            Text("Check your internet, then try again.\nYour free remote still works.")
+                .font(.subheadline)
+                .foregroundStyle(Color.orbitSecondary)
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: Buying
+
+    @ViewBuilder
+    private var footer: some View {
+        VStack(spacing: 0) {
+            if let failure {
+                OrbitErrorText(failure, font: .footnote)
+            }
+
+            if let paymentNote {
+                // A failure takes one line, so the note gives one up.
+                Text(
+                    failure == nil
+                        ? paymentNote
+                        : paymentNote.replacingOccurrences(of: "\n", with: " ")
+                )
+                .font(.footnote)
+                .foregroundStyle(Color.orbitSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+
+        mainButton
+
+        if secondTVName != nil, appModel.canReplaceFreeTVWithPendingCandidate {
+            Button {
+                showReplaceConfirmation = true
+            } label: {
+                // A long TV name must not push out what the button does.
+                ViewThatFits(in: .horizontal) {
+                    Text("Use \(secondTVName ?? "This TV") Instead")
+                        .lineLimit(1)
+                    Text("Use This TV Instead")
+                }
+            }
+            .buttonStyle(OrbitSecondaryButtonStyle())
+            .disabled(purchases.isPurchasing)
+        }
+
+        links
+    }
+
+    /// Failed prices have their own message in the middle of the screen.
+    private var failure: String? {
+        purchases.errorMessage == PurchaseManager.loadFailedMessage
+            ? nil
+            : purchases.errorMessage
+    }
+
+    /// What will be charged and when, right above the button. Always
+    /// two lines, so picking another plan never moves the plans.
+    private var paymentNote: String? {
+        if purchases.products.isEmpty {
+            return purchases.productsUnavailable
+                ? nil
+                : "Getting prices from the App Store.\nThis should only take a moment."
+        }
+
+        if isWaitingForApproval {
+            return "Pro turns on by itself once it’s approved.\nYou can close this and keep using Orbit."
+        }
+
+        guard let product = purchases.product(id: currentID) else { return nil }
+        let price = product.displayPrice
+
+        switch currentID {
+        case PurchaseManager.lifetimeID:
+            // Apple keeps a subscription running after a one-time purchase.
+            return hideWeekly
+                ? "\(price) once. This doesn’t stop Weekly.\nCancel Weekly in the App Store too."
+                : "\(price) once.\nNot a subscription."
+
+        case PurchaseManager.weeklyID:
+            if let weeklyTrial, let end = PaywallText.end(of: weeklyTrial) {
+                let date = end.formatted(.dateTime.month(.abbreviated).day())
+                return "Free until \(date), then \(price) a week.\nRenews until you cancel."
+            }
+            return "\(price) a week.\nRenews until you cancel."
+
+        default:
+            if hideWeekly {
+                let start = "\(price) a year, starting today. Replaces Weekly."
+                guard let weekly = purchases.product(id: PurchaseManager.weeklyID) else {
+                    return start
+                }
+                return "\(start)\nDo nothing and Weekly continues at \(weekly.displayPrice) a week."
+            }
+            return "\(price) a year.\nRenews until you cancel."
+        }
+    }
+
+    @ViewBuilder
+    private var mainButton: some View {
+        if purchases.products.isEmpty {
+            if purchases.productsUnavailable {
+                Button("Try Again") {
+                    Task { await purchases.refresh() }
+                }
+                .buttonStyle(OrbitPrimaryButtonStyle())
+            } else {
+                Button("Loading Prices…") {}
+                    .buttonStyle(OrbitPrimaryButtonStyle())
+                    .disabled(true)
+            }
+        } else {
+            Button(action: buy) {
+                if purchases.isPurchasing {
+                    ProgressView()
+                        .accessibilityLabel("Working")
+                } else {
+                    Text(buyTitle)
+                }
+            }
+            .buttonStyle(OrbitPrimaryButtonStyle())
+            .disabled(purchases.isPurchasing || isWaitingForApproval)
+        }
+    }
+
+    private var buyTitle: String {
+        if isWaitingForApproval { return "Waiting for Approval" }
+
+        switch currentID {
+        case PurchaseManager.lifetimeID:
+            return "Get Lifetime"
+        case PurchaseManager.weeklyID:
+            return weeklyTrial == nil ? "Get Weekly" : "Start Free Trial"
+        default:
+            return hideWeekly ? "Switch to Yearly" : "Get Yearly"
+        }
+    }
+
+    private func buy() {
+        let id = currentID
+        guard let product = purchases.product(id: id) else { return }
+
+        Task {
+            guard await purchases.purchase(product) else { return }
+
+            if id == PurchaseManager.lifetimeID {
+                // Its Done button resumes and closes this screen.
+                showLifetimeCelebration = true
+            } else if hideWeekly {
+                showUpgradeConfirmation = true
+            } else {
+                appModel.resumePendingProSelection()
+                dismiss()
+            }
+        }
+    }
+
+    private var links: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 0))
+
+        return layout {
+            Button {
+                restore()
+            } label: {
+                linkLabel("Restore Purchases")
+            }
+            .disabled(purchases.isPurchasing)
+
+            NavigationLink {
+                TermsOfServiceView()
+            } label: {
+                linkLabel("Terms")
+            }
+
+            NavigationLink {
+                PrivacyPolicyView()
+            } label: {
+                linkLabel("Privacy")
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.top, -6)
+        .padding(.bottom, isSmall ? -12 : 0)
+    }
+
+    private func linkLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(Color.orbitSecondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+    }
+
+    private func restore() {
+        Task {
+            await purchases.restore()
+
+            // The trial upgrade is opened by someone who already has Pro.
+            if purchases.isPremium, !hideWeekly {
+                appModel.resumePendingProSelection()
+                dismiss()
+            }
+        }
+    }
+
+    private func updateWeeklyTrial() async {
+        guard let subscription = purchases.product(
+                id: PurchaseManager.weeklyID
+              )?.subscription,
+              let offer = subscription.introductoryOffer,
+              offer.paymentMode == .freeTrial,
+              await subscription.isEligibleForIntroOffer else {
+            weeklyTrial = nil
             return
         }
 
-        weeklyTrialEligible = (await product.subscription?
-            .isEligibleForIntroOffer) ?? false
+        weeklyTrial = offer.period
     }
+}
 
-    private func planSubtitle(
-        id: String,
-        product: Product
-    ) -> String {
-        if id == PurchaseManager.lifetimeID {
-            return "\(product.displayPrice) once • yours forever"
-        }
+/// One plan: its name, then its price. Both read before anything else.
+private struct PaywallPlanRow: View {
+    let name: String
+    let detail: String
+    let price: String?
+    let unit: String
+    let badge: String?
+    let isSelected: Bool
+    var isRoomy = false
 
-        if id == PurchaseManager.weeklyID,
-           weeklyTrialEligible,
-           let offer = product.subscription?.introductoryOffer,
-           offer.paymentMode == .freeTrial {
-            return "\(Self.trialPeriodText(offer.period)) free, then \(product.displayPrice)/week"
-        }
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-        let unit = id == PurchaseManager.weeklyID ? "week" : "year"
-        return "\(product.displayPrice) / \(unit)"
-    }
+    var body: some View {
+        let isLarge = dynamicTypeSize.isAccessibilitySize
+        let columns = isLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
 
-    private static func periodComponents(
-        _ period: Product.SubscriptionPeriod
-    ) -> DateComponents {
-        var components = DateComponents()
-        let value = period.value
+        HStack(spacing: 12) {
+            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 23))
+                .foregroundStyle(isSelected ? Color.primary : .orbitSecondary)
+                .accessibilityHidden(true)
 
-        switch period.unit {
-        case .day: components.day = value
-        case .week: components.day = 7 * value
-        case .month: components.month = value
-        case .year: components.year = value
-        @unknown default: components.day = value
-        }
-
-        return components
-    }
-
-    private static func trialEndLine(
-        _ product: Product
-    ) -> String? {
-        guard let offer = product.subscription?.introductoryOffer,
-              offer.paymentMode == .freeTrial,
-              let end = Calendar.current.date(
-                byAdding: periodComponents(offer.period),
-                to: .now
-              ) else {
-            return nil
-        }
-
-        let endText = end.formatted(
-            date: .abbreviated,
-            time: .omitted
-        )
-
-        return "Free until \(endText), then \(product.displayPrice)/week. Cancel anytime before."
-    }
-
-    private static func trialPeriodText(
-        _ period: Product.SubscriptionPeriod
-    ) -> String {
-        let unit: String
-        switch period.unit {
-        case .day: unit = period.value == 1 ? "day" : "days"
-        case .week: unit = period.value == 1 ? "week" : "weeks"
-        case .month: unit = period.value == 1 ? "month" : "months"
-        case .year: unit = period.value == 1 ? "year" : "years"
-        @unknown default: unit = "days"
-        }
-        return "\(period.value) \(unit)"
-    }
-
-    private static func perMonthText(
-        _ product: Product
-    ) -> String {
-        "\((product.price / 12).formatted(product.priceFormatStyle))/month"
-    }
-
-    /// Under the Yearly row in the banner-upgrade paywall: the yearly
-    /// total and how many weeks of Weekly it equals, from live prices.
-    private static func yearlySwitchNote(
-        yearly: Product,
-        weekly: Product
-    ) -> String {
-        let weeks = NSDecimalNumber(
-            decimal: yearly.price / weekly.price
-        ).doubleValue
-
-        let weeksText = weeks >= 10
-            ? "\(Int(weeks.rounded()))"
-            : String(format: "%.1f", weeks)
-
-        return "\(yearly.displayPrice) for a full year — about \(weeksText) weeks of Weekly."
-    }
-
-    /// Capsule badges on a plan row: yearly leads with the computed
-    /// per-month price, lifetime pairs "Pay once" with a live
-    /// "months of Yearly" comparison, weekly has none.
-    private static func capsuleTexts(
-        id: String,
-        product: Product,
-        yearly: Product?
-    ) -> [String] {
-        if id == PurchaseManager.yearlyID {
-            return ["Best value · \(Self.perMonthText(product))"]
-        }
-
-        if id == PurchaseManager.lifetimeID {
-            var capsules = ["Pay once"]
-
-            // Computed from the live StoreKit prices, never hardcoded;
-            // hidden entirely when either price is unavailable.
-            if let yearly,
-               yearly.price > 0 {
-                let months = NSDecimalNumber(
-                    decimal: product.price / (yearly.price / 12)
-                ).rounding(
-                    accordingToBehavior: NSDecimalNumberHandler(
-                        roundingMode: .plain,
-                        scale: 0,
-                        raiseOnExactness: false,
-                        raiseOnOverflow: false,
-                        raiseOnUnderflow: false,
-                        raiseOnDivideByZero: false
-                    )
-                ).intValue
-
-                if months > 1 {
-                    capsules.append("= \(months) months of Yearly")
+            columns {
+                VStack(alignment: .leading, spacing: 0) {
+                    nameLine
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(Color.orbitSecondary)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                VStack(alignment: isLarge ? .leading : .trailing, spacing: 0) {
+                    if let price {
+                        Text(price)
+                            .font(.body.bold())
+                        Text(unit)
+                            .font(.footnote)
+                            .foregroundStyle(Color.orbitSecondary)
+                    } else {
+                        Capsule()
+                            .fill(Color.orbitBadge)
+                            .frame(width: 64, height: 16)
+                            .accessibilityLabel("Loading price")
+                    }
+                }
+                .fixedSize(horizontal: !isLarge, vertical: false)
             }
-
-            return capsules
         }
+        .foregroundStyle(.primary)
+        .multilineTextAlignment(.leading)
+        .padding(.leading, 16)
+        .padding(.trailing, 18)
+        .padding(.vertical, OrbitLayout.isSmallPhone ? 7 : 10)
+        .frame(minHeight: (OrbitLayout.isSmallPhone ? 54 : 64) + (isRoomy ? 6 : 0))
+        .background(shape.fill(Color.orbitSurface))
+        .overlay {
+            if isSelected {
+                shape.strokeBorder(Color.primary, lineWidth: 2)
+            }
+        }
+        .contentShape(shape)
+        .accessibilityElement(children: .combine)
+    }
 
-        return []
+    private var nameLine: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                nameText
+                badgeText
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                nameText
+                badgeText
+            }
+        }
+    }
+
+    private var nameText: some View {
+        Text(name).font(.headline)
     }
 
     @ViewBuilder
-    private func planRow(
-        id: String,
-        layout: PaywallLayout
-    ) -> some View {
-        let product =
-            appModel.purchases.product(id: id)
-        let yearlyProduct =
-            id == PurchaseManager.lifetimeID
-            ? appModel.purchases.product(
-                id: PurchaseManager.yearlyID
-            )
-            : nil
-
-        Button {
-            selectedID = id
-            Haptics.shared.selection()
-        } label: {
-            HStack(
-                spacing:
-                    layout.constrained ? 9 : 12
-            ) {
-                Image(
-                    systemName:
-                        selectedID == id
-                        ? "checkmark.circle.fill"
-                        : "circle"
-                )
-                .font(
-                    layout.constrained
-                    ? .body
-                    : .title3
-                )
-
-                VStack(
-                    alignment: .leading,
-                    spacing:
-                        layout.constrained ? 1 : 3
-                ) {
-                    Text(
-                        id ==
-                            PurchaseManager.weeklyID
-                        ? "Weekly"
-                        : id ==
-                            PurchaseManager.lifetimeID
-                        ? "Lifetime"
-                        : "Yearly"
-                    )
-                    .font(
-                        layout.constrained
-                        ? .subheadline.weight(
-                            .semibold
-                        )
-                        : .headline
-                    )
-
-                    if let product {
-                        Text(
-                            planSubtitle(
-                                id: id,
-                                product: product
-                            )
-                        )
-                        .font(
-                            layout.constrained
-                            ? .caption
-                            : .subheadline
-                        )
-                        .foregroundStyle(.secondary)
-                    } else {
-                        Text("Loading price…")
-                            .font(
-                                layout.constrained
-                                ? .caption
-                                : .subheadline
-                            )
-                            .foregroundStyle(
-                                .secondary
-                            )
-                    }
-                }
-
-                Spacer()
-
-                if let product {
-                    let capsules = Self.capsuleTexts(
-                        id: id,
-                        product: product,
-                        yearly: yearlyProduct
-                    )
-
-                    HStack(
-                        spacing:
-                            layout.constrained ? 5 : 6
-                    ) {
-                        ForEach(
-                            Array(
-                                capsules.enumerated()
-                            ),
-                            id: \.offset
-                        ) { index, capsuleText in
-                            Text(capsuleText)
-                                .font(
-                                    index == 0
-                                    ? .caption.weight(
-                                        .semibold
-                                    )
-                                    : .caption2.weight(
-                                        .medium
-                                    )
-                                )
-                                .foregroundStyle(
-                                    index == 0
-                                    ? Color.primary
-                                    : Color.secondary
-                                )
-                                .lineLimit(1)
-                                .padding(
-                                    .horizontal,
-                                    layout.constrained
-                                    ? 8 : 10
-                                )
-                                .padding(
-                                    .vertical,
-                                    layout.constrained
-                                    ? 3 : 5
-                                )
-                                .background(
-                                    Capsule()
-                                        .fill(
-                                            Color.primary
-                                                .opacity(0.08)
-                                        )
-                                )
-                        }
-                    }
-                    .fixedSize(
-                        horizontal: true,
-                        vertical: false
-                    )
-                }
-            }
-            .padding(
-                .horizontal,
-                layout.constrained ? 13 : 16
-            )
-            .padding(
-                .vertical,
-                layout.planVerticalPadding
-            )
-            .background(
-                RoundedRectangle(
-                    cornerRadius:
-                        layout.constrained
-                        ? 15 : 18,
-                    style: .continuous
-                )
-                .fill(Color.orbitSurface)
-            )
-            .overlay(
-                RoundedRectangle(
-                    cornerRadius:
-                        layout.constrained
-                        ? 15 : 18,
-                    style: .continuous
-                )
-                .stroke(
-                    selectedID == id
-                    ? Color.primary
-                    : Color.clear,
-                    lineWidth:
-                        selectedID == id
-                        ? 1.5
-                        : 0.5
-                )
-            )
-            .orbitShadow(selectedID == id ? .selected : .unselected)
+    private var badgeText: some View {
+        if let badge {
+            Text(badge)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.orbitBadge))
         }
-        .buttonStyle(
-            OrbitPressStyle(
-                cornerRadius:
-                    layout.constrained ? 15 : 18
-            )
-        )
-        .foregroundStyle(.primary)
-        .disabled(
-            product == nil ||
-            appModel.purchases.isPurchasing
-        )
     }
 }
 
@@ -1546,7 +1411,6 @@ private struct LifetimeCelebrationView: View {
     var body: some View {
         VStack(spacing: 22) {
             OrbitMark(size: 84)
-                .scaleEffect(appeared ? 1 : 0.8)
                 .opacity(appeared ? 1 : 0)
 
             VStack(spacing: 8) {
@@ -1573,19 +1437,10 @@ private struct LifetimeCelebrationView: View {
         .padding(.bottom, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.orbitBackground)
-        .overlay {
-            ConfettiView()
-                .allowsHitTesting(false)
-        }
         .onAppear {
-            Haptics.shared.tap()
+            Haptics.shared.play(.success)
 
-            withAnimation(
-                .spring(
-                    response: 0.5,
-                    dampingFraction: 0.7
-                )
-            ) {
+            withAnimation(OrbitMotion.fade) {
                 appeared = true
             }
         }
@@ -1593,263 +1448,84 @@ private struct LifetimeCelebrationView: View {
     }
 }
 
-/// Lightweight confetti over the celebration sheet: ~90 seeded
-/// pieces falling with sinusoidal drift, fading out after ~2.2s.
-private struct ConfettiView: View {
-    private struct Piece {
-        let x: Double
-        let delay: Double
-        let fallSpeed: Double
-        let spin: Double
-        let size: Double
-        let drift: Double
-        let colorIndex: Int
-    }
-
-    private static let palette: [Color] = [
-        .green, .orange, .blue, .pink, .yellow, .indigo
-    ]
-
-    private let pieces: [Piece]
-    @State private var finished = false
-    @State private var startDate = Date()
-
-    init() {
-        // Deterministic LCG so every celebration looks the same
-        // without storing anything.
-        var value: UInt32 = 0x5EED
-        var built: [Piece] = []
-
-        for _ in 0..<90 {
-            value = value &* 1103515245 &+ 12345
-            let x = Double((value >> 16) & 0x7FF) / 2048
-
-            value = value &* 1103515245 &+ 12345
-            let delay = Double((value >> 16) & 0x7FF) / 2048
-
-            value = value &* 1103515245 &+ 12345
-            let speed = Double((value >> 16) & 0x7FF) / 2048
-
-            value = value &* 1103515245 &+ 12345
-            let spin = Double((value >> 16) & 0x7FF) / 2048
-
-            value = value &* 1103515245 &+ 12345
-            let size = Double((value >> 16) & 0x7FF) / 2048
-
-            value = value &* 1103515245 &+ 12345
-            let drift = Double((value >> 16) & 0x7FF) / 2048
-
-            value = value &* 1103515245 &+ 12345
-            let colorIndex = Int((value >> 16) & 0x7FF) % 6
-
-            built.append(
-                Piece(
-                    x: x,
-                    delay: delay * 0.6,
-                    fallSpeed: 1.0 + speed * 0.6,
-                    spin: 240 + spin * 360,
-                    size: 6 + size * 6,
-                    drift: drift * 2 - 1,
-                    colorIndex: colorIndex
-                )
-            )
-        }
-
-        pieces = built
-    }
-
-    var body: some View {
-        TimelineView(
-            .animation(
-                minimumInterval: nil,
-                paused: finished
-            )
-        ) { context in
-            Canvas { ctx, size in
-                let elapsed = context.date.timeIntervalSince(startDate)
-
-                for piece in pieces {
-                    let t = elapsed - piece.delay
-                    guard t > 0 else { continue }
-
-                    let y = -20 + t * 340 * piece.fallSpeed
-                    guard y < size.height + 20 else { continue }
-
-                    let fade = max(0, min(1, 1 - (t - 2.2) / 0.6))
-                    guard fade > 0 else { continue }
-
-                    let x = piece.x * size.width
-                        + sin(t * 2.2 + piece.drift * 6)
-                        * 26 * piece.drift
-                    let s = piece.size
-
-                    let path = Path(
-                        CGRect(
-                            x: -s / 2,
-                            y: -s / 2,
-                            width: s,
-                            height: s * 0.6
-                        )
-                    ).applying(
-                        CGAffineTransform(translationX: x, y: y)
-                            .rotated(
-                                by: t * piece.spin * .pi / 180
-                            )
-                    )
-
-                    ctx.fill(
-                        path,
-                        with: .color(
-                            Self.palette[piece.colorIndex]
-                                .opacity(fade)
-                        )
-                    )
-                }
-            }
-        }
-        .ignoresSafeArea()
-        .onAppear {
-            startDate = Date()
-
-            Task {
-                try? await Task.sleep(for: .seconds(3))
-                finished = true
-            }
-        }
-    }
-}
-
-private struct PremiumFeature: View {
-    let icon: String
-    let title: String
-    let compact: Bool
-
-    var body: some View {
-        HStack(
-            alignment: .center,
-            spacing: compact ? 10 : 12
-        ) {
-            Image(systemName: icon)
-                .font(
-                    .system(
-                        size: compact ? 14 : 16,
-                        weight: .semibold
-                    )
-                )
-                .frame(
-                    width: compact ? 30 : 34,
-                    height: compact ? 30 : 34,
-                    alignment: .center
-                )
-                .background(
-                    Circle()
-                        .fill(
-                            Color.orbitSurface
-                        )
-                )
-
-            Text(title)
-                .font(
-                    compact
-                    ? .subheadline.weight(.semibold)
-                    : .headline
-                )
-
-            Spacer(minLength: 0)
-        }
-    }
-}
-
 struct PrivacyPolicyView: View {
     var body: some View {
-        ScrollView {
+        OrbitPage {
             LegalDocument(
-                title: "Privacy Policy",
                 updated: "October 6, 2026",
                 sections: [
                     (
-                        "1. Overview",
+                        "Overview",
                         "Orbit is designed to control supported televisions on your local network. Orbit does not require an Orbit account."
                     ),
                     (
-                        "2. Local Network Access",
+                        "Local Network Access",
                         "Orbit uses local network access to discover supported televisions and send remote-control commands. These commands stay on your local network and are not routed through an Orbit remote-control server."
                     ),
                     (
-                        "3. Information We Do Not Collect",
+                        "Information We Do Not Collect",
                         "Orbit does not require your name, profile, or account to use the core remote. Device pairing credentials, when required, are stored on your device."
                     ),
                     (
-                        "4. Purchases",
+                        "Purchases",
                         "Subscriptions are processed by Apple through the App Store and StoreKit. Orbit does not receive your full payment-card information."
                     ),
                     (
-                        "5. Support",
-                        "If you contact Orbit through Settings → Support, information you voluntarily send may be used to respond to your request."
+                        "Support",
+                        "If you contact Orbit through Settings → Help, information you voluntarily send may be used to respond to your request."
                     ),
                     (
-                        "6. Controller",
-                        "Controller: the Orbit developer identified on the App Store product page.\nSupport: use Settings → Support in Orbit."
+                        "Controller",
+                        "Controller: the Orbit developer identified on the App Store product page.\nSupport: use Settings → Help in Orbit."
                     )
                 ]
             )
         }
-        .background(Color.orbitBackground)
         .navigationTitle("Privacy Policy")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
 struct TermsOfServiceView: View {
     var body: some View {
-        ScrollView {
+        OrbitPage {
             LegalDocument(
-                title: "Terms of Service",
                 updated: "October 6, 2026",
                 sections: [
                     (
-                        "1. Acceptance of Terms",
+                        "Acceptance of Terms",
                         "By using Orbit, you agree to these Terms of Service."
                     ),
                     (
-                        "2. Description of Service",
+                        "Description of Service",
                         "Orbit provides local remote-control functionality for compatible smart televisions and streaming TV devices on your Wi-Fi network."
                     ),
                     (
-                        "3. Compatibility",
+                        "Compatibility",
                         "Compatibility can vary by manufacturer, model, firmware, television settings, and local network configuration."
                     ),
                     (
-                        "4. Subscriptions",
-                        "Paid subscriptions are offered through Apple’s App Store. Available pricing and billing terms are shown before purchase. Orbit offers weekly, monthly, and yearly subscription options and a one-time lifetime purchase where available."
+                        "Subscriptions",
+                        "Paid subscriptions are offered through Apple’s App Store. Available pricing and billing terms are shown before purchase. Orbit offers weekly, monthly, and yearly subscription options and a one-time lifetime purchase where available. Payment is charged to your Apple Account. Subscriptions renew automatically unless canceled at least 24 hours before renewal. Manage or cancel them in App Store Subscriptions."
                     ),
                     (
-                        "5. Availability",
+                        "Availability",
                         "Local network conditions and television state can affect whether commands are delivered. Orbit cannot guarantee continuous connectivity to third-party television software."
                     ),
                     (
-                        "6. Contact",
-                        "Controller: the Orbit developer identified on the App Store product page.\nSupport: use Settings → Support in Orbit."
+                        "Contact",
+                        "Controller: the Orbit developer identified on the App Store product page.\nSupport: use Settings → Help in Orbit."
                     )
                 ]
             )
         }
-        .background(Color.orbitBackground)
         .navigationTitle("Terms of Service")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
 private struct AcknowledgementsView: View {
     var body: some View {
-        ScrollView {
-            VStack(
-                alignment: .leading,
-                spacing: 18
-            ) {
-                Text("Third-Party Software")
-                    .font(.largeTitle.bold())
-
+        OrbitPage {
+            VStack(alignment: .leading, spacing: 14) {
                 Text("AndroidTVRemoteControl")
                     .font(.headline)
 
@@ -1857,27 +1533,20 @@ private struct AcknowledgementsView: View {
                     "Copyright © 2023 Roman Odyshew"
                 )
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.orbitSecondary)
 
                 Text(
                     "Orbit uses AndroidTVRemoteControl for Google / Android TV Remote Service v2 session and wire-protocol support. The package is pinned to a reviewed revision and distributed under the MIT License."
                 )
                 .font(.body)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.orbitSecondary)
 
                 Text(mitLicense)
                     .font(.footnote.monospaced())
                     .textSelection(.enabled)
             }
-            .padding(22)
-            .frame(
-                maxWidth: .infinity,
-                alignment: .leading
-            )
         }
-        .background(Color.orbitBackground)
         .navigationTitle("Acknowledgements")
-        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var mitLicense: String {
@@ -1894,31 +1563,26 @@ private struct AcknowledgementsView: View {
 }
 
 private struct LegalDocument: View {
-    let title: String
     let updated: String
     let sections: [(String, String)]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            Text(title)
-                .font(.largeTitle.bold())
-
+        VStack(alignment: .leading, spacing: 20) {
             Text("Last updated: \(updated)")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.orbitSecondary)
 
             ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
-                VStack(alignment: .leading, spacing: 7) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(section.0)
                         .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
 
                     Text(section.1)
-                        .font(.body)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.orbitSecondary)
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(22)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

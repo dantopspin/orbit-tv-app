@@ -574,7 +574,7 @@ final class DeviceStore {
             "\(prefix)-\(host.lowercased())"
     }
 
-    func remove(_ device: TVDevice) {
+    func remove(_ device: TVDevice, selecting nextID: String? = nil) {
         let wasFreeDevice =
             UserDefaults.standard.string(
                 forKey: AppSettings.Keys.freeDeviceID
@@ -585,7 +585,7 @@ final class DeviceStore {
         }
 
         if selectedDeviceID == device.id {
-            selectedDeviceID = devices.first?.id
+            selectedDeviceID = nextID ?? devices.first?.id
         }
 
         if wasFreeDevice {
@@ -925,9 +925,27 @@ enum LastReachedTVStore {
             rawValue: record.platformRawValue
         ) else { return false }
 
-        return await LocalTCPProbe.anyReachable(
+        return await isReachable(
+            platform: platform,
             host: record.host,
-            ports: remotePorts(for: platform),
+            fallbackPort: record.port
+        )
+    }
+
+    /// Only opens a connection; it never sends the TV a command.
+    static func isReachable(
+        platform: TVPlatform,
+        host: String,
+        fallbackPort: Int?
+    ) async -> Bool {
+        var ports = remotePorts(for: platform)
+        if ports.isEmpty, let fallbackPort, let port = UInt16(exactly: fallbackPort) {
+            ports = [port]
+        }
+
+        return await LocalTCPProbe.anyReachable(
+            host: host,
+            ports: ports,
             timeout: 1.2
         )
     }
@@ -954,7 +972,12 @@ enum LastReachedTVStore {
     /// "2 hours ago"-style text for the row caption.
     static func relativeCaption(for date: Date) -> String {
         let formatter = RelativeDateTimeFormatter()
+        // Orbit's own language, not the phone's region.
+        formatter.locale = Locale(
+            identifier: Bundle.main.preferredLocalizations.first ?? "en"
+        )
         formatter.unitsStyle = .full
+        formatter.dateTimeStyle = .named
         return formatter.localizedString(
             for: date,
             relativeTo: Date()
@@ -1672,6 +1695,9 @@ final class PurchaseManager {
         yearlyID
     ]
 
+    static let loadFailedMessage =
+        "Couldn’t load prices. Check your connection and try again."
+
     private(set) var products: [Product] = []
     private(set) var isPremium = false
     private(set) var activeProductID: String?
@@ -1680,18 +1706,26 @@ final class PurchaseManager {
     /// The user has a subscription that is currently active (not expired,
     /// not revoked, not upgraded).
     private(set) var hasActiveSubscription = false
+    /// The user owns Lifetime but a subscription will still charge them.
+    private(set) var paysBesidesLifetime = false
     /// When the active weekly free trial (introductory offer) ends, so
     /// the app can warn before the first charge.
     private(set) var trialEndDate: Date?
+    /// The free days before Weekly's first charge.
+    var isInWeeklyTrial: Bool {
+        trialEndDate != nil && activeProductID == Self.weeklyID
+    }
     private(set) var entitlementsResolved = false
     private(set) var isLoading = false
     private(set) var isPurchasing = false
-    private(set) var purchasePending = false
+    /// The plan waiting for someone else's approval, such as a parent.
+    private(set) var pendingProductID: String?
+    /// The last try to load prices brought back nothing.
+    private(set) var productsUnavailable = false
     var errorMessage: String?
 
     @ObservationIgnored private var updatesTask: Task<Void, Never>?
     @ObservationIgnored private var entitlementRefreshTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingProductID: String?
     @ObservationIgnored var onEntitlementsChanged: (() -> Void)?
 
     init() {
@@ -1712,6 +1746,7 @@ final class PurchaseManager {
         }
         isLoading = true
         errorMessage = nil
+        productsUnavailable = false
         defer { isLoading = false }
 
         // Current entitlements are locally verifiable and must not depend
@@ -1726,12 +1761,13 @@ final class PurchaseManager {
             products = Self.paywallPlanIDs.compactMap { id in
                 loaded.first { $0.id == id }
             }
+            productsUnavailable = products.isEmpty
         } catch {
             OrbitDiagnostics.shared.recordPurchaseFailure(
                 operation: "load_products"
             )
-            errorMessage =
-                "Couldn’t load prices. Check your connection and try again."
+            productsUnavailable = products.isEmpty
+            errorMessage = Self.loadFailedMessage
         }
     }
 
@@ -1741,7 +1777,6 @@ final class PurchaseManager {
 
         isPurchasing = true
         pendingProductID = nil
-        purchasePending = false
         errorMessage = nil
         defer { isPurchasing = false }
 
@@ -1757,7 +1792,6 @@ final class PurchaseManager {
 
             case .pending:
                 pendingProductID = product.id
-                purchasePending = true
                 return false
 
             case .userCancelled:
@@ -1771,7 +1805,7 @@ final class PurchaseManager {
                 operation: "purchase"
             )
             errorMessage =
-                "The purchase couldn’t be completed. Please try again."
+                "The purchase didn’t finish. Please try again."
             return false
         }
     }
@@ -1786,6 +1820,13 @@ final class PurchaseManager {
         do {
             try await AppStore.sync()
             await refreshEntitlements()
+
+            if !isPremium {
+                errorMessage =
+                    "No Orbit Pro purchase found on this Apple Account."
+            }
+        } catch StoreKitError.userCancelled {
+            return
         } catch {
             OrbitDiagnostics.shared.recordPurchaseFailure(
                 operation: "restore"
@@ -1826,6 +1867,7 @@ final class PurchaseManager {
         var activeProductID: String?
         var lifetime = false
         var subscription = false
+        var subscriptions: [StoreKit.Transaction] = []
         var trialEnd: Date?
         var verifiedActiveProductIDs: Set<String> = []
         let now = Date()
@@ -1855,6 +1897,8 @@ final class PurchaseManager {
                 } else {
                     subscription = true
 
+                    subscriptions.append(transaction)
+
                     if activeProductID == nil {
                         activeProductID = transaction.productID
                     }
@@ -1867,6 +1911,14 @@ final class PurchaseManager {
                    let expiration = transaction.expirationDate {
                     trialEnd = expiration
                 }
+            }
+        }
+
+        // Only Lifetime owners need this, so nobody else waits for it.
+        var paysBesidesLifetime = false
+        if lifetime {
+            for transaction in subscriptions where await renews(transaction) {
+                paysBesidesLifetime = true
             }
         }
 
@@ -1887,6 +1939,7 @@ final class PurchaseManager {
         isPremium = active
         hasLifetime = lifetime
         hasActiveSubscription = subscription
+        self.paysBesidesLifetime = paysBesidesLifetime
         trialEndDate = trialEnd
 
         // A stored trial-banner dismissal belongs to the trial it was
@@ -1910,11 +1963,21 @@ final class PurchaseManager {
         if let pendingProductID,
            verifiedActiveProductIDs.contains(pendingProductID) {
             self.pendingProductID = nil
-            purchasePending = false
         }
         if wasPremium != isPremium || !wasResolved {
             onEntitlementsChanged?()
         }
+    }
+
+    /// Whether Apple will charge for this subscription again. Unknown
+    /// counts as yes: a needless warning beats a surprise charge.
+    private func renews(_ transaction: StoreKit.Transaction) async -> Bool {
+        guard let status = await transaction.subscriptionStatus,
+              case .verified(let info) = status.renewalInfo else {
+            return true
+        }
+
+        return info.willAutoRenew
     }
 
     private func observeTransactions() -> Task<Void, Never> {
@@ -1927,7 +1990,6 @@ final class PurchaseManager {
                     await transaction.finish()
                     if self.pendingProductID == transaction.productID {
                         self.pendingProductID = nil
-                        self.purchasePending = false
                     }
                 }
             }
@@ -2237,41 +2299,6 @@ final class RemoteCommandQueue {
     }
 }
 
-/// A forget that can still be undone: the pairing record that was
-/// cleared, kept for the undo snackbar's few seconds of grace.
-struct ForgetPairingUndo: Equatable {
-    let deviceID: String
-    let deviceName: String
-    let historyIDs: [String]
-    /// The forgotten TV's last-connected time, restored by Undo so the
-    /// relative label stays truthful.
-    let lastConnectedAt: Date?
-}
-
-/// How the Recent TVs section orders its rows: newest pairing first
-/// (pins lead) or alphabetically by name.
-enum RecentSortOrder: String {
-    /// Pins first, then the pairing history — most recent first.
-    case recent
-    /// Alphabetical by TV name; pins are ignored.
-    case alphabetical
-}
-
-/// One-shot TCP probe of a TV's control port — powers the status dot
-/// on each Recent TVs row. The probe only opens a connection to see
-/// whether the TV answers; it never sends a TV command.
-enum TVReachabilityProbe {
-    /// Uses the same cancellation-aware TCP probe as discovery.
-    static func isReachable(
-        host: String,
-        port: Int,
-        timeout: TimeInterval = 1.5
-    ) async -> Bool {
-        guard let validPort = UInt16(exactly: port), validPort > 0 else { return false }
-        return await LocalTCPProbe.isReachable(host: host, port: validPort, timeout: timeout)
-    }
-}
-
 @MainActor
 @Observable
 final class AppModel {
@@ -2299,40 +2326,13 @@ final class AppModel {
     /// toasts simply offer dismissal.
     private(set) var lastFailedCommand: RemoteCommand?
 
-    /// IDs of the last TVs successful connections reached, most
-    /// recent first (capped at 3). Persisted so reconnect affordances
-    /// can name those TVs on the next launch even before anything
-    /// connects this session.
-    var pairedHistoryIDs: [String] = []
+    /// When each saved TV last connected, keyed by device ID.
+    private(set) var lastConnectedDates: [String: Date] = [:]
 
-    /// The pairing record a forget cleared, held for the undo
-    /// snackbar's few seconds of grace.
-    var pendingForgetUndo: ForgetPairingUndo?
-
-    /// Set when the user forgets the TV the session belonged to: the
-    /// next launch then shows the empty pairing state instead of
-    /// auto-reconnecting to the forgotten TV. Lifted by any explicit
-    /// connect.
-    var autoConnectSuppressed = false
-
-    /// When each TV's last successful connection happened, keyed by
-    /// device ID — the pairing menu's relative "last connected" label.
-    /// Only TVs still in the history are kept.
-    var lastConnectedDates: [String: Date] = [:]
-
-    /// Device IDs pinned in the Recent TVs menu — they always lead the
-    /// section, in history order. Only TVs still in the history are
-    /// kept.
-    var pinnedRecentIDs: [String] = []
-
-    /// How the Recent TVs section is ordered, persisted across
-    /// launches.
-    var recentSortOrder: RecentSortOrder = .recent
-
-    /// The most recently paired TV.
-    var lastPairedDeviceID: String? {
-        pairedHistoryIDs.first
-    }
+    /// TVs an older version of Orbit paired. Only that version wrote this
+    /// list, and some of its TVs have no connection date yet.
+    @ObservationIgnored private var olderPairedIDs =
+        UserDefaults.standard.stringArray(forKey: AppSettings.Keys.pairedHistoryIDs) ?? []
 
     var proGateRequested = false
 
@@ -2391,51 +2391,12 @@ final class AppModel {
             self?.enforceFreeSelectionIfNeeded()
         }
 
-        if let history = UserDefaults.standard.stringArray(
-            forKey: AppSettings.Keys.pairedHistoryIDs
-        ), !history.isEmpty {
-            pairedHistoryIDs = history
-        } else if let legacyID = UserDefaults.standard.string(
-            forKey: AppSettings.Keys.lastPairedDeviceID
-        ) {
-            // Migrate the pre-history single-TV record.
-            pairedHistoryIDs = [legacyID]
-            UserDefaults.standard.set(
-                pairedHistoryIDs,
-                forKey: AppSettings.Keys.pairedHistoryIDs
-            )
-        }
-
-        autoConnectSuppressed = UserDefaults.standard.bool(
-            forKey: AppSettings.Keys.autoConnectSuppressed
-        )
-
         if let storedDates = UserDefaults.standard.dictionary(
             forKey: AppSettings.Keys.lastConnectedAt
         ) as? [String: Double] {
             lastConnectedDates = storedDates.mapValues {
                 Date(timeIntervalSince1970: $0)
             }
-        }
-
-        if let storedPins = UserDefaults.standard.stringArray(
-            forKey: AppSettings.Keys.pinnedRecentDeviceIDs
-        ) {
-            pinnedRecentIDs = storedPins
-        }
-
-        if let storedSortRaw = UserDefaults.standard.string(
-            forKey: AppSettings.Keys.recentSortOrder
-        ), let storedSort = RecentSortOrder(
-            rawValue: storedSortRaw
-        ) {
-            recentSortOrder = storedSort
-        }
-
-        if autoConnectSuppressed, currentDevice != nil {
-            // Launch after a forget: settle in the empty pairing state
-            // instead of flashing "Connecting…" toward a forgotten TV.
-            connectionState = .unavailable
         }
 
         let storedFreeID =
@@ -2489,8 +2450,10 @@ final class AppModel {
             let movedDeviceIDs =
                 self.deviceStore.refreshKnownDevices(
                     from: discoveredDevices,
-                    protectedIDs: Set(self.pairedHistoryIDs).union(
-                        self.deviceStore.devices.filter { self.expectedIdentity(for: $0) != nil }.map(\.id)
+                    protectedIDs: Set(
+                        self.deviceStore.devices.filter {
+                            self.hasConnectedBefore($0.id) || self.expectedIdentity(for: $0) != nil
+                        }.map(\.id)
                     )
                 )
 
@@ -2511,359 +2474,85 @@ final class AppModel {
             deviceStore.selectedDevice
     }
 
-    /// The last TV a successful connection reached, resolved against
-    /// the saved devices (nil when that TV was since removed).
-    var lastPairedDevice: TVDevice? {
-        guard let lastPairedDeviceID else { return nil }
-
-        return deviceStore.devices.first {
-            $0.id == lastPairedDeviceID
-        }
-    }
-
-    /// The last paired TVs that still exist in the saved list — pinned
-    /// TVs lead the section (in the order the user dragged them to),
-    /// then the rest — the pairing menu's reconnect choices. The
-    /// Recent TVs sort control can switch the order to alphabetical
-    /// instead, which ignores pins.
-    var recentPairedDevices: [TVDevice] {
-        let resolved = pairedHistoryIDs.compactMap { id in
-            deviceStore.devices.first { $0.id == id }
-        }
-
-        switch recentSortOrder {
-        case .alphabetical:
-            return resolved.sorted {
-                $0.name.localizedCaseInsensitiveCompare($1.name)
-                    == .orderedAscending
-            }
-        case .recent:
-            let pinned = Set(pinnedRecentIDs)
-            let leading = pinnedRecentIDs.compactMap { pinID in
-                resolved.first { $0.id == pinID }
-            }
-
-            return leading
-                + resolved.filter { !pinned.contains($0.id) }
-        }
-    }
-
-    /// Whether a TV is pinned to the top of the Recent TVs section.
-    func isPinned(_ deviceID: String) -> Bool {
-        pinnedRecentIDs.contains(deviceID)
-    }
-
     /// The TV's last successful connection, for the relative
     /// "last connected" label (nil when never connected).
     func lastConnectedDate(for deviceID: String) -> Date? {
         lastConnectedDates[deviceID]
     }
 
-    /// Moves a TV to (or off) the top group of the Recent TVs section.
-    func togglePin(for deviceID: String) {
-        if let index = pinnedRecentIDs.firstIndex(of: deviceID) {
-            pinnedRecentIDs.remove(at: index)
-        } else {
-            pinnedRecentIDs.append(deviceID)
-        }
+    /// The other saved TVs, the last used one first.
+    var otherSavedTVs: [TVDevice] {
+        deviceStore.availableDevices
+            .filter { $0.id != currentDevice?.id }
+            .enumerated()
+            .sorted { first, second in
+                let firstDate = lastConnectedDates[first.element.id] ?? .distantPast
+                let secondDate = lastConnectedDates[second.element.id] ?? .distantPast
 
-        persistPinnedRecentIDs()
-        Haptics.shared.tap()
+                return firstDate == secondDate
+                    ? first.offset < second.offset
+                    : firstDate > secondDate
+            }
+            .map(\.element)
     }
 
-    /// Switches the Recent TVs section's ordering and persists the
-    /// choice for future sessions.
-    func setRecentSortOrder(_ order: RecentSortOrder) {
-        guard recentSortOrder != order else { return }
-
-        recentSortOrder = order
-        UserDefaults.standard.set(
-            order.rawValue,
-            forKey: AppSettings.Keys.recentSortOrder
-        )
-        Haptics.shared.tap()
-    }
-
-    /// Reorders the pinned TVs after a drag in the Recent TVs section.
-    /// Only pinned rows can be dragged, and only in Recent mode: a
-    /// move of an unpinned row — or any move in alphabetical mode —
-    /// is ignored and the row springs back. The dragged order is
-    /// persisted for future sessions; the pairing history itself never
-    /// moves. `destination` follows `move(fromOffsets:toOffset:)`
-    /// semantics — the pre-move offset before which the dragged row
-    /// lands, so moving row i down one slot is destination i + 2
-    /// (destination i + 1 is a documented no-op).
-    func reorderRecentDevices(
-        from source: IndexSet,
-        to destination: Int
-    ) {
-        guard recentSortOrder == .recent,
-              source.count == 1,
-              let sourceIndex = source.first,
-              recentPairedDevices.indices.contains(sourceIndex),
-              isPinned(recentPairedDevices[sourceIndex].id) else {
-            return
-        }
-
-        var order = recentPairedDevices
-        order.move(fromOffsets: source, toOffset: destination)
-
-        let previouslyPinned = Set(pinnedRecentIDs)
-        pinnedRecentIDs = order
-            .filter { previouslyPinned.contains($0.id) }
-            .map(\.id)
-        persistPinnedRecentIDs()
-
-        Haptics.shared.tap()
-    }
-
-    /// Title for the one-tap reconnect affordance: names the TV the
-    /// tap will reconnect to — the current device, falling back to the
-    /// last paired one when nothing is selected.
+    /// Names the TV a reconnect tap will reach.
     var reconnectButtonTitle: String {
-        let name = currentDevice?.name
-            ?? lastPairedDevice?.name
-
-        return name.map { "Reconnect to \($0)" } ?? "Reconnect"
+        currentDevice.map { "Reconnect to \($0.name)" } ?? "Reconnect"
     }
 
-    /// Records a successful pairing at the front of the history (dedup,
-    /// capped at 3) and persists it. Internal so the pairing-history
-    /// tests can drive the real write path.
-    func markLastPairedDevice(_ deviceID: String) {
-        var history = pairedHistoryIDs.filter { $0 != deviceID }
-        history.insert(deviceID, at: 0)
-        if history.count > 3 {
-            history = Array(history.prefix(3))
-        }
-
-        pairedHistoryIDs = history
-        persistPairedHistory()
-
-        // The connection just succeeded — stamp it for the relative
-        // "last connected" label.
-        lastConnectedDates[deviceID] = Date()
+    /// Stamps a successful connection. Internal so tests can drive it.
+    func markConnected(_ deviceID: String, at date: Date = .now) {
+        lastConnectedDates[deviceID] = date
         persistLastConnectedDates()
+    }
 
-        // Keep the legacy single-TV record in sync.
+    /// A TV Orbit has reached is held to its own identity, so another
+    /// device at the same address can't take its place.
+    func hasConnectedBefore(_ deviceID: String) -> Bool {
+        lastConnectedDates[deviceID] != nil || olderPairedIDs.contains(deviceID)
+    }
+
+    private func forgetConnectionHistory(of deviceID: String) {
+        lastConnectedDates[deviceID] = nil
+
+        guard olderPairedIDs.contains(deviceID) else { return }
+
+        olderPairedIDs.removeAll { $0 == deviceID }
         UserDefaults.standard.set(
-            deviceID,
-            forKey: AppSettings.Keys.lastPairedDeviceID
+            olderPairedIDs,
+            forKey: AppSettings.Keys.pairedHistoryIDs
         )
     }
 
     private func persistLastConnectedDates() {
-        // Keep only the TVs the history still references.
-        let history = Set(pairedHistoryIDs)
-        let kept = lastConnectedDates.filter {
-            history.contains($0.key)
+        // An unreadable list looks empty. Pruning against it would lose
+        // the dates of TVs that may still be recovered.
+        if !deviceStore.hasUnreadableSavedDevices {
+            let savedIDs = Set(deviceStore.devices.map(\.id))
+            lastConnectedDates = lastConnectedDates.filter {
+                savedIDs.contains($0.key)
+            }
         }
-        lastConnectedDates = kept
 
         UserDefaults.standard.set(
-            kept.mapValues { $0.timeIntervalSince1970 },
+            lastConnectedDates.mapValues { $0.timeIntervalSince1970 },
             forKey: AppSettings.Keys.lastConnectedAt
         )
     }
 
-    private func persistPinnedRecentIDs() {
-        // A pin only makes sense while the TV is still suggested.
-        let history = Set(pairedHistoryIDs)
-        let kept = pinnedRecentIDs.filter {
-            history.contains($0)
-        }
-        pinnedRecentIDs = kept
-
-        UserDefaults.standard.set(
-            kept,
-            forKey: AppSettings.Keys.pinnedRecentDeviceIDs
-        )
-    }
-
-    private func persistPairedHistory() {
-        UserDefaults.standard.set(
-            pairedHistoryIDs,
-            forKey: AppSettings.Keys.pairedHistoryIDs
-        )
-
-        if let first = pairedHistoryIDs.first {
-            UserDefaults.standard.set(
-                first,
-                forKey: AppSettings.Keys.lastPairedDeviceID
-            )
-        } else {
-            UserDefaults.standard.removeObject(
-                forKey: AppSettings.Keys.lastPairedDeviceID
-            )
-        }
-    }
-
-    /// Clears the stored last-paired TV and, when the live session
-    /// belongs to it, disconnects the iPhone from it. The TV itself
-    /// stays in the saved list — only its pairing record and the
-    /// session are dropped. The next launch then shows the empty
-    /// pairing state instead of auto-reconnecting to the forgotten TV,
-    /// and the forget stays undoable for the snackbar's grace period.
-    func forgetLastPairedDevice() {
-        forgetPairedDevice(lastPairedDeviceID)
-    }
-
-    /// Forgets one TV from the pairing history — the Recent TVs
-    /// swipe action. Same semantics as forgetting the last-paired TV:
-    /// the pairing record and (when the live session belongs to it)
-    /// the session are dropped, the TV itself stays in the saved list,
-    /// and the forget stays undoable for the snackbar's grace period.
-    /// Does nothing for IDs outside the history.
-    func forgetPairedDevice(_ deviceID: String?) {
-        requestedWakeDeviceID = nil
-        guard let deviceID,
-              pairedHistoryIDs.contains(deviceID) else {
-            return
-        }
-
-        let forgottenID = deviceID
-        let forgottenName = deviceStore.devices.first {
-            $0.id == forgottenID
-        }?.name
-        let previousHistory = pairedHistoryIDs
-
-        // Captured before the pruning below — Undo restores it so the
-        // relative "last connected" label stays truthful.
-        let forgottenLastConnectedAt =
-            lastConnectedDates[forgottenID]
-
-        pairedHistoryIDs = previousHistory.filter {
-            $0 != forgottenID
-        }
-        persistPairedHistory()
-        persistLastConnectedDates()
-        persistPinnedRecentIDs()
-
-        pendingForgetUndo = ForgetPairingUndo(
-            deviceID: forgottenID,
-            deviceName: forgottenName ?? "TV",
-            historyIDs: previousHistory,
-            lastConnectedAt: forgottenLastConnectedAt
-        )
-
-        guard currentDevice?.id == forgottenID ||
-              connectingDeviceID == forgottenID else {
-            return
-        }
-
-        connectTask?.cancel()
-        connectTask = nil
-        reconnectTask?.cancel()
-        reconnectTask = nil
-        eventTask?.cancel()
-        eventTask = nil
-        connectingDeviceID = nil
-        invalidateSession()
-
-        autoConnectSuppressed = true
-        UserDefaults.standard.set(
-            true,
-            forKey: AppSettings.Keys.autoConnectSuppressed
-        )
-
-        let previousAdapter = adapter
-        adapter = nil
-
-        connectionState = .unavailable
-        currentCapabilities = []
-        pairingRequirement = .none
-        lastControlError = nil
-        if let previousAdapter { enqueueDisconnect(previousAdapter) }
-    }
-
-    /// Restores the pairing record the last forget cleared — the
-    /// snackbar's Undo action — and lifts the auto-reconnect
-    /// suppression with it, since the user no longer meant to forget.
-    func undoForget() {
-        guard let undo = pendingForgetUndo else { return }
-
-        pendingForgetUndo = nil
-        pairedHistoryIDs = undo.historyIDs
-        persistPairedHistory()
-
-        if let lastConnectedAt = undo.lastConnectedAt {
-            lastConnectedDates[undo.deviceID] = lastConnectedAt
-        }
-        persistLastConnectedDates()
-        persistPinnedRecentIDs()
-
-        clearAutoConnectSuppression()
-
-        Haptics.shared.tap()
-    }
-
-    /// Expires the forget-undo snackbar.
-    func expireForgetUndo() {
-        pendingForgetUndo = nil
-    }
-
-    /// Removes every recent-TV record — the pairing menu's reconnect
-    /// suggestions. Saved TVs and any open forget-undo window are
-    /// untouched.
-    func clearRecentPairedDevices() {
-        guard !pairedHistoryIDs.isEmpty else { return }
-
-        pairedHistoryIDs = []
-        persistPairedHistory()
-        persistLastConnectedDates()
-        persistPinnedRecentIDs()
-
-        Haptics.shared.tap()
-    }
-
-    private func clearAutoConnectSuppression() {
-        guard autoConnectSuppressed else { return }
-
-        autoConnectSuppressed = false
-        UserDefaults.standard.removeObject(
-            forKey: AppSettings.Keys.autoConnectSuppressed
-        )
-    }
-
-    /// An explicit user request to connect (Reconnect button, menu
-    /// row, device selection): lifts a forget's auto-reconnect
-    /// suppression.
+    /// An explicit request to connect (Reconnect, Retry, choosing a TV).
+    /// It is the only thing that may wake a sleeping TV or try again
+    /// after the TV turned Orbit away.
     func connectFromUserAction() {
         requestedWakeDeviceID = nil
         if let device = currentDevice, connectionState == .unavailable || connectionState == .off,
-           pairedHistoryIDs.contains(device.id), expectedIdentity(for: device) == device.id,
+           hasConnectedBefore(device.id), expectedIdentity(for: device) == device.id,
            !device.wakeAddresses.isEmpty {
             requestedWakeDeviceID = device.id
         }
-        clearAutoConnectSuppression()
         repairRequiredDeviceID = nil
         if let id = currentDevice?.id { lastRecovery.removeValue(forKey: id) }
-        connect()
-    }
-
-    /// The launch-time connect: after a forget it still resolves
-    /// entitlements but shows the empty pairing state instead of
-    /// auto-reconnecting to the forgotten TV.
-    func connectFromLaunch() {
-        guard !autoConnectSuppressed else {
-            guard !purchases.entitlementsResolved else { return }
-
-            entitlementTask?.cancel()
-            entitlementTask = Task { @MainActor [weak self] in
-                guard let self else { return }
-
-                await self.purchases.refreshEntitlements()
-
-                guard !Task.isCancelled else {
-                    return
-                }
-
-                self.entitlementTask = nil
-                self.enforceFreeSelectionIfNeeded()
-            }
-            return
-        }
-
         connect()
     }
 
@@ -2890,15 +2579,6 @@ final class AppModel {
         default:
             return false
         }
-    }
-
-    var proGateContextMessage: String? {
-        guard !purchases.isPremium,
-              let candidate = pendingProCandidate else {
-            return nil
-        }
-
-        return "Free includes one TV. Upgrade to add \(candidate.name), or replace your current TV for free."
     }
 
     var pendingProCandidateName: String? {
@@ -2950,15 +2630,16 @@ final class AppModel {
     func prepareSelection(
         _ device: TVDevice
     ) async -> Bool {
+        // A background reconnect starts a new session, but must not discard
+        // the TV being chosen here. Only a newer choice may.
         selectionRequest += 1
         let request = selectionRequest
-        let epoch = sessionEpoch
         if let saved = deviceStore.devices.first(where: {
             expectedIdentity(for: $0) != nil && deviceStore.matchesStoredDevice(device, id: $0.id)
         }), saved.host != device.host,
            let expected = expectedIdentity(for: saved) {
             let identified = await TVReconnectDiscovery.identify(candidate: device, expectedID: expected)
-            guard !Task.isCancelled, sessionEpoch == epoch, selectionRequest == request else { return false }
+            guard !Task.isCancelled, isForeground, selectionRequest == request else { return false }
             if let identified {
                 deviceStore.updateVerifiedEndpoint(savedID: saved.id, candidate: identified)
             }
@@ -3025,7 +2706,7 @@ final class AppModel {
             identified = nil
         }
 
-        guard !Task.isCancelled, sessionEpoch == epoch, selectionRequest == request else { return false }
+        guard !Task.isCancelled, isForeground, selectionRequest == request else { return false }
         if let identified {
             guard identified.id == freeID ||
                     deviceStore.matchesStoredDevice(
@@ -3053,6 +2734,7 @@ final class AppModel {
 
     @discardableResult
     func select(_ candidate: TVDevice) -> Bool {
+        selectionRequest += 1
         requestedWakeDeviceID = nil
         // A matching discovery alias is useful for selection, not proof
         // that the candidate's endpoint belongs to a saved paired TV.
@@ -3138,7 +2820,7 @@ final class AppModel {
                 return
             }
 
-            self.connectFromUserAction()
+            self.connect()
         }
 
         return true
@@ -3362,8 +3044,8 @@ final class AppModel {
             UserDefaults.standard.set(device.id, forKey: AppSettings.Keys.freeDeviceID)
         }
 
+        selectionRequest += 1
         requestedWakeDeviceID = nil
-        clearAutoConnectSuppression()
         repairRequiredDeviceID = nil
         lastRecovery.removeValue(forKey: device.id)
         deviceStore.select(device)
@@ -3373,7 +3055,7 @@ final class AppModel {
 
     private func expectedIdentity(for device: TVDevice) -> String? {
         guard let identity = TVReconnectIdentity.expectedID(for: device) else { return nil }
-        if device.platform == .androidTV || pairedHistoryIDs.contains(device.id) {
+        if device.platform == .androidTV || hasConnectedBefore(device.id) {
             return identity
         }
         switch device.platform {
@@ -3388,7 +3070,7 @@ final class AppModel {
     }
 
     func connect() {
-        guard isForeground, !autoConnectSuppressed, pairingAttempt == nil else { return }
+        guard isForeground, pairingAttempt == nil else { return }
         if let id = currentDevice?.id, repairRequiredDeviceID == id { return }
         guard networkAvailable != false else {
             requestedWakeDeviceID = nil
@@ -3618,7 +3300,6 @@ final class AppModel {
         }
 
         let shouldReconnect =
-            !autoConnectSuppressed &&
             networkAvailable != false &&
             repairRequiredDeviceID != currentDevice?.id &&
             (wasBackgrounded ||
@@ -3701,7 +3382,7 @@ final class AppModel {
     }
 
     private func recordSuccessfulConnection(_ device: TVDevice) {
-        markLastPairedDevice(device.id)
+        markConnected(device.id)
         LastReachedTVStore.save(device)
         discovery.refreshLastReachedRecord()
     }
@@ -3754,6 +3435,31 @@ final class AppModel {
             return true
         } catch {
             guard ownsSession(adapter, epoch: epoch), pairingAttempt == attempt else { return false }
+            lastControlError = userFacingMessage(for: error)
+            return false
+        }
+    }
+
+    /// Asks the TV for a fresh code. A rejected code ends the TV's
+    /// pairing session, so typing another one into it can never work.
+    func restartPairing() async -> Bool {
+        guard isForeground, requiresPairing, let adapter else { return false }
+
+        let epoch = sessionEpoch
+        lastControlError = nil
+
+        do {
+            let requirement = try await adapter.pairingRequirement()
+
+            guard ownsSession(adapter, epoch: epoch), requiresPairing else {
+                return false
+            }
+
+            pairingRequirement = requirement
+            return true
+        } catch {
+            guard ownsSession(adapter, epoch: epoch) else { return false }
+
             lastControlError = userFacingMessage(for: error)
             return false
         }
@@ -3813,7 +3519,6 @@ final class AppModel {
                     self.applyControlError(error)
                 }
             }
-            Haptics.shared.tap()
         } else {
             guard nativeHoldGestures.removeValue(forKey: token) == command,
                   let adapter else { return }
@@ -3838,29 +3543,27 @@ final class AppModel {
         }
     }
 
+    /// Returns whether the press was taken, so the control can confirm it.
+    @discardableResult
     func send(
         _ command: RemoteCommand,
         isRepeat: Bool = false
-    ) {
-        guard isForeground else { return }
+    ) -> Bool {
+        guard isForeground else { return false }
 
         if connectionState == .connecting ||
             requiresPairing {
-            return
+            return false
         }
 
         if connectionState == .unavailable,
            !requiresPairing {
             reconnectAttempt = 0
             connect()
-
-            if !isRepeat {
-                Haptics.shared.tap()
-            }
-            return
+            return true
         }
 
-        guard let adapter else { return }
+        guard let adapter else { return false }
         let epoch = sessionEpoch
 
         let accepted = commandQueue.enqueue(
@@ -3897,9 +3600,7 @@ final class AppModel {
             }
         }
 
-        if accepted {
-            Haptics.shared.tap()
-        }
+        return accepted
     }
 
     /// Resends the command that last failed — the error toast's Retry
@@ -4010,10 +3711,31 @@ final class AppModel {
         }
     }
 
-    func forgetCurrentDevice() {
-        requestedWakeDeviceID = nil
-        guard let device = currentDevice else { return }
+    /// Removes a saved TV with everything Orbit keeps about it. When it
+    /// is the one in use, Orbit moves on to the last used other TV.
+    func forget(_ device: TVDevice) {
+        let nextID = otherSavedTVs.first { $0.id != device.id }?.id
+        let isCurrent = currentDevice?.id == device.id
 
+        favorites.removeAll(for: device.id)
+        forgetConnectionHistory(of: device.id)
+        lastRecovery.removeValue(forKey: device.id)
+        if repairRequiredDeviceID == device.id { repairRequiredDeviceID = nil }
+
+        if let record = discovery.lastReachedRecord,
+           record.platformRawValue == device.platform.rawValue,
+           record.host.lowercased() == device.host.lowercased() {
+            discovery.forgetLastReachedTV()
+        }
+
+        guard isCurrent else {
+            deviceStore.remove(device)
+            persistLastConnectedDates()
+            return
+        }
+
+        selectionRequest += 1
+        requestedWakeDeviceID = nil
         connectTask?.cancel()
         connectTask = nil
         reconnectTask?.cancel()
@@ -4026,8 +3748,9 @@ final class AppModel {
         let previousAdapter = adapter
         adapter = nil
 
-        favorites.removeAll(for: device.id)
-        deviceStore.remove(device)
+        transientSelectedDevice = nil
+        deviceStore.remove(device, selecting: nextID)
+        persistLastConnectedDates()
 
         if let previousAdapter { enqueueDisconnect(previousAdapter) }
         let epoch = sessionEpoch
@@ -4061,7 +3784,7 @@ final class AppModel {
         let previousAdapter = adapter
         let replacement = currentDevice.map { makeSessionAdapter(for: $0) }
         adapter = replacement
-        connectionState = autoConnectSuppressed || networkAvailable == false ||
+        connectionState = networkAvailable == false ||
             (repairRequiredDeviceID != nil && repairRequiredDeviceID == currentDevice?.id) ? .unavailable : .connecting
         currentCapabilities = currentDevice?.capabilities ?? []
         pairingRequirement = .none
@@ -4187,7 +3910,7 @@ final class AppModel {
     ) {
         guard isForeground, networkAvailable != false,
               repairRequiredDeviceID != deviceID,
-              !autoConnectSuppressed, !requiresPairing else {
+              !requiresPairing else {
             return
         }
 
@@ -4232,7 +3955,7 @@ final class AppModel {
         case .unreachable, .transport: break
         default: return false
         }
-        guard pairedHistoryIDs.contains(device.id), expectedIdentity(for: device) == device.id,
+        guard hasConnectedBefore(device.id), expectedIdentity(for: device) == device.id,
               !device.wakeAddresses.isEmpty else { return false }
         let now = Date()
         if let previous = lastWakeAttempt[device.id], now.timeIntervalSince(previous) < 30 { return false }
@@ -4273,7 +3996,7 @@ final class AppModel {
         invalidateSession()
         pairingRequirement = .none
         connectionState = .unavailable
-        if !autoConnectSuppressed, repairRequiredDeviceID != currentDevice?.id {
+        if repairRequiredDeviceID != currentDevice?.id {
             lastControlError = "Waiting for network. Orbit will reconnect when the network returns."
         }
         let previous = backgroundDisconnect
@@ -4289,8 +4012,7 @@ final class AppModel {
               currentDevice != nil,
               connectionState == .unavailable,
               !requiresPairing,
-              repairRequiredDeviceID != currentDevice?.id,
-              !autoConnectSuppressed else {
+              repairRequiredDeviceID != currentDevice?.id else {
             return
         }
 
@@ -4404,6 +4126,7 @@ final class AppModel {
         let message = userFacingMessage(for: error)
         lastControlError = message
         controlFailureCount += 1
+        Haptics.shared.play(.failure)
 
         // Optional-command permission errors are not revocation; only the
         // adapter's explicit pairingRevoked event may park the session.

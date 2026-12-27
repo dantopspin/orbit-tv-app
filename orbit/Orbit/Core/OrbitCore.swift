@@ -101,27 +101,13 @@ struct AppSettings {
         static let savedDevices = "orbit.savedDevices"
         /// Local recovery copy of an unreadable native saved-TV record.
         static let savedDevicesRecovery = "orbit.savedDevicesRecovery"
-        /// ID of the last TV a successful connection reached, so Orbit
-        /// can offer one-tap reconnection to that TV on the next launch.
+        /// Written by older versions only. Finding either one means this
+        /// is an update, not a fresh install.
         static let lastPairedDeviceID = "orbit.lastPairedDeviceID"
-        /// IDs of the last paired TVs, most recent first (max 3), so
-        /// the pairing menu can offer one-tap reconnection to any of
-        /// them.
         static let pairedHistoryIDs = "orbit.pairedHistoryIDs"
-        /// Set after the user forgets the TV the session belonged to:
-        /// the next launch shows the empty pairing state instead of
-        /// auto-reconnecting to the forgotten TV.
-        static let autoConnectSuppressed = "orbit.autoConnectSuppressed"
-        /// Epoch seconds of each TV's last successful connection,
-        /// keyed by device ID, so the pairing menu can show a relative
-        /// "last connected" time under each recent TV.
+        /// Epoch seconds of each saved TV's last successful connection,
+        /// keyed by device ID.
         static let lastConnectedAt = "orbit.lastConnectedAt"
-        /// Device IDs pinned in the Recent TVs menu — they always lead
-        /// the section, in history order.
-        static let pinnedRecentDeviceIDs = "orbit.pinnedRecentDeviceIDs"
-        /// How the Recent TVs section is ordered — pairing history or
-        /// alphabetically — persisted across launches.
-        static let recentSortOrder = "orbit.recentSortOrder"
         static let premiumOverride = "orbit.premiumOverride"
         static let postPairingPaywallShown = "orbit.postPairingPaywallShown"
         /// Start-of-trial-end-day timestamp of the last trial banner the
@@ -137,57 +123,49 @@ struct AppSettings {
     }
 }
 
-// Semantic design tokens shared by every Orbit screen. System colors
-// resolve automatically for light, dark and increased-contrast appearances.
-enum OrbitDesign {
-    static let controlRadius: CGFloat = 22
-    static let panelRadius: CGFloat = 18
-    static let primaryButtonHeight: CGFloat = 54
-    static let minimumTouchTarget: CGFloat = 44
-    static let pressScale: CGFloat = 0.985
-    static let pressDuration: Double = 0.10
-    static let pressOverlayOpacity: Double = 0.08
-    static let disabledOpacity: Double = 0.55
-
-    enum Elevation: Equatable {
-        case control, panel, raisedPanel, subtlePanel, floating, hero, power, selected, unselected
-
-        var metrics: (opacity: Double, radius: CGFloat, y: CGFloat) {
-            switch self {
-            case .control: return (0.05, 6, 3)
-            case .panel: return (0.06, 10, 4)
-            case .raisedPanel: return (0.05, 8, 3)
-            case .subtlePanel: return (0.035, 8, 3)
-            case .floating: return (0.08, 12, 4)
-            case .hero: return (0.08, 14, 6)
-            case .power: return (0.22, 10, 4)
-            case .selected: return (0.055, 8, 3)
-            case .unselected: return (0.035, 5, 3)
-            }
-        }
-    }
-}
-
 extension Color {
-    static let orbitAccent = Color.primary
-    static let orbitOnAccent = Color(uiColor: .systemBackground)
-    static let orbitSuccess = Color(uiColor: .systemGreen)
-    static let orbitWarning = Color(uiColor: .systemOrange)
-    static let orbitSubtleSurface = Color.primary.opacity(0.045)
     static let orbitBackground = Color(uiColor: .systemGroupedBackground)
     /// Flat card wash — a quiet step up from the canvas instead of an
     /// opaque card, so content sits directly on the background with
     /// muted `orbitSeparator` dividers doing the grouping.
-    static let orbitSurface = Color.primary.opacity(0.07)
+    static let orbitSurface = orbitDynamic(
+        light: UIColor(white: 0, alpha: 0.07),
+        dark: UIColor(white: 1, alpha: 0.11)
+    )
+    /// A round icon badge sitting on top of `orbitSurface`.
+    static let orbitBadge = orbitDynamic(
+        light: UIColor(white: 0, alpha: 0.06),
+        dark: UIColor(white: 1, alpha: 0.09)
+    )
+    /// Secondary text that stays readable on `orbitSurface`.
+    static let orbitSecondary = orbitDynamic(
+        light: UIColor(red: 0.36, green: 0.36, blue: 0.38, alpha: 1),
+        dark: UIColor(red: 0.68, green: 0.68, blue: 0.70, alpha: 1)
+    )
+    static let orbitError = orbitDynamic(
+        light: UIColor(red: 0.70, green: 0.15, blue: 0.12, alpha: 1),
+        dark: UIColor(red: 1.00, green: 0.54, blue: 0.50, alpha: 1)
+    )
+    static let orbitErrorSurface = orbitDynamic(
+        light: UIColor(red: 1.00, green: 0.23, blue: 0.19, alpha: 0.14),
+        dark: UIColor(red: 1.00, green: 0.27, blue: 0.23, alpha: 0.24)
+    )
+    static let orbitConnected = orbitDynamic(
+        light: UIColor(red: 0.14, green: 0.54, blue: 0.24, alpha: 1),
+        dark: UIColor(red: 0.19, green: 0.82, blue: 0.35, alpha: 1)
+    )
     static let orbitSurfaceRaised = Color(uiColor: .tertiarySystemGroupedBackground)
     static let orbitSeparator = Color(uiColor: .separator).opacity(0.30)
     static let orbitPower = Color(red: 0.95, green: 0.20, blue: 0.18)
-    static let orbitOnPower = Color.white
+
+    private static func orbitDynamic(light: UIColor, dark: UIColor) -> Color {
+        Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? dark : light })
+    }
 }
 
 private struct OrbitRaisedPanelModifier: ViewModifier {
     let cornerRadius: CGFloat
-    let elevation: OrbitDesign.Elevation
+    let shadowOpacity: Double
 
     func body(content: Content) -> some View {
         content
@@ -198,114 +176,187 @@ private struct OrbitRaisedPanelModifier: ViewModifier {
                 )
                 .fill(Color.orbitSurface)
             )
-            .orbitShadow(elevation)
+                        .shadow(
+                color: Color.black.opacity(
+                    shadowOpacity
+                ),
+                radius: 8,
+                x: 0,
+                y: 3
+            )
     }
 }
 
 extension View {
-    func orbitShadow(_ elevation: OrbitDesign.Elevation) -> some View {
-        let metrics = elevation.metrics
-        return shadow(
-            color: (elevation == .power ? Color.orbitPower : Color.black)
-                .opacity(metrics.opacity),
-            radius: metrics.radius, x: 0, y: metrics.y
-        )
-    }
-
     func orbitRaisedPanel(
-        cornerRadius: CGFloat = OrbitDesign.panelRadius,
-        elevation: OrbitDesign.Elevation = .raisedPanel
+        cornerRadius: CGFloat = 18,
+        shadowOpacity: Double = 0.05
     ) -> some View {
         modifier(
             OrbitRaisedPanelModifier(
                 cornerRadius: cornerRadius,
-                elevation: elevation
+                shadowOpacity: shadowOpacity
             )
         )
     }
 }
 
-struct OrbitPressStyle: ButtonStyle {
-    var cornerRadius: CGFloat = OrbitDesign.controlRadius
+// MARK: - Motion
+//
+// Every animation in the app comes from here. Motion only confirms a
+// change: fades and a short press, no springs, slides or decoration.
+// Sheets and navigation keep the iOS defaults.
+
+enum OrbitMotion {
+    /// A pressed key returning to rest. Pressing down is instant.
+    static let release = Animation.easeOut(duration: 0.10)
+    /// Anything appearing, disappearing or swapping in place.
+    static let fade = Animation.easeOut(duration: 0.15)
+    static let pressedScale: CGFloat = 0.98
+}
+
+private struct OrbitPressEffect: ViewModifier {
+    let isPressed: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.isEnabled) private var isEnabled
 
-    init(cornerRadius: CGFloat = OrbitDesign.controlRadius) {
-        self.cornerRadius = cornerRadius
-    }
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(
-                configuration.isPressed && !reduceMotion && isEnabled
-                ? OrbitDesign.pressScale
-                : 1
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(
-                        configuration.isPressed && isEnabled
-                        ? Color.orbitAccent.opacity(OrbitDesign.pressOverlayOpacity)
-                        : Color.clear
-                    )
-                    .allowsHitTesting(false)
-            )
-            .opacity(isEnabled ? 1 : OrbitDesign.disabledOpacity)
-            .animation(
-                reduceMotion || configuration.isPressed ? nil : .easeOut(duration: OrbitDesign.pressDuration),
-                value: configuration.isPressed
-            )
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(isPressed && !reduceMotion ? OrbitMotion.pressedScale : 1)
+            .animation(isPressed ? nil : OrbitMotion.release, value: isPressed)
     }
 }
 
-struct OrbitPrimaryButtonStyle: ButtonStyle {
-    var height: CGFloat = OrbitDesign.primaryButtonHeight
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.isEnabled) private var isEnabled
+extension View {
+    /// The pressed look of a key: a gray wash and a slight shrink.
+    func orbitPressed(_ isPressed: Bool, cornerRadius: CGFloat) -> some View {
+        orbitPressed(
+            isPressed,
+            shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        )
+    }
 
-    init(height: CGFloat = OrbitDesign.primaryButtonHeight) {
-        self.height = height
+    func orbitPressed<S: Shape>(_ isPressed: Bool, shape: S) -> some View {
+        overlay(
+            shape
+                .fill(isPressed ? Color.primary.opacity(0.08) : Color.clear)
+                .allowsHitTesting(false)
+        )
+        .modifier(OrbitPressEffect(isPressed: isPressed))
+    }
+}
+
+struct OrbitPressStyle: ButtonStyle {
+    let shape: AnyShape
+    var onPressChange: ((Bool) -> Void)?
+
+    init(cornerRadius: CGFloat = 22) {
+        shape = AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+
+    init(shape: AnyShape, onPressChange: ((Bool) -> Void)? = nil) {
+        self.shape = shape
+        self.onPressChange = onPressChange
     }
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.headline)
-            .foregroundStyle(Color.orbitOnAccent)
-            .frame(maxWidth: .infinity)
-            .frame(height: height)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(Color.orbitAccent.opacity(configuration.isPressed && isEnabled ? 0.78 : 1))
-            )
-            .scaleEffect(
-                configuration.isPressed && !reduceMotion && isEnabled
-                ? OrbitDesign.pressScale : 1
-            )
-            .opacity(isEnabled ? 1 : OrbitDesign.disabledOpacity)
-            .animation(
-                reduceMotion || configuration.isPressed ? nil : .easeOut(duration: OrbitDesign.pressDuration),
-                value: configuration.isPressed
-            )
+            .orbitPressed(configuration.isPressed, shape: shape)
+            .onChange(of: configuration.isPressed) { _, pressed in
+                onPressChange?(pressed)
+            }
     }
+}
+
+/// The one black main action on a screen. Gray while it can't be used.
+struct OrbitPrimaryButtonStyle: ButtonStyle {
+    var height: CGFloat = 56
+
+    func makeBody(configuration: Configuration) -> some View {
+        PrimaryButton(configuration: configuration, height: height)
+    }
+
+    private struct PrimaryButton: View {
+        let configuration: Configuration
+        let height: CGFloat
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .font(.headline)
+                .foregroundStyle(
+                    isEnabled ? Color(uiColor: .systemBackground) : .orbitSecondary
+                )
+                .padding(.horizontal, 20)
+                .frame(maxWidth: .infinity, minHeight: height)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(
+                            isEnabled
+                            ? Color.primary.opacity(configuration.isPressed ? 0.78 : 1)
+                            : .orbitSurface
+                        )
+                )
+                .contentShape(Capsule())
+                .modifier(OrbitPressEffect(isPressed: configuration.isPressed))
+        }
+    }
+}
+
+// MARK: - Haptics
+//
+// Views say what happened; only this file decides how it feels.
+// Controls report presses. The model reports only failed commands,
+// so one touch never buzzes twice.
+
+enum OrbitFeedback {
+    /// A key was sent to the TV, or an ordinary action was taken.
+    case key
+    /// OK and Power.
+    case confirm
+    /// A held key started repeating. The repeats themselves are silent.
+    case repeatStart
+    /// A choice changed: mode, pin, favorite, swipe step.
+    case selection
+    /// Pairing or purchase completed.
+    case success
+    /// A command or pairing failed.
+    case failure
 }
 
 @MainActor
 final class Haptics {
     static let shared = Haptics()
+
+    // Kept alive so prepare() can cut latency on the next press.
+    private let light = UIImpactFeedbackGenerator(style: .light)
+    private let medium = UIImpactFeedbackGenerator(style: .medium)
+    private let picker = UISelectionFeedbackGenerator()
+    private let outcome = UINotificationFeedbackGenerator()
+    private var lastFailure = Date.distantPast
+
     private init() {}
-    private lazy var impactGenerator = UIImpactFeedbackGenerator(style: .light)
-    private lazy var selectionGenerator = UISelectionFeedbackGenerator()
 
-    func tap() {
+    func play(_ feedback: OrbitFeedback) {
         guard UserDefaults.standard.object(forKey: AppSettings.Keys.hapticsEnabled) as? Bool ?? true else { return }
-        impactGenerator.impactOccurred(intensity: 0.65)
-        impactGenerator.prepare()
-    }
 
-    func selection() {
-        guard UserDefaults.standard.object(forKey: AppSettings.Keys.hapticsEnabled) as? Bool ?? true else { return }
-        selectionGenerator.selectionChanged()
-        selectionGenerator.prepare()
+        switch feedback {
+        case .key, .repeatStart:
+            light.impactOccurred()
+            light.prepare()
+        case .confirm:
+            medium.impactOccurred()
+            medium.prepare()
+        case .selection:
+            picker.selectionChanged()
+            picker.prepare()
+        case .success:
+            outcome.notificationOccurred(.success)
+        case .failure:
+            // Several queued commands can fail together: buzz once.
+            guard Date().timeIntervalSince(lastFailure) > 1 else { return }
+            lastFailure = Date()
+            outcome.notificationOccurred(.error)
+        }
     }
 }
 

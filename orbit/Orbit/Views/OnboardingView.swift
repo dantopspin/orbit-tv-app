@@ -1,234 +1,284 @@
 import SwiftUI
 
+/// Two screens: what Orbit is, then what iPhone is about to ask.
+/// Finishing opens Find TV, which triggers the Local Network question.
 struct OnboardingFlowView: View {
     @AppStorage(AppSettings.Keys.onboardingCompleted) private var onboardingCompleted = false
     @AppStorage(AppSettings.Keys.tvSetupDeferred) private var tvSetupDeferred = true
-    @State private var page = 0
-
-    private let count = 4
+    @State private var showConnect = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            TabView(selection: $page) {
-                WelcomePage().tag(0)
-                NavigationTutorialPage().tag(1)
-                KeyboardTutorialPage().tag(2)
-                LocalNetworkPage().tag(3)
+        NavigationStack {
+            WelcomeScreen {
+                Haptics.shared.play(.key)
+                showConnect = true
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-
-            HStack(spacing: 7) {
-                ForEach(0..<count, id: \.self) { index in
-                    Circle()
-                        .fill(index == page ? Color.primary : Color.secondary.opacity(0.25))
-                        .frame(width: 6, height: 6)
-                        .animation(.easeInOut(duration: 0.18), value: page)
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $showConnect) {
+                ConnectScreen {
+                    Haptics.shared.play(.key)
+                    tvSetupDeferred = false
+                    onboardingCompleted = true
                 }
             }
-            .padding(.bottom, 20)
-
-            VStack(spacing: 10) {
-                Button(page == count - 1 ? "Set Up My TV" : "Continue") {
-                    Haptics.shared.selection()
-
-                    if page < count - 1 {
-                        withAnimation(.easeInOut(duration: 0.22)) {
-                            page += 1
-                        }
-                    } else {
-                        tvSetupDeferred = false
-                        onboardingCompleted = true
-                    }
-                }
-                .buttonStyle(OrbitPrimaryButtonStyle())
-
-                if page == count - 1 {
-                    Button("Later") {
-                        Haptics.shared.selection()
-                        tvSetupDeferred = true
-                        onboardingCompleted = true
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(minHeight: OrbitDesign.minimumTouchTarget)
-                    .accessibilityHint(
-                        "Finish setup later from Orbit."
-                    )
-                }
-            }
-            .padding(.horizontal, 22)
-            .padding(.bottom, 18)
         }
-        .background(Color.orbitBackground)
+        .tint(.primary)
     }
 }
 
-private struct WelcomePage: View {
+private struct WelcomeScreen: View {
+    let onContinue: () -> Void
+
     var body: some View {
-        OnboardingPage(
-            title: "Welcome to Orbit",
-            subtitle: "Your TV remote, on iPhone."
-        ) {
-            OrbitMark(size: 116)
-                .padding(.bottom, 18)
-
-            VStack(alignment: .leading, spacing: 0) {
-                FeatureLine(icon: "iphone", text: "A simple, powerful remote for your TV.")
-                Divider()
-                    .background(Color.orbitSeparator)
-                    .padding(.leading, 46)
-                FeatureLine(icon: "person.crop.circle.badge.xmark", text: "No account required.")
-                Divider()
-                    .background(Color.orbitSeparator)
-                    .padding(.leading, 46)
-                FeatureLine(icon: "wifi", text: "Works on your local network.")
-            }
-            .frame(maxWidth: 300)
-        }
-    }
-}
-
-private struct NavigationTutorialPage: View {
-    var body: some View {
-        OnboardingPage(
-            title: "Easy to navigate",
-            subtitle: "Use the D-pad or touchpad to move around your TV."
-        ) {
-            DPadView(onCommand: { _, _ in })
-                .frame(width: 225, height: 225)
-                .allowsHitTesting(false)
-        }
-    }
-}
-
-private struct KeyboardTutorialPage: View {
-    var body: some View {
-        OnboardingPage(
-            title: "Type with ease",
-            subtitle: "Use your iPhone keyboard to type on your TV."
-        ) {
-            VStack(spacing: 14) {
-                HStack {
-                    Image(systemName: "magnifyingglass")
-                    Text("Search on TV…")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .frame(height: 50)
-                .orbitRaisedPanel(
-                    cornerRadius: 16
+        OrbitScreen(spacing: 0, fillsHeight: true) {
+            SetupIntro(
+                title: "Welcome to Orbit",
+                message: "Your TV remote, on your iPhone."
+            ) {
+                RemotePicture()
+            } facts: {
+                OrbitFact(
+                    symbol: .icon("dpad"),
+                    title: "Arrows, volume and power",
+                    detail: "Free for one TV",
+                    fillsWidth: false
                 )
-
-                Image(systemName: "keyboard")
-                    .font(.system(size: 74, weight: .light))
-                    .foregroundStyle(.secondary)
-                    .frame(height: 130)
-            }
-            .frame(maxWidth: 300)
-        }
-    }
-}
-
-private struct LocalNetworkPage: View {
-    var body: some View {
-        OnboardingPage(
-            title: "Connect to your TV",
-            subtitle: "Next, your iPhone will ask for Local Network access."
-        ) {
-            VStack(alignment: .leading, spacing: 10) {
-                FeatureLine(
-                    icon: "checkmark.circle",
-                    text: "Tap Allow so Orbit can find your TV."
+                OrbitFact(
+                    symbol: .icon("person"),
+                    title: "No account",
+                    detail: "Nothing to sign up for",
+                    fillsWidth: false
                 )
-                FeatureLine(
-                    icon: "tv",
-                    text: "Supports Samsung Tizen, LG webOS, and Google TV / Android TV."
-                )
-                FeatureLine(
-                    icon: "wifi",
-                    text: "Your iPhone and TV need to be on the same Wi-Fi."
-                )
-                FeatureLine(
-                    icon: "lock.shield",
-                    text: "Remote commands stay on your Wi-Fi."
+                OrbitFact(
+                    symbol: .icon("wifi"),
+                    title: "Stays on your Wi-Fi",
+                    detail: "Commands go straight to your TV",
+                    fillsWidth: false
                 )
             }
-            .frame(maxWidth: 310)
-        }
-    }
-}
-
-private struct OnboardingPage<Content: View>: View {
-    let title: String
-    let subtitle: String
-    let content: Content
-
-    init(
-        title: String,
-        subtitle: String,
-        @ViewBuilder content: () -> Content
-    ) {
-        self.title = title
-        self.subtitle = subtitle
-        self.content = content()
-    }
-
-    var body: some View {
-        VStack(spacing: 22) {
-            Spacer(minLength: 40)
-            content
-
-            Text(title)
-                .font(.system(size: 30, weight: .bold, design: .default))
-                .multilineTextAlignment(.center)
-
-            Text(subtitle)
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 34)
-
-            Spacer()
-        }
-        .padding(.horizontal, 20)
-    }
-}
-
-private struct FeatureLine: View {
-    let icon: String
-    let text: String
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(
-                    .system(
-                        size: 15,
-                        weight: .semibold
-                    )
-                )
-                .frame(
-                    width: 34,
-                    height: 34
-                )
-                .background(
-                    Circle()
-                        .fill(
-                            Color.orbitSubtleSurface
-                        )
-                )
-                .foregroundStyle(.primary)
-
-            Text(text)
-                .font(
-                    .subheadline.weight(.medium)
-                )
+            .padding(.top, OrbitLayout.isSmallPhone ? 0 : 8)
 
             Spacer(minLength: 0)
+        } footer: {
+            Button("Get Started", action: onContinue)
+                .buttonStyle(OrbitPrimaryButtonStyle())
         }
-        .padding(.vertical, 12)
     }
+}
+
+private struct ConnectScreen: View {
+    let onContinue: () -> Void
+
+    var body: some View {
+        OrbitScreen(spacing: 0, fillsHeight: true) {
+            Spacer(minLength: 0)
+
+            SetupIntro(
+                title: "Connect Your TV",
+                message: "Three things and you’re ready."
+            ) {
+                ConnectionPicture()
+            } facts: {
+                OrbitFact(
+                    symbol: .number(1),
+                    title: "Turn on your TV",
+                    detail: "Samsung, LG, Google TV or Android TV",
+                    fillsWidth: false
+                )
+                OrbitFact(
+                    symbol: .number(2),
+                    title: "Use the same Wi-Fi",
+                    detail: "For both your iPhone and your TV",
+                    fillsWidth: false
+                )
+                OrbitFact(
+                    symbol: .number(3),
+                    title: "Tap Allow when iPhone asks",
+                    detail: "That’s how Orbit finds your TV",
+                    fillsWidth: false
+                )
+            }
+
+            Spacer(minLength: 0)
+        } footer: {
+            Button("Find My TV", action: onContinue)
+                .buttonStyle(OrbitPrimaryButtonStyle())
+        }
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// A picture, a title and a short centered list. The picture only
+/// decorates, so it makes way for the words at accessibility sizes.
+private struct SetupIntro<Picture: View, Facts: View>: View {
+    let title: String
+    let message: String
+    @ViewBuilder let picture: () -> Picture
+    @ViewBuilder let facts: () -> Facts
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let isSmall = OrbitLayout.isSmallPhone
+
+        VStack(spacing: isSmall ? 20 : 32) {
+            VStack(spacing: isSmall ? 0 : 16) {
+                if !dynamicTypeSize.isAccessibilitySize {
+                    picture()
+                        .accessibilityHidden(true)
+                }
+
+                OrbitHero(title: title, message: message, systemImage: nil)
+            }
+
+            VStack(alignment: .leading, spacing: isSmall ? 12 : 20) {
+                facts()
+            }
+        }
+    }
+}
+
+// MARK: - Pictures
+
+/// The top of the real remote, fading out at the bottom.
+private struct RemotePicture: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    /// Shorter at the largest regular text sizes, so the list below
+    /// still fits above the button.
+    private var visibleHeight: CGFloat {
+        if dynamicTypeSize >= .xxLarge {
+            return OrbitLayout.isSmallPhone ? 180 : 250
+        }
+        if OrbitLayout.isSmallPhone { return 290 }
+        return UIScreen.main.bounds.height < 900 ? 340 : 390
+    }
+
+    private var scale: CGFloat {
+        OrbitLayout.isSmallPhone ? 0.88 : 1
+    }
+
+    var body: some View {
+        Canvas { context, _ in
+            context.scaleBy(x: scale, y: scale)
+
+            func fill(_ rect: CGRect, radius: CGFloat, _ color: Color) {
+                context.fill(
+                    Path(roundedRect: rect, cornerRadius: radius, style: .continuous),
+                    with: .color(color)
+                )
+            }
+
+            func circle(x: CGFloat, y: CGFloat, radius: CGFloat, _ color: Color) {
+                context.fill(
+                    Path(ellipseIn: CGRect(
+                        x: x - radius,
+                        y: y - radius,
+                        width: radius * 2,
+                        height: radius * 2
+                    )),
+                    with: .color(color)
+                )
+            }
+
+            func symbol(_ name: String, x: CGFloat, y: CGFloat, size: CGFloat, _ color: Color) {
+                context.draw(
+                    Text(Image(systemName: name))
+                        .font(.system(size: size, weight: .bold))
+                        .foregroundStyle(color),
+                    at: CGPoint(x: x, y: y)
+                )
+            }
+
+            fill(CGRect(x: 0, y: 0, width: 260, height: 480), radius: 44, .orbitPictureFrame)
+            fill(CGRect(x: 8, y: 8, width: 244, height: 480), radius: 37, .orbitBackground)
+
+            fill(CGRect(x: 24, y: 28, width: 150, height: 36), radius: 18, .orbitSurface)
+            circle(x: 42, y: 46, radius: 4.5, .orbitConnected)
+            context.draw(
+                Text("Living Room")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.primary),
+                at: CGPoint(x: 56, y: 46),
+                anchor: .leading
+            )
+            circle(x: 218, y: 46, radius: 18, .orbitSurface)
+            symbol("power", x: 218, y: 46, size: 16, .orbitPower)
+
+            circle(x: 130, y: 168, radius: 88, .orbitSurface)
+            circle(x: 130, y: 168, radius: 38, .orbitBadge)
+            circle(x: 130, y: 168, radius: 31, .primary)
+            context.draw(
+                Text("OK")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(Color(uiColor: .systemBackground)),
+                at: CGPoint(x: 130, y: 168)
+            )
+            symbol("chevron.up", x: 130, y: 103, size: 17, .primary)
+            symbol("chevron.down", x: 130, y: 233, size: 17, .primary)
+            symbol("chevron.left", x: 65, y: 168, size: 17, .primary)
+            symbol("chevron.right", x: 195, y: 168, size: 17, .primary)
+
+            // The second row only where there is room to see it.
+            for y in visibleHeight > 340 ? [272.0, 326.0] : [272.0] {
+                fill(CGRect(x: 24, y: y, width: 102, height: 44), radius: 22, .orbitSurface)
+                fill(CGRect(x: 134, y: y, width: 102, height: 44), radius: 22, .orbitSurface)
+            }
+        }
+        .frame(width: 260 * scale, height: visibleHeight * scale)
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0.78),
+                    .init(color: .clear, location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
+    }
+}
+
+/// An iPhone and a TV on the same network.
+private struct ConnectionPicture: View {
+    private let scale: CGFloat = OrbitLayout.isSmallPhone ? 0.9 : 1.2
+
+    var body: some View {
+        Canvas { context, _ in
+            context.scaleBy(x: scale, y: scale)
+
+            func fill(_ rect: CGRect, radius: CGFloat, _ color: Color) {
+                context.fill(
+                    Path(roundedRect: rect, cornerRadius: radius, style: .continuous),
+                    with: .color(color)
+                )
+            }
+
+            let screen = Color(uiColor: .systemBackground)
+
+            fill(CGRect(x: 0, y: 30, width: 52, height: 98), radius: 13, .primary)
+            fill(CGRect(x: 19, y: 37, width: 14, height: 4), radius: 2, screen)
+
+            for x in [70.0, 86.0, 102.0] {
+                fill(CGRect(x: x, y: 75, width: 8, height: 8), radius: 4, .orbitSecondary)
+            }
+
+            fill(CGRect(x: 128, y: 14, width: 152, height: 96), radius: 12, .primary)
+            fill(CGRect(x: 180, y: 118, width: 48, height: 6), radius: 3, .primary)
+            fill(CGRect(x: 146, y: 62, width: 34, height: 30), radius: 7, screen)
+            fill(CGRect(x: 187, y: 62, width: 34, height: 30), radius: 7, screen.opacity(0.35))
+            fill(CGRect(x: 228, y: 62, width: 34, height: 30), radius: 7, screen.opacity(0.35))
+        }
+        .frame(width: 280 * scale, height: 128 * scale)
+    }
+}
+
+private extension Color {
+    static let orbitPictureFrame = Color(uiColor: UIColor {
+        $0.userInterfaceStyle == .dark
+            ? UIColor(red: 0.23, green: 0.23, blue: 0.24, alpha: 1)
+            : .black
+    })
 }
 
 struct OrbitMark: View {
