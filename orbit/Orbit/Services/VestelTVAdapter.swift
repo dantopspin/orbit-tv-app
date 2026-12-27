@@ -149,7 +149,8 @@ final class VestelTVAdapter: TVControlling {
         let code = try VestelWire.keyCode(command)
         let epoch = generation
         let previous = lastPress
-        let press = Task { @MainActor in
+        // Not named like `press(_:)`: Xcode 16 confuses the two.
+        let sending = Task { @MainActor in
             await previous?.value
             try check(epoch)
             guard let address else { throw TVControlError.unreachable }
@@ -164,8 +165,8 @@ final class VestelTVAdapter: TVControlling {
             default: throw TVControlError.rejected(status: reply.status, message: "Your TV didn’t accept that button.")
             }
         }
-        lastPress = Task { _ = await press.result }
-        try await withTaskCancellationHandler { try await press.value } onCancel: { press.cancel() }
+        lastPress = Task { _ = await sending.result }
+        try await withTaskCancellationHandler { try await sending.value } onCancel: { sending.cancel() }
     }
 
     func send(text: String) async throws { throw TVControlError.unsupported }
