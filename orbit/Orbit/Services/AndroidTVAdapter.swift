@@ -362,7 +362,9 @@ final class AndroidTVAdapter: TVControlling {
         ])
     }
 
-    private var hasPairingMarker: Bool {
+    private var hasPairingMarker: Bool { Self.hasStoredPairing(for: device) }
+
+    static func hasStoredPairing(for device: TVDevice) -> Bool {
         (try? PairingCredentialStore.load(
             AndroidTVPairingMarker.self,
             platform: .androidTV,

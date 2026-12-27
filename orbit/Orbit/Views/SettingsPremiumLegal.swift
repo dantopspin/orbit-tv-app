@@ -553,6 +553,10 @@ private struct HelpQuestion: Identifiable {
             answer: "Some TVs can’t be reached while they are off. Turn the TV on with its own remote or power button. Orbit reconnects when the TV is available."
         ),
         HelpQuestion(
+            title: "Can I use Siri or the Action button?",
+            answer: "Yes, once Orbit has connected to your TV. Say “Mute the TV with Orbit”, or pick an Orbit shortcut in Settings → Action Button → Shortcut.\n\nThe Shortcuts app has more: any remote button, inputs, and opening apps with Pro. Put several in one shortcut to run them together."
+        ),
+        HelpQuestion(
             title: "Where is my TV’s address?",
             answer: "Samsung: Settings → Connection or General → Network → Network Status → IP Settings.\n\nLG: Settings → Network → Wi-Fi Connection → your Wi-Fi network.\n\nGoogle TV: Settings → Network & Internet → your Wi-Fi network.\n\nMenu names can vary by model."
         ),

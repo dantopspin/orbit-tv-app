@@ -2483,6 +2483,10 @@ final class AppModel {
         (freeDeviceID: String, candidateDeviceID: String)?
     @ObservationIgnored private let commandQueue = RemoteCommandQueue()
     @ObservationIgnored private var heldPresses = HeldPresses()
+    @ObservationIgnored private var shortcutTask: Task<Void, Error>?
+
+    /// The app and its shortcuts share one model, whichever starts first.
+    static let shared = AppModel()
     @ObservationIgnored private var nativeHoldGestures: [UUID: RemoteCommand] = [:]
     @ObservationIgnored private var sessionEpoch = 0
     @ObservationIgnored private var selectionRequest = 0
@@ -3192,6 +3196,9 @@ final class AppModel {
 
     func connect() {
         guard isForeground, pairingAttempt == nil else { return }
+        // A shortcut can start the app without its screen. The remote connects
+        // when the user opens it, not then.
+        guard UIApplication.shared.applicationState != .background else { return }
         if let id = currentDevice?.id, repairRequiredDeviceID == id { return }
         guard networkAvailable != false else {
             requestedWakeDeviceID = nil
@@ -3742,6 +3749,66 @@ final class AppModel {
         connectionState == .unavailable && reconnectTask != nil && reconnectAttempt <= 1
     }
 
+    // MARK: Shortcuts
+
+    /// The apps or inputs that can be picked in Shortcuts, for every saved TV.
+    func shortcutTargets(_ kind: RemoteFavoriteKind) -> [(id: String, name: String, tv: String)] {
+        let saved = TVShortcutTargets.all()
+        return deviceStore.availableDevices.flatMap { device in
+            (saved[device.id] ?? []).filter { $0.kind == kind }.map {
+                (TVTargetID(deviceID: device.id, targetID: $0.targetID).text, $0.name, device.shortcutName)
+            }
+        }
+    }
+
+    /// Does one thing on a saved TV for Siri, Shortcuts or the Action button.
+    /// Never pairs: a prompt on the TV with nobody looking helps no one.
+    func runShortcut(_ action: TVShortcutAction, deviceID: String? = nil) async throws {
+        guard let device = deviceID.map({ id in deviceStore.availableDevices.first { $0.id == id } })
+                ?? deviceStore.availableDevices.first(where: { $0.id == deviceStore.selectedDeviceID }) else {
+            throw TVShortcutError.noTV
+        }
+
+        await purchases.refreshEntitlements()
+        guard canUse(device) else { throw TVShortcutError.otherTVNeedsPro }
+        if let name = action.proName, !purchases.isPremium { throw TVShortcutError.needsPro(name) }
+
+        // One at a time, so quick presses arrive in order.
+        let previous = shortcutTask
+        let task = Task { @MainActor in
+            _ = await previous?.result
+            if try await self.runShortcutOnOpenRemote(action, device: device) { return }
+            guard self.isPaired(with: device) else { throw TVShortcutError.notPaired(device.shortcutName) }
+            try await TVShortcutSession().run(action, on: self.makeSessionAdapter(for: device))
+        }
+        shortcutTask = task
+        try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    /// Uses the remote's own connection when Orbit is open and connected.
+    private func runShortcutOnOpenRemote(_ action: TVShortcutAction, device: TVDevice) async throws -> Bool {
+        guard isForeground, connectionState == .connected, !requiresPairing,
+              currentDevice?.id == device.id else { return false }
+        switch action {
+        case .press(let command, let times):
+            for _ in 0..<(command == .power ? 1 : min(max(times, 1), 20)) { send(command) }
+        case .open(let app):
+            guard await launch(app) else { throw TVShortcutError.refused(lastControlError ?? "The TV didn’t open that app.") }
+        case .select(let input):
+            guard await select(input) else { throw TVShortcutError.refused(lastControlError ?? "The TV didn’t switch.") }
+        }
+        return true
+    }
+
+    private func isPaired(with device: TVDevice) -> Bool {
+        switch device.platform {
+        case .samsung: SamsungTizenAdapter.hasStoredCredential(for: device)
+        case .lgWebOS: LGWebOSAdapter.hasStoredCredential(for: device)
+        case .androidTV: AndroidTVAdapter.hasStoredPairing(for: device)
+        default: hasConnectedBefore(device.id)
+        }
+    }
+
     @discardableResult
     private func holdUntilConnected(_ command: RemoteCommand) -> Bool {
         guard let deviceID = currentDevice?.id else { return false }
@@ -3801,7 +3868,12 @@ final class AppModel {
               connectionState == .connected, currentCapabilities.contains(.appLaunching) else { return [] }
         let epoch = sessionEpoch
         let result = (try? await adapter.apps()) ?? []
-        return ownsSession(adapter, epoch: epoch) ? result : []
+        guard ownsSession(adapter, epoch: epoch) else { return [] }
+        TVShortcutTargets.remember(
+            result.map { RemoteFavorite(kind: .app, targetID: $0.id, name: $0.name) },
+            kind: .app, for: adapter.device.id
+        )
+        return result
     }
 
     func inputs() async -> [TVInput] {
@@ -3809,7 +3881,12 @@ final class AppModel {
               connectionState == .connected, currentCapabilities.contains(.inputSelection) else { return [] }
         let epoch = sessionEpoch
         let result = (try? await adapter.inputs()) ?? []
-        return ownsSession(adapter, epoch: epoch) ? result : []
+        guard ownsSession(adapter, epoch: epoch) else { return [] }
+        TVShortcutTargets.remember(
+            result.map { RemoteFavorite(kind: .input, targetID: $0.id, name: $0.name) },
+            kind: .input, for: adapter.device.id
+        )
+        return result
     }
 
     @discardableResult

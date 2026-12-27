@@ -309,6 +309,11 @@ enum RemoteFavoriteKind: String, Codable, Hashable, Sendable {
     case input
 }
 
+extension TVDevice {
+    /// The room comes first: two TVs can have the same model name.
+    var shortcutName: String { roomName.map { "\($0) · \(name)" } ?? name }
+}
+
 struct RemoteFavorite: Identifiable, Codable, Hashable, Sendable {
     var id: String { "\(kind.rawValue)|\(targetID)" }
 

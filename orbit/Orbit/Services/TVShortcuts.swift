@@ -1,0 +1,420 @@
+import AppIntents
+import Foundation
+
+// What Siri, the Shortcuts app and the Action button can do with a saved TV.
+// This runs in the app's own process, usually without its screen, so it needs
+// no extension and shares no pairing data.
+
+/// Why a shortcut couldn't do its job, in words Siri can say.
+enum TVShortcutError: Error, Equatable, CustomLocalizedStringResourceConvertible {
+    case noTV
+    case needsPro(String)
+    case otherTVNeedsPro
+    case notPaired(String)
+    case tvIsOff(String)
+    case unreachable(String)
+    case unsupported(String)
+    case refused(String)
+
+    var text: String {
+        switch self {
+        case .noTV: "Open Orbit and add a TV first."
+        case .needsPro(let action): "\(action) is part of Orbit Pro. Open Orbit to get it."
+        case .otherTVNeedsPro: "Orbit Free controls one TV. Orbit Pro controls them all."
+        case .notPaired(let tv): "Open Orbit and connect to \(tv) first."
+        case .tvIsOff(let tv): "\(tv) is off."
+        case .unreachable(let tv): "Orbit couldn’t reach \(tv). Check that it’s on and uses the same Wi-Fi."
+        case .unsupported(let tv): "\(tv) can’t do that from Orbit."
+        case .refused(let reason): reason
+        }
+    }
+
+    var localizedStringResource: LocalizedStringResource { "\(text)" }
+}
+
+enum TVShortcutAction: Equatable {
+    case press(RemoteCommand, times: Int)
+    case open(TVApp)
+    case select(TVInput)
+
+    /// Opening apps is Pro in the app, so it is here too.
+    var proName: String? {
+        if case .open = self { "Opening apps" } else { nil }
+    }
+}
+
+/// Connects to a TV, does one thing and leaves again.
+@MainActor
+struct TVShortcutSession {
+    /// Siri gives up after about 30 seconds.
+    var timeout: TimeInterval = 12
+    /// Lets the last message leave the phone before the connection closes.
+    var settle: TimeInterval = 0.2
+
+    func run(_ action: TVShortcutAction, on adapter: TVControlling) async throws {
+        let name = adapter.device.name
+        let work = Task { @MainActor in try await perform(action, on: adapter) }
+        let limit = Task {
+            try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            work.cancel()
+        }
+        let result = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
+        limit.cancel()
+        await adapter.disconnect()
+
+        do {
+            try result.get()
+        } catch let error as TVShortcutError {
+            throw error
+        } catch let error as TVControlError {
+            throw Self.explain(error, name: name)
+        } catch {
+            throw TVShortcutError.unreachable(name)
+        }
+    }
+
+    private func perform(_ action: TVShortcutAction, on adapter: TVControlling) async throws {
+        let name = adapter.device.name
+        let info = try await adapter.connect()
+        guard case .none = info.pairingRequirement else { throw TVShortcutError.notPaired(name) }
+
+        let isPower = if case .press(.power, _) = action { true } else { false }
+        guard info.state != .off || isPower else { throw TVShortcutError.tvIsOff(name) }
+
+        switch action {
+        case .press(let command, let times):
+            // A second Power press would undo the first.
+            let count = isPower ? 1 : min(max(times, 1), 20)
+            for index in 0..<count {
+                if index > 0 { try await Task.sleep(nanoseconds: 120_000_000) }
+                try await adapter.send(command)
+            }
+        case .open(let app):
+            guard info.capabilities.contains(.appLaunching) else { throw TVShortcutError.unsupported(name) }
+            try await adapter.launch(app: app)
+            try await adapter.confirmLaunch()
+        case .select(let input):
+            guard info.capabilities.contains(.inputSelection) else { throw TVShortcutError.unsupported(name) }
+            try await adapter.select(input: input)
+        }
+        try await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
+    }
+
+    static func explain(_ error: TVControlError, name: String) -> TVShortcutError {
+        switch error {
+        case .permissionDenied: .notPaired(name)
+        case .unsupported: .unsupported(name)
+        case .rejected(_, let message): .refused(message ?? "\(name) didn’t accept that.")
+        case .unreachable, .transport, .invalidResponse: .unreachable(name)
+        }
+    }
+}
+
+/// The apps and inputs each TV last showed in Orbit, so they can be picked in
+/// Shortcuts while the TV is off.
+enum TVShortcutTargets {
+    static let key = "orbit.shortcutTargets"
+
+    static func all(defaults: UserDefaults = .standard) -> [String: [RemoteFavorite]] {
+        guard let data = defaults.data(forKey: key),
+              let saved = try? JSONDecoder().decode([String: [RemoteFavorite]].self, from: data) else { return [:] }
+        return saved
+    }
+
+    static func remember(
+        _ targets: [RemoteFavorite], kind: RemoteFavoriteKind, for deviceID: String,
+        defaults: UserDefaults = .standard
+    ) {
+        guard !targets.isEmpty else { return }
+        var saved = all(defaults: defaults)
+        let updated = (saved[deviceID] ?? []).filter { $0.kind != kind } + targets
+        guard saved[deviceID] != updated else { return }
+        saved[deviceID] = updated
+        guard let data = try? JSONEncoder().encode(saved) else { return }
+        defaults.set(data, forKey: key)
+        OrbitShortcuts.updateAppShortcutParameters()
+    }
+}
+
+// MARK: Things to pick in Shortcuts
+
+struct SavedTVEntity: AppEntity {
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "TV"
+    static let defaultQuery = SavedTVQuery()
+
+    let id: String
+    let name: String
+
+    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
+}
+
+struct SavedTVQuery: EntityQuery {
+    @MainActor
+    func entities(for identifiers: [String]) async throws -> [SavedTVEntity] {
+        try await suggestedEntities().filter { identifiers.contains($0.id) }
+    }
+
+    @MainActor
+    func suggestedEntities() async throws -> [SavedTVEntity] {
+        AppModel.shared.deviceStore.availableDevices.map { SavedTVEntity(id: $0.id, name: $0.shortcutName) }
+    }
+}
+
+/// An app or input together with the TV it belongs to.
+struct TVTargetID: Equatable {
+    let deviceID: String
+    let targetID: String
+
+    init(deviceID: String, targetID: String) {
+        self.deviceID = deviceID
+        self.targetID = targetID
+    }
+
+    init?(_ text: String) {
+        guard let data = text.data(using: .utf8),
+              let parts = try? JSONDecoder().decode([String].self, from: data), parts.count == 2 else { return nil }
+        self.init(deviceID: parts[0], targetID: parts[1])
+    }
+
+    var text: String {
+        (try? JSONEncoder().encode([deviceID, targetID])).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+}
+
+struct TVAppEntity: AppEntity {
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "TV App"
+    static let defaultQuery = TVAppQuery()
+
+    let id: String
+    let name: String
+    let tvName: String
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(name)", subtitle: "\(tvName)")
+    }
+}
+
+struct TVAppQuery: EntityQuery {
+    @MainActor
+    func entities(for identifiers: [String]) async throws -> [TVAppEntity] {
+        try await suggestedEntities().filter { identifiers.contains($0.id) }
+    }
+
+    @MainActor
+    func suggestedEntities() async throws -> [TVAppEntity] {
+        AppModel.shared.shortcutTargets(.app).map { TVAppEntity(id: $0.id, name: $0.name, tvName: $0.tv) }
+    }
+}
+
+struct TVInputEntity: AppEntity {
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "TV Input"
+    static let defaultQuery = TVInputQuery()
+
+    let id: String
+    let name: String
+    let tvName: String
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(name)", subtitle: "\(tvName)")
+    }
+}
+
+struct TVInputQuery: EntityQuery {
+    @MainActor
+    func entities(for identifiers: [String]) async throws -> [TVInputEntity] {
+        try await suggestedEntities().filter { identifiers.contains($0.id) }
+    }
+
+    @MainActor
+    func suggestedEntities() async throws -> [TVInputEntity] {
+        AppModel.shared.shortcutTargets(.input).map { TVInputEntity(id: $0.id, name: $0.name, tvName: $0.tv) }
+    }
+}
+
+enum TVButton: String, AppEnum {
+    case power, up, down, left, right, select, back, home
+    case volumeUp, volumeDown, mute, play, pause, rewind, fastForward, channelUp, channelDown
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "TV Button"
+    static let caseDisplayRepresentations: [TVButton: DisplayRepresentation] = [
+        .power: "Power", .up: "Up", .down: "Down", .left: "Left", .right: "Right", .select: "OK",
+        .back: "Back", .home: "Home", .volumeUp: "Volume Up", .volumeDown: "Volume Down",
+        .mute: "Mute", .play: "Play", .pause: "Pause", .rewind: "Rewind",
+        .fastForward: "Fast Forward", .channelUp: "Channel Up", .channelDown: "Channel Down"
+    ]
+
+    var command: RemoteCommand? { RemoteCommand(rawValue: rawValue) }
+}
+
+// MARK: Actions
+
+struct PressTVButtonIntent: AppIntent {
+    static let title: LocalizedStringResource = "Press TV Button"
+    static let description = IntentDescription("Presses a remote button on your TV.")
+
+    @Parameter(title: "Button") var button: TVButton
+    @Parameter(title: "Times", default: 1, inclusiveRange: (1, 20)) var times: Int
+    @Parameter(title: "TV", description: "Leave empty for the TV you last used.") var tv: SavedTVEntity?
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Press \(\.$button) \(\.$times) times") { \.$tv }
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard let command = button.command else { throw TVShortcutError.unsupported("Your TV") }
+        try await AppModel.shared.runShortcut(.press(command, times: times), deviceID: tv?.id)
+        return .result()
+    }
+}
+
+struct OpenTVAppIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open TV App"
+    static let description = IntentDescription(
+        "Opens an app on your TV. Open Apps in Orbit once to fill the list. Needs Orbit Pro."
+    )
+
+    @Parameter(title: "App") var app: TVAppEntity
+
+    static var parameterSummary: some ParameterSummary { Summary("Open \(\.$app) on TV") }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard let target = TVTargetID(app.id) else { throw TVShortcutError.noTV }
+        try await AppModel.shared.runShortcut(
+            .open(TVApp(id: target.targetID, name: app.name)), deviceID: target.deviceID
+        )
+        return .result()
+    }
+}
+
+struct SelectTVInputIntent: AppIntent {
+    static let title: LocalizedStringResource = "Switch TV Input"
+    static let description = IntentDescription(
+        "Switches your TV to another input. Open Input in Orbit once to fill the list."
+    )
+
+    @Parameter(title: "Input") var input: TVInputEntity
+
+    static var parameterSummary: some ParameterSummary { Summary("Switch TV to \(\.$input)") }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard let target = TVTargetID(input.id) else { throw TVShortcutError.noTV }
+        try await AppModel.shared.runShortcut(
+            .select(TVInput(id: target.targetID, name: input.name)), deviceID: target.deviceID
+        )
+        return .result()
+    }
+}
+
+// One-tap actions for the TV used last. Each is its own type, so it can sit
+// on the Action button without any setup.
+
+struct MuteTVIntent: AppIntent {
+    static let title: LocalizedStringResource = "Mute TV"
+    static let description = IntentDescription("Mutes your TV, or turns its sound back on.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try await AppModel.shared.runShortcut(.press(.mute, times: 1))
+        return .result()
+    }
+}
+
+struct PauseTVIntent: AppIntent {
+    static let title: LocalizedStringResource = "Pause TV"
+    static let description = IntentDescription("Pauses what’s playing on your TV.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try await AppModel.shared.runShortcut(.press(.pause, times: 1))
+        return .result()
+    }
+}
+
+struct PlayTVIntent: AppIntent {
+    static let title: LocalizedStringResource = "Play TV"
+    static let description = IntentDescription("Continues what’s paused on your TV.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try await AppModel.shared.runShortcut(.press(.play, times: 1))
+        return .result()
+    }
+}
+
+struct TVVolumeUpIntent: AppIntent {
+    static let title: LocalizedStringResource = "TV Volume Up"
+    static let description = IntentDescription("Turns your TV up a little.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try await AppModel.shared.runShortcut(.press(.volumeUp, times: 3))
+        return .result()
+    }
+}
+
+struct TVVolumeDownIntent: AppIntent {
+    static let title: LocalizedStringResource = "TV Volume Down"
+    static let description = IntentDescription("Turns your TV down a little.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try await AppModel.shared.runShortcut(.press(.volumeDown, times: 3))
+        return .result()
+    }
+}
+
+struct TVPowerIntent: AppIntent {
+    static let title: LocalizedStringResource = "TV Power"
+    static let description = IntentDescription(
+        "Presses your TV’s power button. Many TVs can only be turned off this way."
+    )
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try await AppModel.shared.runShortcut(.press(.power, times: 1))
+        return .result()
+    }
+}
+
+struct OrbitShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: MuteTVIntent(),
+            phrases: ["Mute the TV with \(.applicationName)", "Mute my TV in \(.applicationName)"],
+            shortTitle: "Mute", systemImageName: "speaker.slash"
+        )
+        AppShortcut(
+            intent: PauseTVIntent(),
+            phrases: ["Pause the TV with \(.applicationName)", "Pause my TV in \(.applicationName)"],
+            shortTitle: "Pause", systemImageName: "pause"
+        )
+        AppShortcut(
+            intent: PlayTVIntent(),
+            phrases: ["Play the TV with \(.applicationName)", "Continue my TV in \(.applicationName)"],
+            shortTitle: "Play", systemImageName: "play"
+        )
+        AppShortcut(
+            intent: TVVolumeUpIntent(),
+            phrases: ["Turn up the TV with \(.applicationName)", "TV volume up in \(.applicationName)"],
+            shortTitle: "Volume Up", systemImageName: "speaker.plus"
+        )
+        AppShortcut(
+            intent: TVVolumeDownIntent(),
+            phrases: ["Turn down the TV with \(.applicationName)", "TV volume down in \(.applicationName)"],
+            shortTitle: "Volume Down", systemImageName: "speaker.minus"
+        )
+        AppShortcut(
+            intent: TVPowerIntent(),
+            phrases: ["Turn off the TV with \(.applicationName)", "TV power in \(.applicationName)"],
+            shortTitle: "Power", systemImageName: "power"
+        )
+        AppShortcut(
+            intent: OpenTVAppIntent(),
+            phrases: ["Open \(\.$app) with \(.applicationName)", "Open a TV app with \(.applicationName)"],
+            shortTitle: "Open App", systemImageName: "square.grid.2x2"
+        )
+    }
+}
