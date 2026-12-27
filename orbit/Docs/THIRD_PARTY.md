@@ -115,4 +115,4 @@ Trugamr/bravia, DeniKucevic/sony-remote, danielperna84/ha-philipsjs,
 bedirhanyildirim/philips-titan-os-55pml9019-remote, KaneCheshire/Peasy,
 mgopsill/TestURLProtocol and alpozcan/iOSAgentSkills. Orbit uses an
 independent Foundation URLProtocol test harness and its existing transport,
-not bundled copies of these packages. Sony sources remain reference material only. The experimental Philips v1 adapter independently implements publicly documented system, input key and sources endpoints using Foundation; no vendor manifests, PSKs, keys or certificate material were imported.
+not bundled copies of these packages. Sony sources remain reference material only. The Philips v1 adapter independently implements publicly documented system, input key and sources endpoints using Foundation; no vendor manifests, PSKs, keys or certificate material were imported.

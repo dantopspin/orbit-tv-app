@@ -519,21 +519,12 @@ private struct HelpQuestion: Identifiable {
 
     var id: String { title }
 
-    static var all: [HelpQuestion] {
-        #if DEBUG
-        return general + [vestel]
-        #else
-        return general
-        #endif
-    }
+    static var all: [HelpQuestion] { general + [vestel] }
 
-    #if DEBUG
-    /// Joins the others once Orbit can control these TVs in the App Store version.
     private static let vestel = HelpQuestion(
         title: "My Vestel-made TV ignores Orbit",
         answer: "Daewoo, JVC, Toshiba and others sell TVs made by Vestel. On the TV, open Settings and turn on Virtual Remote. It’s under Devices, Network or System.\n\nStill nothing? As a last resort, turn Virtual Remote off and unplug the TV. Hold its power button for 10 seconds, plug it back in, then turn Virtual Remote on again."
     )
-    #endif
 
     private static let general = [
         HelpQuestion(

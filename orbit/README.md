@@ -19,6 +19,8 @@ Production-supported platform targets:
 - LG webOS
 - Google TV / Android TV
 
+Vizio, Philips and Vestel are included as Beta, marked as such in the app.
+
 Roku and Fire TV adapters are experimental and compile only in Debug builds.
 
 ## Implemented
@@ -39,6 +41,7 @@ Roku and Fire TV adapters are experimental and compile only in Debug builds.
 - Settings support route with privacy-safe diagnostics
 - Native MetricKit/unified-log diagnostics without private TV data
 - CI checks for committed secrets and signing material
+- Home Screen and Lock Screen widgets, Control Center buttons and an Apple Watch app
 - Debug build, unit tests, app-icon validation and Release build in CI
 
 ## Discovery on physical iPhone

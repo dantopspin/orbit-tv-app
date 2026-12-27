@@ -8,6 +8,7 @@ struct OrbitApp: App {
 
     init() {
         _ = OrbitDiagnostics.shared
+        OrbitCompanions.shared.start(AppModel.shared)
     }
 
     var body: some Scene {

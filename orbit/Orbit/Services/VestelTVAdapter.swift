@@ -1,7 +1,6 @@
-#if DEBUG
 import Foundation
 
-// Test builds only, until someone has tried it on a real TV.
+// Beta: nobody has tried this on enough real TVs yet.
 
 /// The three places Vestel TVs are known to take button presses.
 enum VestelButtonAddress: Equatable {
@@ -232,4 +231,3 @@ final class VestelTVAdapter: TVControlling {
         }
     }
 }
-#endif

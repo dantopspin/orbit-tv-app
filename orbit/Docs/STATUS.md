@@ -24,6 +24,8 @@ Orbit is in release-candidate stabilization. Feature scope for 1.0 is frozen.
 - In-app Support screen with privacy-safe diagnostic sharing
 - MetricKit and unified logging using coarse, non-sensitive error categories
 - CI secret/signing-material scan plus hardened `.gitignore`
+- Vizio, Philips and Vestel adapters, marked Beta in the app until they pass on real TVs
+- Home Screen and Lock Screen widgets, Control Center buttons (iOS 18 and later) and an Apple Watch app. Basic buttons are free, favorite apps need Pro
 - Release builds compile Roku and Fire TV adapters out; those platforms remain experimental/debug-only
 - Debug build, unit tests and Release simulator build in CI
 
@@ -36,6 +38,7 @@ Items requiring repository work:
 Items requiring Apple/developer-account setup:
 - Request and receive Apple's multicast networking entitlement before promising Samsung/LG SSDP discovery on physical iPhone
 - Add the granted multicast capability to the App ID, provisioning profile and target entitlements
+- Register the App IDs `com.dantopspin.orbitremote.widgets` and `com.dantopspin.orbitremote.watchkitapp`, and the App Group `group.com.dantopspin.orbitremote` for the app and its widgets
 - Set the Apple Developer team for signing
 - Verify the existing App Store Connect record and exact product IDs. Ensure `orbit.weekly`, `orbit.monthly`, and `orbit.yearly` are in one subscription group, `orbit.lifetime` is non-consumable, and the Paid Apps agreement is active. Do not replace existing live product IDs.
 - Configure privacy-policy URL, Terms/EULA metadata and TestFlight beta details
@@ -49,5 +52,7 @@ Priority matrix:
 1. Samsung Tizen — at least two model years
 2. LG webOS — at least two webOS versions
 3. Google TV / Android TV — at least one Google streamer and one TV-vendor implementation
+
+Also: Vizio, Philips and Vestel before they leave Beta, and the widgets and Watch app on a real iPhone and Watch, with the iPhone locked and Orbit closed.
 
 Validate pairing, relaunch/reconnect, DHCP address changes, background/foreground recovery, rapid navigation, keyboard/apps/inputs where exposed, power behavior and subscription gating.

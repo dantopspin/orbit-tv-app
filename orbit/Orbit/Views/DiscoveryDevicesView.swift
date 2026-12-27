@@ -58,6 +58,8 @@ struct DiscoveryView: View {
     @State private var connectingID: String?
     @State private var connectTask: Task<Void, Never>?
     @State private var reconnectError: String?
+    /// A Beta TV waiting for the user to read what that means.
+    @State private var betaDevice: TVDevice?
 
     init(showsCloseButton: Bool = false) {
         self.showsCloseButton = showsCloseButton
@@ -110,6 +112,14 @@ struct DiscoveryView: View {
                         Image(systemName: "xmark")
                             .accessibilityLabel("Close")
                     }
+                }
+            }
+            .navigationDestination(item: $betaDevice) { device in
+                BetaTVView(platform: device.platform) {
+                    betaDevice = nil
+                    connect(to: device)
+                } onCancel: {
+                    betaDevice = nil
                 }
             }
             .navigationDestination(isPresented: $showManualAddress) {
@@ -243,19 +253,16 @@ struct DiscoveryView: View {
                     title: "Works with",
                     detail: "Samsung, LG, Google TV and Android TV"
                 )
-                if let name = discovery.unsupportedTVName {
-                    OrbitFact(
-                        symbol: .icon("xmark"),
-                        title: "Found your \(name)",
-                        detail: "It’s made by Vestel. Orbit can’t control those yet"
-                    )
-                } else {
-                    OrbitFact(
-                        symbol: .icon("xmark"),
-                        title: "Not yet",
-                        detail: "Many Vestel, JVC and Daewoo TVs"
-                    )
-                }
+                OrbitFact(
+                    symbol: .icon("info.circle"),
+                    title: "In Beta",
+                    detail: "Vizio, older Philips, and Vestel-made TVs such as Daewoo"
+                )
+                OrbitFact(
+                    symbol: .icon("xmark"),
+                    title: "Not yet",
+                    detail: "Roku, Fire TV and Hisense VIDAA"
+                )
             }
 
         case .denied:
@@ -377,7 +384,8 @@ struct DiscoveryView: View {
                     ? "Connecting…"
                     : device.platform.displayName,
                 accessory: isConnecting ? .spinner : .chevron,
-                isProminent: isConnecting
+                isProminent: isConnecting,
+                tag: device.platform.isBeta ? "Beta" : nil
             )
         }
         .buttonStyle(OrbitPressStyle(cornerRadius: 34))
@@ -416,6 +424,15 @@ struct DiscoveryView: View {
         reconnectError = nil
         // The TV is chosen. Later results must not change its row.
         discovery.stopScan()
+
+        if appModel.needsBetaNotice(device) {
+            betaDevice = device
+        } else {
+            connect(to: device)
+        }
+    }
+
+    private func connect(to device: TVDevice) {
         connectingID = device.id
         connectTask = Task { await finishSelecting(device) }
     }
@@ -514,6 +531,7 @@ private struct TVAddressView: View {
     @State private var isConnecting = false
     @State private var failedAddress: String?
     @State private var connectTask: Task<Void, Never>?
+    @State private var betaDevice: TVDevice?
     @FocusState private var isFocused: Bool
 
     private var trimmedAddress: String {
@@ -609,6 +627,15 @@ private struct TVAddressView: View {
         .scrollDismissesKeyboard(.interactively)
         .animation(OrbitMotion.fade, value: error)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $betaDevice) { device in
+            BetaTVView(platform: device.platform) {
+                betaDevice = nil
+                isConnecting = true
+                connectTask = Task { await finishSelecting(device) }
+            } onCancel: {
+                betaDevice = nil
+            }
+        }
         // Also runs when a help page is pushed, when nothing is running.
         .onDisappear(perform: cancel)
         .onChange(of: scenePhase) { _, phase in
@@ -655,18 +682,62 @@ private struct TVAddressView: View {
                 return
             }
 
-            let accepted = await appModel.prepareSelection(device)
-
-            guard !Task.isCancelled else { return }
-
-            isConnecting = false
-
-            if accepted {
-                onConnected()
-            } else if appModel.pendingProCandidateName != nil {
-                onNeedsPro()
+            if appModel.needsBetaNotice(device) {
+                isConnecting = false
+                betaDevice = device
+            } else {
+                await finishSelecting(device)
             }
         }
+    }
+
+    private func finishSelecting(_ device: TVDevice) async {
+        let accepted = await appModel.prepareSelection(device)
+
+        guard !Task.isCancelled else { return }
+
+        isConnecting = false
+
+        if accepted {
+            onConnected()
+        } else if appModel.pendingProCandidateName != nil {
+            onNeedsPro()
+        }
+    }
+}
+
+/// Shown once, before the first connection to a brand Orbit is still learning.
+private struct BetaTVView: View {
+    let platform: TVPlatform
+    let onConnect: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        OrbitScreen {
+            OrbitHero(
+                title: "\(platform.brandName) Is in Beta",
+                message: "Support for these TVs is new, so some buttons may not work."
+            )
+
+            VStack(spacing: 20) {
+                OrbitFact(
+                    symbol: .icon("appletvremote.gen4"),
+                    title: "Try it before you buy Pro",
+                    detail: "The basic buttons are free"
+                )
+                OrbitFact(
+                    symbol: .icon("exclamationmark.circle"),
+                    title: "Something not working?",
+                    detail: "Tell us in Settings, under Help"
+                )
+            }
+        } footer: {
+            Button("Connect", action: onConnect)
+                .buttonStyle(OrbitPrimaryButtonStyle())
+            Button("Choose Another TV", action: onCancel)
+                .buttonStyle(OrbitSecondaryButtonStyle())
+        }
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

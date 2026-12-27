@@ -31,7 +31,7 @@ private final class ScriptedTV: TVControlling {
 @MainActor
 final class TVShortcutSessionTests: XCTestCase {
     private func run(_ action: TVShortcutAction, on tv: ScriptedTV, timeout: TimeInterval = 5) async throws {
-        try await TVShortcutSession(timeout: timeout, settle: 0).run(action, on: tv)
+        try await TVShortcutSession(timeout: timeout, settle: 0).run(action, on: tv.device) { tv }
     }
 
     private func failure(_ action: TVShortcutAction, on tv: ScriptedTV, timeout: TimeInterval = 5) async -> TVShortcutError? {

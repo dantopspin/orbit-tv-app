@@ -1,4 +1,3 @@
-#if DEBUG
 import Foundation
 import CryptoKit
 import CoreFoundation
@@ -269,4 +268,3 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
         }
     }
 }
-#endif
