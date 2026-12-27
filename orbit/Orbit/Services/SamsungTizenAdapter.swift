@@ -11,13 +11,15 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     private static let securePort = 8002
 
     private let restSession: URLSession
-    private let trustDelegate: SamsungLocalTrustDelegate
+    private let trustDelegate: LocalTVTrust
     private let eventEmitter = TVAdapterEventEmitter()
 
     private var transport: JSONWebSocketTransport?
     private var connectionGeneration = 0
     private var pressed = NativePressLedger()
     private var metadata: SamsungTVMetadata?
+    /// Kept until this connection ends.
+    private var knownApps: [TVApp]?
 
     var events: AsyncStream<TVAdapterEvent> {
         eventEmitter.stream
@@ -53,7 +55,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             delegate: SamsungMetadataRedirectDelegate(),
             delegateQueue: nil
         )
-        self.trustDelegate = SamsungLocalTrustDelegate(
+        self.trustDelegate = LocalTVTrust(
             host: device.host
         )
     }
@@ -68,6 +70,16 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     }
 
     func connect() async throws -> TVConnectionInfo {
+        do {
+            let info = try await openConnection()
+            trustDelegate.remember(.samsung, deviceID: device.id)
+            return info
+        } catch {
+            throw trustDelegate.refusal(.samsung, deviceID: device.id) ?? error
+        }
+    }
+
+    private func openConnection() async throws -> TVConnectionInfo {
         await disconnect()
         try Task.checkCancellation()
         let generation = connectionGeneration
@@ -95,6 +107,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             platform: .samsung,
             deviceID: device.id
         )
+        trustDelegate.expect(.samsung, deviceID: device.id, hasPairing: storedCredential != nil)
 
         let url = try remoteURL(
             token: storedCredential?.token
@@ -204,6 +217,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
 
     func disconnect() async {
         connectionGeneration += 1
+        knownApps = nil
         let oldTransport = transport
         transport = nil
         let held = pressed.drain()
@@ -213,7 +227,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             // Detach first, then best-effort release on that exact socket.
             // A dead socket cannot deliver Release; never replay it to a new TV.
             for command in held {
-                guard let key = try? key(for: command) else { continue }
+                guard let key = try? Self.key(for: command) else { continue }
                 try? await oldTransport.sendJSONObject(keyMessage(key, command: "Release"), timeout: 0.25)
             }
             oldTransport.disconnect()
@@ -222,14 +236,14 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
 
     func send(_ command: RemoteCommand) async throws {
         try await sendKey(
-            try key(for: command),
+            try Self.key(for: command),
             command: "Click"
         )
     }
 
     func beginPress(_ command: RemoteCommand) async throws {
         guard let transport else { throw TVControlError.unreachable }
-        let key = try key(for: command)
+        let key = try Self.key(for: command)
         guard pressed.begin(command) else { return }
         try await transport.sendJSONObject(keyMessage(key, command: "Press"), timeout: 2)
     }
@@ -237,7 +251,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     func endPress(_ command: RemoteCommand) async throws {
         guard pressed.contains(command) else { return }
         guard let transport else { throw TVControlError.unreachable }
-        let key = try key(for: command)
+        let key = try Self.key(for: command)
         try await transport.sendJSONObject(keyMessage(key, command: "Release"), timeout: 1)
         if self.transport === transport { pressed.released(command) }
     }
@@ -267,7 +281,14 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     }
 
     func apps() async throws -> [TVApp] {
-        []
+        guard transport != nil else { throw TVControlError.unreachable }
+        if let knownApps { return knownApps }
+        let generation = connectionGeneration
+        let found = try await appClient.installed()
+        guard connectionGeneration == generation else { throw CancellationError() }
+        // An empty answer isn't kept, so Try Again really asks again.
+        if !found.isEmpty { knownApps = found }
+        return found
     }
 
     func inputs() async throws -> [TVInput] {
@@ -281,7 +302,12 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
     }
 
     func launch(app: TVApp) async throws {
-        throw TVControlError.unsupported
+        guard transport != nil else { throw TVControlError.unreachable }
+        try await appClient.launch(id: app.id)
+    }
+
+    private var appClient: SamsungAppClient {
+        SamsungAppClient(host: device.host, port: Self.restPort, session: restSession)
     }
 
     func select(input: TVInput) async throws {
@@ -301,11 +327,11 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
 
         do {
             let (data, response) = try await restSession.data(
-                from: url
+                for: URLRequest(url: url), atMost: 512_000
             )
 
             try Task.checkCancellation()
-            guard let http = response as? HTTPURLResponse, http.url == url, data.count <= 512_000 else {
+            guard let http = response as? HTTPURLResponse, http.url == url else {
                 throw TVControlError.invalidResponse
             }
 
@@ -370,6 +396,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
                 .volume,
                 .mute,
                 .inputSelection,
+                .appLaunching,
                 .playback,
                 .channels
             ],
@@ -465,7 +492,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         )
     }
 
-    private func key(
+    static func key(
         for command: RemoteCommand
     ) throws -> String {
         switch command {
@@ -486,6 +513,12 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         case .fastForward: return "KEY_FF"
         case .channelUp: return "KEY_CHUP"
         case .channelDown: return "KEY_CHDOWN"
+        case .menu: return "KEY_MENU"
+        case .guide: return "KEY_GUIDE"
+        case .info: return "KEY_INFO"
+        case .digit0, .digit1, .digit2, .digit3, .digit4,
+             .digit5, .digit6, .digit7, .digit8, .digit9:
+            return "KEY_\(command.digit ?? 0)"
         }
     }
 }
@@ -558,72 +591,5 @@ private final class SamsungMetadataRedirectDelegate: NSObject, URLSessionTaskDel
                     newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
-    }
-}
-
-private final class SamsungLocalTrustDelegate:
-    NSObject,
-    URLSessionDelegate,
-    @unchecked Sendable {
-
-    private let host: String
-
-    init(host: String) {
-        self.host = host
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler:
-            @escaping (
-                URLSession.AuthChallengeDisposition,
-                URLCredential?
-            ) -> Void
-    ) {
-        guard challenge.protectionSpace.authenticationMethod ==
-                NSURLAuthenticationMethodServerTrust,
-              challenge.protectionSpace.host == host,
-              isPrivateIPv4(host),
-              let trust = challenge.protectionSpace.serverTrust else {
-            completionHandler(
-                .performDefaultHandling,
-                nil
-            )
-            return
-        }
-
-        completionHandler(
-            .useCredential,
-            URLCredential(trust: trust)
-        )
-    }
-
-    private func isPrivateIPv4(
-        _ value: String
-    ) -> Bool {
-        let parts = value
-            .split(separator: ".")
-            .compactMap { Int($0) }
-
-        guard parts.count == 4 else {
-            return false
-        }
-
-        if parts[0] == 10 { return true }
-        if parts[0] == 172 &&
-            (16...31).contains(parts[1]) {
-            return true
-        }
-        if parts[0] == 192 &&
-            parts[1] == 168 {
-            return true
-        }
-        if parts[0] == 169 &&
-            parts[1] == 254 {
-            return true
-        }
-
-        return false
     }
 }

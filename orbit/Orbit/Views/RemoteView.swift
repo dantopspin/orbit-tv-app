@@ -111,7 +111,7 @@ private struct DirectionButton: View {
 /// remote. Held, it stays down on TVs that support that and repeats on
 /// the others. At accessibility text sizes the screen scrolls, so a
 /// single press sends on release instead.
-private struct RepeatableRemoteButton<Label: View>: View {
+struct RepeatableRemoteButton<Label: View>: View {
     let pressShape: AnyShape
     let action: (Bool) -> Void
     var hold: ((UUID, Bool) -> Void)?
@@ -229,7 +229,7 @@ private struct RepeatableRemoteButton<Label: View>: View {
 }
 
 /// Several keys sharing one gray capsule.
-private struct KeyCapsule<Content: View>: View {
+struct KeyCapsule<Content: View>: View {
     let height: CGFloat
     @ViewBuilder let content: () -> Content
 
@@ -479,7 +479,11 @@ struct ConnectionProblem: Equatable {
 }
 
 struct TouchpadView: View {
-    let onCommand: (RemoteCommand) -> Void
+    /// The second value is true for the further steps of one swipe.
+    let onCommand: (RemoteCommand, Bool) -> Void
+
+    @State private var steps = SwipeSteps()
+    @GestureState private var isSwiping = false
 
     var body: some View {
         touchpadSurface
@@ -490,30 +494,35 @@ struct TouchpadView: View {
                 )
             )
             .onTapGesture {
-                onCommand(.select)
+                onCommand(.select, false)
             }
             .simultaneousGesture(
-                DragGesture(minimumDistance: 18)
-                    .onEnded(handleDrag)
+                DragGesture(minimumDistance: SwipeSteps.firstStep)
+                    .updating($isSwiping) { _, swiping, _ in swiping = true }
+                    .onChanged(follow)
             )
+            // Also runs when the system takes the touch away.
+            .onChange(of: isSwiping) { _, swiping in
+                if !swiping { steps = SwipeSteps() }
+            }
             .accessibilityLabel("TV touchpad")
             .accessibilityHint(
                 "Swipe to navigate. Double tap to select."
             )
             .accessibilityAction(named: "Up") {
-                onCommand(.up)
+                onCommand(.up, false)
             }
             .accessibilityAction(named: "Down") {
-                onCommand(.down)
+                onCommand(.down, false)
             }
             .accessibilityAction(named: "Left") {
-                onCommand(.left)
+                onCommand(.left, false)
             }
             .accessibilityAction(named: "Right") {
-                onCommand(.right)
+                onCommand(.right, false)
             }
             .accessibilityAction(named: "Select") {
-                onCommand(.select)
+                onCommand(.select, false)
             }
     }
 
@@ -532,29 +541,9 @@ struct TouchpadView: View {
             }
     }
 
-    private func handleDrag(
-        _ value: DragGesture.Value
-    ) {
-        let dx = value.translation.width
-        let dy = value.translation.height
-
-        guard max(abs(dx), abs(dy)) > 24 else {
-            return
-        }
-
-        if abs(dx) > abs(dy) {
-            onCommand(
-                dx > 0
-                ? .right
-                : .left
-            )
-        } else {
-            onCommand(
-                dy > 0
-                ? .down
-                : .up
-            )
-        }
+    private func follow(_ value: DragGesture.Value) {
+        guard let step = steps.move(to: value.translation, at: value.time) else { return }
+        onCommand(step.command, step.isRepeat)
     }
 }
 
@@ -567,6 +556,8 @@ struct RemoteView: View {
     @State private var mode: RemoteControlMode = .dpad
     @State private var showSettings = false
     @State private var showKeyboard = false
+    @State private var showMore = false
+    @State private var favoriteTask: Task<Void, Never>?
     @State private var showAppsInputs = false
     @State private var showFindTV = false
     @State private var showDevices = false
@@ -841,17 +832,26 @@ struct RemoteView: View {
                     } else {
                         topBar
 
-                        if appModel.connectionState == .unavailable {
+                        if appModel.connectionState == .unavailable, !appModel.isBrieflyLost {
                             connectionAdvice
+                        }
+
+                        if !favoriteApps.isEmpty,
+                           appModel.connectionState != .unavailable || appModel.isBrieflyLost {
+                            FavoriteAppsRow(apps: favoriteApps, onOpen: openFavorite)
+                                .modifier(RemoteControlsEnabled(
+                                    isEnabled: appModel.connectionState == .connected,
+                                    isDimmed: !controlsEnabled
+                                ))
                         }
 
                         pad
                             .frame(maxWidth: 312, maxHeight: scrolls ? nil : 312)
                             .frame(maxHeight: scrolls ? nil : .infinity)
-                            .modifier(RemoteControlsEnabled(isEnabled: controlsEnabled))
+                            .modifier(RemoteControlsEnabled(isEnabled: controlsEnabled || takesEarlyPresses, isDimmed: !controlsEnabled))
 
                         keyRows(height: keyHeight, spacing: spacing)
-                            .modifier(RemoteControlsEnabled(isEnabled: controlsEnabled))
+                            .modifier(RemoteControlsEnabled(isEnabled: controlsEnabled || takesEarlyPresses, isDimmed: !controlsEnabled))
                     }
                 }
                 .padding(.horizontal, OrbitLayout.margin)
@@ -908,6 +908,9 @@ struct RemoteView: View {
         }
         .sheet(isPresented: $showAppsInputs) {
             AppsInputsView(initialSelection: appsInputsInitialSelection)
+        }
+        .sheet(isPresented: $showMore) {
+            MoreButtonsSheet()
         }
         .sheet(isPresented: $showFindTV) {
             DiscoveryView(showsCloseButton: true)
@@ -967,7 +970,12 @@ struct RemoteView: View {
             appModel.releaseAllNativeHolds()
             dismissControlErrorToast()
         }
+        .onChange(of: appModel.requiresPairing) { _, isRequired in
+            // Only one sheet fits, and pairing is the one that matters.
+            if isRequired { showMore = false }
+        }
         .onChange(of: appModel.currentDevice?.id) { _, _ in
+            showMore = false
             appModel.releaseAllNativeHolds()
             dismissControlErrorToast()
         }
@@ -1011,6 +1019,24 @@ struct RemoteView: View {
         appModel.customization.preferences.showApps
     }
 
+    /// Starred in Apps. Part of Pro, like opening apps.
+    private var favoriteApps: [RemoteFavorite] {
+        guard appModel.purchases.isPremium, shouldShowApps,
+              appModel.currentCapabilities.contains(.appLaunching),
+              let deviceID = appModel.currentDevice?.id else { return [] }
+        return appModel.favorites.favorites(for: deviceID, kind: .app)
+    }
+
+    /// One at a time: a second tap while the TV opens an app does nothing.
+    private func openFavorite(_ app: RemoteFavorite) {
+        guard favoriteTask == nil else { return }
+        Haptics.shared.play(.key)
+        favoriteTask = Task {
+            defer { favoriteTask = nil }
+            _ = await appModel.launch(TVApp(id: app.targetID, name: app.name))
+        }
+    }
+
     private var pairingPresented: Binding<Bool> {
         Binding(
             get: {
@@ -1024,6 +1050,9 @@ struct RemoteView: View {
             }
         )
     }
+
+    /// Orbit is about to be back, so a press is kept for a moment.
+    private var takesEarlyPresses: Bool { appModel.takesPressesWhileReconnecting }
 
     private var controlsEnabled: Bool {
         appModel.connectionState == .connected ||
@@ -1076,8 +1105,13 @@ struct RemoteView: View {
         if mode == .touchpad,
            appModel.currentCapabilities.contains(.touchpad) {
             TouchpadView(
-                onCommand: {
-                    press($0, feedback: $0 == .select ? .confirm : .selection)
+                onCommand: { command, isRepeat in
+                    if isRepeat {
+                        guard appModel.send(command, isRepeat: true) else { return }
+                        Haptics.shared.play(.selection)
+                    } else {
+                        press(command, feedback: command == .select ? .confirm : .selection)
+                    }
                 }
             )
             .aspectRatio(1, contentMode: .fit)
@@ -1132,7 +1166,11 @@ struct RemoteView: View {
             let showsKeyboard = capabilities.contains(.keyboard) && shouldShowKeyboard
             let showsApps = capabilities.contains(.appLaunching) && shouldShowApps
 
-            if showsInput || showsKeyboard || showsApps {
+            // Comes with the other keys once the TV's are known, not before them.
+            let showsMore = capabilities.contains(.channels) &&
+                appModel.currentDevice?.platform.hasMoreButtons == true
+
+            if showsInput || showsKeyboard || showsApps || showsMore {
                 KeyCapsule(height: height) {
                     if showsInput {
                         toolKey("Input", icon: "rectangle.portrait.and.arrow.right", height: height) {
@@ -1155,6 +1193,12 @@ struct RemoteView: View {
                                 appsInputsInitialSelection = 0
                                 showAppsInputs = true
                             }
+                        }
+                    }
+
+                    if showsMore {
+                        toolKey("More", icon: "ellipsis", height: height) {
+                            showMore = true
                         }
                     }
                 }
@@ -1185,6 +1229,8 @@ struct RemoteView: View {
                     }
                 Text(title)
                     .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
             }
             .frame(maxWidth: .infinity, minHeight: height)
             .contentShape(Rectangle())
@@ -1242,7 +1288,7 @@ struct RemoteView: View {
                                     : .orbitSecondary
                                 )
                                 .frame(width: 8, height: 8)
-                            Text(appModel.connectionState.label)
+                            Text((appModel.isBrieflyLost ? TVConnectionState.connecting : appModel.connectionState).label)
                                 .font(.footnote)
                                 .foregroundStyle(Color.orbitSecondary)
                                 .lineLimit(1)
@@ -1305,6 +1351,12 @@ struct ConnectionStatusBar: View {
 
     var body: some View {
         switch appModel.connectionState {
+        case .unavailable where appModel.isBrieflyLost:
+            RemoteStatusBar(title: "Reconnecting to your TV…") {
+                ProgressView()
+                    .padding(.trailing, 10)
+            }
+
         case .unavailable:
             RemoteStatusBar(
                 title: ConnectionProblem(message: appModel.connectionMessage).title
@@ -1343,12 +1395,13 @@ struct ConnectionStatusBar: View {
 /// Keys the TV can't receive right now are dimmed and don't respond.
 struct RemoteControlsEnabled: ViewModifier {
     let isEnabled: Bool
+    var isDimmed: Bool?
 
     func body(content: Content) -> some View {
         content
             .disabled(!isEnabled)
             .allowsHitTesting(isEnabled)
-            .opacity(isEnabled ? 1 : 0.38)
+            .opacity(isDimmed ?? !isEnabled ? 0.38 : 1)
     }
 }
 
@@ -1772,6 +1825,14 @@ struct AppsInputsView: View {
         )
     }
 
+    private var noAppsMessage: String {
+        guard request.isSupported, appModel.connectionState == .connected,
+              appModel.currentDevice?.platform == .samsung else {
+            return "Make sure the TV is connected, then try again."
+        }
+        return "Your Samsung TV didn’t name any apps Orbit knows. Press Home on the remote to open them on the TV."
+    }
+
     private var showsShortcuts: Bool {
         appModel.currentCapabilities.contains(.appShortcuts)
     }
@@ -1802,8 +1863,7 @@ struct AppsInputsView: View {
                     if !request.isSupported || apps.isEmpty {
                         emptyState(
                             title: "No apps available",
-                            message:
-                                "Make sure the TV is connected, then try again."
+                            message: noAppsMessage
                         )
                     } else {
                         if showsShortcuts {

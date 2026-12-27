@@ -553,6 +553,18 @@ private struct HelpQuestion: Identifiable {
             answer: "Some TVs can’t be reached while they are off. Turn the TV on with its own remote or power button. Orbit reconnects when the TV is available."
         ),
         HelpQuestion(
+            title: "How do I put apps on the remote?",
+            answer: "Open Apps on the remote and tap the star next to an app. Starred apps appear at the top of the remote and open with one tap. Opening apps is part of Orbit Pro."
+        ),
+        HelpQuestion(
+            title: "Where are the number keys?",
+            answer: "Tap More on the remote for numbers, channels, Menu, Guide and Info. What each one does depends on your TV, and some do nothing without a TV channel source."
+        ),
+        HelpQuestion(
+            title: "Can I use Siri or the Action button?",
+            answer: "Yes, once Orbit has connected to your TV. Say “Mute the TV with Orbit”, or pick an Orbit shortcut in Settings → Action Button → Shortcut.\n\nThe Shortcuts app has more: any remote button, inputs, and opening apps with Pro. Put several in one shortcut to run them together."
+        ),
+        HelpQuestion(
             title: "Where is my TV’s address?",
             answer: "Samsung: Settings → Connection or General → Network → Network Status → IP Settings.\n\nLG: Settings → Network → Wi-Fi Connection → your Wi-Fi network.\n\nGoogle TV: Settings → Network & Internet → your Wi-Fi network.\n\nMenu names can vary by model."
         ),
@@ -953,9 +965,11 @@ struct PremiumView: View {
         if hideWeekly {
             return PaywallText.trialEnding(purchases.trialEndDate)
         }
-        if feature != nil { return "Part of Orbit Pro." }
+        if let feature {
+            return feature == .swipe ? "Part of Orbit Pro." : "Part of Orbit Pro. Varies by TV."
+        }
         if secondTVName != nil { return "Free includes one TV. Pro adds them all." }
-        return "More ways to control every TV."
+        return "More control. Apps and typing vary by TV."
     }
 
     // MARK: Features
@@ -1574,6 +1588,17 @@ private struct AcknowledgementsView: View {
                 )
                 .font(.body)
                 .foregroundStyle(Color.orbitSecondary)
+
+                Text("samsung-tv-mcp")
+                    .font(.headline)
+
+                Text("Copyright © 2026 Marcelo Alvarenga Junior")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.orbitSecondary)
+
+                Text("Orbit’s way of finding and opening apps on Samsung TVs, and its list of app IDs, are based on samsung-tv-mcp, distributed under the MIT License.")
+                    .font(.body)
+                    .foregroundStyle(Color.orbitSecondary)
 
                 Text(mitLicense)
                     .font(.footnote.monospaced())

@@ -23,6 +23,7 @@ final class AndroidTVAdapter: TVControlling {
     private var remoteGeneration = 0
     private var pressed = NativePressLedger()
     private var appLinkObserver: AndroidTVAppLinkObserver?
+    private var launchCheck: (token: UUID, observer: AndroidTVAppLinkObserver, generation: Int)?
     private var lifecycleGeneration = 0
 
     init(
@@ -135,7 +136,7 @@ final class AndroidTVAdapter: TVControlling {
         let held = pressed.drain()
         if let oldRemote {
             for command in held {
-                if let key = try? key(for: command) {
+                if let key = try? Self.key(for: command) {
                     oldRemote.send(KeyPress(key, .END_LONG).data)
                 }
             }
@@ -253,12 +254,12 @@ final class AndroidTVAdapter: TVControlling {
 
     func send(_ command: RemoteCommand) async throws {
         guard let remote else { throw TVControlError.unreachable }
-        remote.send(KeyPress(try key(for: command), .SHORT).data)
+        remote.send(KeyPress(try Self.key(for: command), .SHORT).data)
     }
 
     func beginPress(_ command: RemoteCommand) async throws {
         guard let remote else { throw TVControlError.unreachable }
-        let key = try key(for: command)
+        let key = try Self.key(for: command)
         guard pressed.begin(command) else { return }
         remote.send(KeyPress(key, .START_LONG).data)
     }
@@ -266,12 +267,15 @@ final class AndroidTVAdapter: TVControlling {
     func endPress(_ command: RemoteCommand) async throws {
         guard pressed.contains(command) else { return }
         guard let remote else { throw TVControlError.unreachable }
-        remote.send(KeyPress(try key(for: command), .END_LONG).data)
+        remote.send(KeyPress(try Self.key(for: command), .END_LONG).data)
         pressed.released(command)
     }
 
     func send(text: String) async throws {
-        throw TVControlError.unsupported
+        guard !text.isEmpty else { return }
+        guard let remote else { throw TVControlError.unreachable }
+        guard remote.canType else { throw TVControlError.unsupported }
+        remote.type(text)
     }
 
     func apps() async throws -> [TVApp] {
@@ -296,16 +300,21 @@ final class AndroidTVAdapter: TVControlling {
         guard let link = AndroidTVAppShortcuts.link(for: app.id) else {
             throw TVControlError.unsupported
         }
-        let generation = remoteGeneration
-        let token = observer.begin(link: link)
-        defer { observer.finish(token: token) }
+        launchCheck = (observer.begin(link: link), observer, remoteGeneration)
         // DeepLink is already provided by the pinned MIT package. Only
         // allowlisted ASCII HTTPS URLs are used, not arbitrary intents.
         remote.send(DeepLink(link).data)
-        // The protocol does not affirm that an app opened. Observe explicit
-        // correlated rejections briefly, but never claim an install check.
+    }
+
+    /// The protocol does not affirm that an app opened. Observe explicit
+    /// correlated rejections briefly, but never claim an install check.
+    func confirmLaunch() async throws {
+        guard let (token, observer, generation) = launchCheck else { return }
+        launchCheck = nil
+        defer { observer.finish(token: token) }
+
         try await Task.sleep(nanoseconds: 900_000_000)
-        guard remoteGeneration == generation, self.remote === remote else { throw CancellationError() }
+        guard remoteGeneration == generation, remote != nil else { throw CancellationError() }
         if observer.disconnected { throw TVControlError.unreachable }
         if observer.rejected(token: token) {
             throw TVControlError.rejected(status: nil,
@@ -339,7 +348,8 @@ final class AndroidTVAdapter: TVControlling {
     }
 
     private var capabilities: Set<TVCapability> {
-        [
+        let typing: Set<TVCapability> = remote?.canType == false ? [] : [.keyboard]
+        return typing.union([
             .directionalNavigation,
             .nativePressRelease,
             .appShortcuts,
@@ -351,10 +361,12 @@ final class AndroidTVAdapter: TVControlling {
             .playback,
             .channels,
             .appLaunching
-        ]
+        ])
     }
 
-    private var hasPairingMarker: Bool {
+    private var hasPairingMarker: Bool { Self.hasStoredPairing(for: device) }
+
+    static func hasStoredPairing(for device: TVDevice) -> Bool {
         (try? PairingCredentialStore.load(
             AndroidTVPairingMarker.self,
             platform: .androidTV,
@@ -493,7 +505,7 @@ final class AndroidTVAdapter: TVControlling {
             }
     }
 
-    private func key(
+    static func key(
         for command: RemoteCommand
     ) throws -> Key {
         switch command {
@@ -531,6 +543,22 @@ final class AndroidTVAdapter: TVControlling {
             return .KEYCODE_CHANNEL_UP
         case .channelDown:
             return .KEYCODE_CHANNEL_DOWN
+        case .menu:
+            return .KEYCODE_MENU
+        case .guide:
+            return .KEYCODE_GUIDE
+        case .info:
+            return .KEYCODE_INFO
+        case .digit0: return .KEYCODE_0
+        case .digit1: return .KEYCODE_1
+        case .digit2: return .KEYCODE_2
+        case .digit3: return .KEYCODE_3
+        case .digit4: return .KEYCODE_4
+        case .digit5: return .KEYCODE_5
+        case .digit6: return .KEYCODE_6
+        case .digit7: return .KEYCODE_7
+        case .digit8: return .KEYCODE_8
+        case .digit9: return .KEYCODE_9
         }
     }
 

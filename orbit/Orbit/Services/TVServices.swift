@@ -613,6 +613,7 @@ final class DeviceStore {
             platform: device.platform,
             deviceID: device.id
         )
+        TVKeyPin.remove(platform: device.platform, deviceID: device.id)
         persist()
     }
 
@@ -728,6 +729,9 @@ protocol TVControlling: AnyObject {
     func apps() async throws -> [TVApp]
     func inputs() async throws -> [TVInput]
     func launch(app: TVApp) async throws
+    /// Waits for the TV to refuse the app just launched. Runs outside the
+    /// button queue, so other buttons keep working meanwhile.
+    func confirmLaunch() async throws
     func select(input: TVInput) async throws
 }
 
@@ -755,6 +759,8 @@ extension TVControlling {
     }
 
     func endPress(_ command: RemoteCommand) async throws {}
+
+    func confirmLaunch() async throws {}
 }
 
 enum TVControlError: LocalizedError {
@@ -1005,7 +1011,8 @@ enum LastReachedTVStore {
         case .samsung:
             return [
                 .directionalNavigation, .touchpad, .keyboard, .power,
-                .volume, .mute, .inputSelection, .playback, .channels
+                .volume, .mute, .inputSelection, .appLaunching,
+                .playback, .channels
             ]
         case .lgWebOS:
             return [
@@ -1015,8 +1022,8 @@ enum LastReachedTVStore {
             ]
         case .androidTV:
             return [
-                .directionalNavigation, .touchpad, .power, .volume,
-                .mute, .inputSelection, .playback, .channels
+                .directionalNavigation, .touchpad, .keyboard, .power, .volume,
+                .mute, .inputSelection, .appLaunching, .playback, .channels
             ]
         default:
             return []
@@ -1666,6 +1673,7 @@ final class DiscoveryService {
                     .volume,
                     .mute,
                     .inputSelection,
+                    .appLaunching,
                     .playback,
                     .channels
                 ]
@@ -2240,6 +2248,42 @@ struct NativePressLedger {
     }
 }
 
+/// The last presses made while Orbit reconnects to a TV. They're sent if the
+/// connection returns quickly, and forgotten if it doesn't, so a press never
+/// reaches the TV long after it was made.
+struct HeldPresses {
+    static let lifetime: TimeInterval = 1.5
+    static let limit = 2
+
+    private var deviceID: String?
+    private var presses: [(command: RemoteCommand, time: TimeInterval)] = []
+
+    /// Returns whether the press is kept. Power never is: sent late, it could
+    /// turn off a TV that has just turned on. Number keys aren't either: the
+    /// last two digits of 123 are another channel.
+    @discardableResult
+    mutating func hold(_ command: RemoteCommand, for deviceID: String, at time: TimeInterval) -> Bool {
+        guard command != .power, command.digit == nil else { return false }
+        if self.deviceID != deviceID { clear() }
+        self.deviceID = deviceID
+        presses.append((command, time))
+        presses = Array(presses.suffix(Self.limit))
+        return true
+    }
+
+    /// The presses that are still fresh, oldest first. Each is given once.
+    mutating func take(for deviceID: String, at time: TimeInterval) -> [RemoteCommand] {
+        defer { clear() }
+        guard self.deviceID == deviceID else { return [] }
+        return presses.filter { time - $0.time <= Self.lifetime }.map { $0.command }
+    }
+
+    mutating func clear() {
+        deviceID = nil
+        presses = []
+    }
+}
+
 @MainActor
 final class RemoteCommandQueue {
     private var tail: Task<Void, Never>?
@@ -2440,6 +2484,11 @@ final class AppModel {
     @ObservationIgnored private var pendingFreeVerification:
         (freeDeviceID: String, candidateDeviceID: String)?
     @ObservationIgnored private let commandQueue = RemoteCommandQueue()
+    @ObservationIgnored private var heldPresses = HeldPresses()
+    @ObservationIgnored private var shortcutTask: Task<Void, Error>?
+
+    /// The app and its shortcuts share one model, whichever starts first.
+    static let shared = AppModel()
     @ObservationIgnored private var nativeHoldGestures: [UUID: RemoteCommand] = [:]
     @ObservationIgnored private var sessionEpoch = 0
     @ObservationIgnored private var selectionRequest = 0
@@ -3149,6 +3198,9 @@ final class AppModel {
 
     func connect() {
         guard isForeground, pairingAttempt == nil else { return }
+        // A shortcut can start the app without its screen. The remote connects
+        // when the user opens it, not then.
+        guard UIApplication.shared.applicationState != .background else { return }
         if let id = currentDevice?.id, repairRequiredDeviceID == id { return }
         guard networkAvailable != false else {
             requestedWakeDeviceID = nil
@@ -3258,6 +3310,7 @@ final class AppModel {
                         deviceID: resolvedDevice.id,
                         stream: events
                     )
+                    if connection.state == .connected { self.sendHeldPresses(for: deviceID) }
                 }
             } catch is CancellationError {
                 return
@@ -3430,6 +3483,7 @@ final class AppModel {
 
     func appDidEnterBackground() {
         requestedWakeDeviceID = nil
+        heldPresses.clear()
         isForeground = false
         wasBackgrounded = true
         reconnectAttempt = 0
@@ -3629,13 +3683,14 @@ final class AppModel {
     ) -> Bool {
         guard isForeground else { return false }
 
-        if connectionState == .connecting ||
-            requiresPairing {
-            return false
+        guard !requiresPairing else { return false }
+
+        if connectionState == .connecting {
+            return !isRepeat && takesPressesWhileReconnecting && holdUntilConnected(command)
         }
 
-        if connectionState == .unavailable,
-           !requiresPairing {
+        if connectionState == .unavailable {
+            if !isRepeat, takesPressesWhileReconnecting { holdUntilConnected(command) }
             reconnectAttempt = 0
             connect()
             return true
@@ -3679,6 +3734,93 @@ final class AppModel {
         }
 
         return accepted
+    }
+
+    /// Whether a press is worth taking while Orbit reconnects: only in the
+    /// first moments, to a TV that has worked before.
+    var takesPressesWhileReconnecting: Bool {
+        guard isForeground, !requiresPairing, networkAvailable != false, reconnectAttempt <= 1,
+              let deviceID = currentDevice?.id, repairRequiredDeviceID != deviceID,
+              lastConnectedDates[deviceID] != nil else { return false }
+        return connectionState == .connecting || isBrieflyLost
+    }
+
+    /// The connection just dropped and Orbit's first try to restore it is
+    /// about to start. Not worth explaining or moving the remote for.
+    var isBrieflyLost: Bool {
+        connectionState == .unavailable && reconnectTask != nil && reconnectAttempt <= 1
+    }
+
+    // MARK: Shortcuts
+
+    /// The apps or inputs that can be picked in Shortcuts, for every saved TV.
+    func shortcutTargets(_ kind: RemoteFavoriteKind) -> [(id: String, name: String, tv: String)] {
+        let saved = TVShortcutTargets.all()
+        return deviceStore.availableDevices.flatMap { device in
+            (saved[device.id] ?? []).filter { $0.kind == kind }.map {
+                (TVTargetID(deviceID: device.id, targetID: $0.targetID).text, $0.name, device.shortcutName)
+            }
+        }
+    }
+
+    /// Does one thing on a saved TV for Siri, Shortcuts or the Action button.
+    /// Never pairs: a prompt on the TV with nobody looking helps no one.
+    func runShortcut(_ action: TVShortcutAction, deviceID: String? = nil) async throws {
+        guard let device = deviceID.map({ id in deviceStore.availableDevices.first { $0.id == id } })
+                ?? deviceStore.availableDevices.first(where: { $0.id == deviceStore.selectedDeviceID }) else {
+            throw TVShortcutError.noTV
+        }
+
+        await purchases.refreshEntitlements()
+        guard canUse(device) else { throw TVShortcutError.otherTVNeedsPro }
+        if let name = action.proName, !purchases.isPremium { throw TVShortcutError.needsPro(name) }
+
+        // One at a time, so quick presses arrive in order.
+        let previous = shortcutTask
+        let task = Task { @MainActor in
+            _ = await previous?.result
+            if try await self.runShortcutOnOpenRemote(action, device: device) { return }
+            guard self.isPaired(with: device) else { throw TVShortcutError.notPaired(device.shortcutName) }
+            try await TVShortcutSession().run(action, on: self.makeSessionAdapter(for: device))
+        }
+        shortcutTask = task
+        try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    /// Uses the remote's own connection when Orbit is open and connected.
+    private func runShortcutOnOpenRemote(_ action: TVShortcutAction, device: TVDevice) async throws -> Bool {
+        guard isForeground, connectionState == .connected, !requiresPairing,
+              currentDevice?.id == device.id else { return false }
+        switch action {
+        case .press(let command, let times):
+            for _ in 0..<(command == .power ? 1 : min(max(times, 1), 20)) { send(command) }
+        case .open(let app):
+            guard await launch(app) else { throw TVShortcutError.refused(lastControlError ?? "The TV didn’t open that app.") }
+        case .select(let input):
+            guard await select(input) else { throw TVShortcutError.refused(lastControlError ?? "The TV didn’t switch.") }
+        }
+        return true
+    }
+
+    private func isPaired(with device: TVDevice) -> Bool {
+        switch device.platform {
+        case .samsung: SamsungTizenAdapter.hasStoredCredential(for: device)
+        case .lgWebOS: LGWebOSAdapter.hasStoredCredential(for: device)
+        case .androidTV: AndroidTVAdapter.hasStoredPairing(for: device)
+        default: hasConnectedBefore(device.id)
+        }
+    }
+
+    @discardableResult
+    private func holdUntilConnected(_ command: RemoteCommand) -> Bool {
+        guard let deviceID = currentDevice?.id else { return false }
+        return heldPresses.hold(command, for: deviceID, at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    private func sendHeldPresses(for deviceID: String) {
+        for command in heldPresses.take(for: deviceID, at: ProcessInfo.processInfo.systemUptime) {
+            send(command)
+        }
     }
 
     /// Resends the command that last failed — the error toast's Retry
@@ -3728,7 +3870,12 @@ final class AppModel {
               connectionState == .connected, currentCapabilities.contains(.appLaunching) else { return [] }
         let epoch = sessionEpoch
         let result = (try? await adapter.apps()) ?? []
-        return ownsSession(adapter, epoch: epoch) ? result : []
+        guard ownsSession(adapter, epoch: epoch) else { return [] }
+        TVShortcutTargets.remember(
+            result.map { RemoteFavorite(kind: .app, targetID: $0.id, name: $0.name) },
+            kind: .app, for: adapter.device.id
+        )
+        return result
     }
 
     func inputs() async -> [TVInput] {
@@ -3736,7 +3883,12 @@ final class AppModel {
               connectionState == .connected, currentCapabilities.contains(.inputSelection) else { return [] }
         let epoch = sessionEpoch
         let result = (try? await adapter.inputs()) ?? []
-        return ownsSession(adapter, epoch: epoch) ? result : []
+        guard ownsSession(adapter, epoch: epoch) else { return [] }
+        TVShortcutTargets.remember(
+            result.map { RemoteFavorite(kind: .input, targetID: $0.id, name: $0.name) },
+            kind: .input, for: adapter.device.id
+        )
+        return result
     }
 
     @discardableResult
@@ -3752,6 +3904,8 @@ final class AppModel {
             guard ownsSession(adapter, epoch: epoch) else { return false }
             lastControlError = nil
             lastFailedCommand = nil
+            try await adapter.confirmLaunch()
+            guard ownsSession(adapter, epoch: epoch) else { return false }
             connectionState = .connected
             return true
         } catch is CancellationError {

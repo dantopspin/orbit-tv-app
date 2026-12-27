@@ -214,6 +214,10 @@ final class RokuAdapter: NSObject, TVControlling {
         case .channelDown:
             guard deviceInfo?.isTV == true else { throw TVControlError.unsupported }
             return "ChannelDown"
+        case .menu, .guide, .info,
+             .digit0, .digit1, .digit2, .digit3, .digit4,
+             .digit5, .digit6, .digit7, .digit8, .digit9:
+            throw TVControlError.unsupported
         }
     }
 

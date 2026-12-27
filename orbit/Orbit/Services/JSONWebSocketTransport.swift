@@ -14,7 +14,10 @@ protocol JSONWebSocketChannel: AnyObject {
 @MainActor
 private final class URLSessionJSONWebSocketChannel: JSONWebSocketChannel {
     private let task: URLSessionWebSocketTask
-    init(task: URLSessionWebSocketTask) { self.task = task }
+    init(task: URLSessionWebSocketTask) {
+        task.maximumMessageSize = TVMessageLimit.message
+        self.task = task
+    }
     func resume() { task.resume() }
     func cancel(with code: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         task.cancel(with: code, reason: reason)
@@ -323,6 +326,7 @@ final class JSONWebSocketTransport {
                 let message = try await webSocketTask.receive()
                 guard !Task.isCancelled, self.webSocketTask === webSocketTask else { return }
                 let data = try Self.data(from: message)
+                guard data.count <= TVMessageLimit.message else { throw TVControlError.invalidResponse }
                 route(data)
             } catch is CancellationError {
                 return
@@ -373,6 +377,9 @@ final class JSONWebSocketTransport {
             bufferedEvents.removeFirst(
                 bufferedEvents.count - 32
             )
+        }
+        while bufferedEvents.reduce(0, { $0 + $1.count }) > TVMessageLimit.waiting {
+            bufferedEvents.removeFirst()
         }
     }
 

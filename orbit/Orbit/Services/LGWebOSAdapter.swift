@@ -8,7 +8,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 
     private static let securePort = 3001
 
-    private let trustDelegate: LGLocalTrustDelegate
+    private let trustDelegate: LocalTVTrust
     private let eventEmitter = TVAdapterEventEmitter()
     private(set) var liveState = TVLiveState()
     private var liveSubscriptionTask: Task<Void, Never>?
@@ -45,7 +45,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     init(device: TVDevice, expectedIdentity: String? = nil) {
         self.device = device
         self.expectedIdentity = expectedIdentity
-        self.trustDelegate = LGLocalTrustDelegate(
+        self.trustDelegate = LocalTVTrust(
             host: device.host
         )
     }
@@ -128,6 +128,8 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         await disconnect()
         try Task.checkCancellation()
         let generation = connectionGeneration
+        // Another TV may have this address now, so first ask who it is.
+        trustDelegate.expect(key: nil)
         do {
             let identified = try await identify()
             try checkConnection(generation)
@@ -162,6 +164,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             try await connectPointerSocket(generation: generation)
             try checkConnection(generation)
             startLiveSubscriptions(generation: generation)
+            trustDelegate.remember(.lgWebOS, deviceID: device.id)
 
             return TVConnectionInfo(
                 state: .connected,
@@ -170,7 +173,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             )
         } catch {
             if connectionGeneration == generation { await disconnect() }
-            throw error
+            throw trustDelegate.refusal(.lgWebOS, deviceID: device.id) ?? error
         }
     }
 
@@ -213,7 +216,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 
         default:
             try await sendPointerButton(
-                try pointerButton(
+                try Self.pointerButton(
                     for: command
                 )
             )
@@ -320,6 +323,14 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         configuration.timeoutIntervalForResource = 86_400
         configuration.waitsForConnectivity = false
 
+        let credential = try? PairingCredentialStore.load(
+            LGCredential.self,
+            platform: .lgWebOS,
+            deviceID: device.id
+        )
+        let usedStoredClientKey = credential?.clientKey != nil
+        trustDelegate.expect(.lgWebOS, deviceID: device.id, hasPairing: usedStoredClientKey)
+
         let transport = JSONWebSocketTransport(
             url: url,
             configuration: configuration,
@@ -342,13 +353,6 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         }
 
         transport.start()
-
-        let credential = try? PairingCredentialStore.load(
-            LGCredential.self,
-            platform: .lgWebOS,
-            deviceID: device.id
-        )
-        let usedStoredClientKey = credential?.clientKey != nil
 
         try await transport.sendJSONObject(
             registrationMessage(
@@ -464,6 +468,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         let task = session.webSocketTask(
             with: url
         )
+        task.maximumMessageSize = TVMessageLimit.pointer
         pointerTask = task
         task.resume()
 
@@ -736,7 +741,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         }
     }
 
-    private func pointerButton(
+    static func pointerButton(
         for command: RemoteCommand
     ) throws -> String {
         switch command {
@@ -774,6 +779,15 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             return "CHANNELUP"
         case .channelDown:
             return "CHANNELDOWN"
+        case .menu:
+            return "MENU"
+        case .guide:
+            return "GUIDE"
+        case .info:
+            return "INFO"
+        case .digit0, .digit1, .digit2, .digit3, .digit4,
+             .digit5, .digit6, .digit7, .digit8, .digit9:
+            return "\(command.digit ?? 0)"
         }
     }
 
@@ -838,74 +852,6 @@ final class LGWebOSAdapter: NSObject, TVControlling {
 private struct LGCredential: Codable {
     let clientKey: String
 }
-
-private final class LGLocalTrustDelegate:
-    NSObject,
-    URLSessionDelegate,
-    @unchecked Sendable {
-
-    private let host: String
-
-    init(host: String) {
-        self.host = host
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler:
-            @escaping (
-                URLSession.AuthChallengeDisposition,
-                URLCredential?
-            ) -> Void
-    ) {
-        guard challenge.protectionSpace.authenticationMethod ==
-                NSURLAuthenticationMethodServerTrust,
-              challenge.protectionSpace.host == host,
-              isPrivateIPv4(host),
-              let trust = challenge.protectionSpace.serverTrust else {
-            completionHandler(
-                .performDefaultHandling,
-                nil
-            )
-            return
-        }
-
-        completionHandler(
-            .useCredential,
-            URLCredential(trust: trust)
-        )
-    }
-
-    private func isPrivateIPv4(
-        _ value: String
-    ) -> Bool {
-        let parts = value
-            .split(separator: ".")
-            .compactMap { Int($0) }
-
-        guard parts.count == 4 else {
-            return false
-        }
-
-        if parts[0] == 10 { return true }
-        if parts[0] == 172 &&
-            (16...31).contains(parts[1]) {
-            return true
-        }
-        if parts[0] == 192 &&
-            parts[1] == 168 {
-            return true
-        }
-        if parts[0] == 169 &&
-            parts[1] == 254 {
-            return true
-        }
-
-        return false
-    }
-}
-
 
 // Correlate pairing responses to the registration request, not unrelated
 // subscription/pointer events on the same socket.

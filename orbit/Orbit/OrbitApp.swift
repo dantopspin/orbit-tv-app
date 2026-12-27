@@ -3,7 +3,7 @@ import UIKit
 
 @main
 struct OrbitApp: App {
-    @State private var appModel = AppModel()
+    @State private var appModel = AppModel.shared
     @AppStorage(AppSettings.Keys.darkMode) private var darkMode = false
 
     init() {

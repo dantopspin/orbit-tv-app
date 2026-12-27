@@ -39,6 +39,10 @@ enum VestelWire {
         // TV off the network, so it could never be switched back on.
         case .power, .channelUp, .channelDown, .play, .pause, .rewind, .fastForward:
             throw TVControlError.unsupported
+        case .menu, .guide, .info,
+             .digit0, .digit1, .digit2, .digit3, .digit4,
+             .digit5, .digit6, .digit7, .digit8, .digit9:
+            throw TVControlError.unsupported
         }
     }
 

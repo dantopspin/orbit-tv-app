@@ -107,7 +107,7 @@ enum SmartCastWire {
 
     static func validHost(_ host: String) -> Bool { TVEndpointAddress.isPrivateIPv4(host) }
 
-    static func key(_ command: RemoteCommand) -> [String: Any] {
+    static func key(_ command: RemoteCommand) throws -> [String: Any] {
         let code: (Int, Int)
         switch command {
         case .power: code = (11, 2)
@@ -127,6 +127,10 @@ enum SmartCastWire {
         case .fastForward: code = (2, 0)
         case .channelUp: code = (8, 1)
         case .channelDown: code = (8, 0)
+        case .menu, .guide, .info,
+             .digit0, .digit1, .digit2, .digit3, .digit4,
+             .digit5, .digit6, .digit7, .digit8, .digit9:
+            throw TVControlError.unsupported
         }
         return ["KEYLIST": [["CODESET": code.0, "CODE": code.1, "ACTION": "KEYPRESS"]]]
     }
@@ -298,7 +302,7 @@ final class VizioSmartCastAdapter: TVControlling {
     func send(_ command: RemoteCommand) async throws {
         guard let credential else { throw TVControlError.unreachable }
         do {
-            _ = try await request("/key_command/", method: "PUT", body: SmartCastWire.key(command), token: credential.token)
+            _ = try await request("/key_command/", method: "PUT", body: try SmartCastWire.key(command), token: credential.token)
         } catch let error as TVControlError {
             if case .permissionDenied = error {
                 self.credential = nil
