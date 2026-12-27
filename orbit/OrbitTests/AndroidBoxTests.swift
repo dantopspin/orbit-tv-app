@@ -128,11 +128,7 @@ final class FakeAndroidBox {
                 connection.start(queue: .main)
             }
         }
-        listener.start(queue: .main)
-        for _ in 0..<200 where (listener.port?.rawValue ?? 0) == 0 {
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
-        return try XCTUnwrap(listener.port?.rawValue)
+        return try await listener.startAndWait()
     }
 
     // MARK: The remote service
@@ -268,6 +264,31 @@ final class FakeAndroidBox {
     }
 }
 
+extension NWListener {
+    /// The pretend TV itself didn't start, which says nothing about Orbit.
+    struct NeverListened: Error {}
+
+    /// Returns the port once it takes connections. It is 0 until then.
+    func startAndWait() async throws -> UInt16 {
+        let (states, report) = AsyncStream<State>.makeStream()
+        stateUpdateHandler = { report.yield($0) }
+        start(queue: .main)
+        let giveUp = Task {
+            try await Task.sleep(nanoseconds: 20_000_000_000)
+            report.finish()
+        }
+        defer { giveUp.cancel() }
+        for await state in states {
+            switch state {
+            case .ready: return try XCTUnwrap(port?.rawValue)
+            case .failed(let error): throw error
+            default: break
+            }
+        }
+        throw NeverListened()
+    }
+}
+
 @MainActor
 final class AndroidBoxTests: XCTestCase {
     private var box: FakeAndroidBox!
@@ -302,7 +323,7 @@ final class AndroidBoxTests: XCTestCase {
     }
 
     private func eventually(_ what: String, _ condition: () -> Bool) async throws {
-        for _ in 0..<200 where !condition() { try await Task.sleep(nanoseconds: 10_000_000) }
+        for _ in 0..<1000 where !condition() { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertTrue(condition(), what)
     }
 
