@@ -622,6 +622,29 @@ final class AndroidBoxTests: XCTestCase {
         XCTAssertEqual(box.pairingsStarted, 0)
     }
 
+    func testManyConnectionsSendEachPressOnceAndLeaveNothingBehind() async throws {
+        try await start { $0.isPaired = true }
+        let id = try await save()
+        adapters = []
+        var leftovers: [() -> AnyObject?] = []
+        let before = box.keysPressed
+        for round in 1...15 {
+            let remote = makeAdapter(id: id, expecting: id)
+            adapters = []
+            let info = try await remote.connect()
+            XCTAssertEqual(info.pairingRequirement, .none)
+            try await remote.send(.up)
+            try await eventually("The box never saw press \(round)") { box.keysPressed == before + round }
+            await remote.disconnect()
+            do { try await remote.send(.down); XCTFail("A press left after disconnecting") } catch {}
+            leftovers.append { [weak remote] in remote }
+        }
+        try await eventually("Old connections stay in memory") { leftovers.allSatisfy { $0() == nil } }
+        XCTAssertEqual(box.keysPressed, before + 15)
+        XCTAssertEqual(box.pairingsStarted, 0)
+        PairingCredentialStore.remove(platform: .androidTV, deviceID: id)
+    }
+
     func testStoppedRemoteServiceIsExplained() async throws {
         try await start { $0.isPaired = true }
         let id = try await save()

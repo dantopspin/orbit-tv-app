@@ -9,8 +9,8 @@ struct TVWidgetPressIntent: AudioPlaybackIntent {
 
     /// A `RemoteCommand` raw value.
     @Parameter(title: "Button") var button: String
-    /// The TV the widget names. Control Center buttons name none and use the
-    /// current one.
+    /// The TV the widget or Control Center button was made for. Without one,
+    /// such as before a TV is set up, the current TV counts.
     @Parameter(title: "TV") var tvID: String?
 
     init() {}

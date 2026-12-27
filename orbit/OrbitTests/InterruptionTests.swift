@@ -416,6 +416,16 @@ final class InterruptionTests: XCTestCase {
         XCTAssertEqual(ConnectionProblem(message: model.lastControlError).title, "Another device answered")
     }
 
+    /// iOS ends a connection attempt by itself, for example when the phone
+    /// moves to another Wi-Fi. Nobody asked for that, so Orbit tries again.
+    func testAnAttemptThatIOSCancelledIsTriedAgain() async {
+        await start(owning: [], on: first) { $0.connectError = CancellationError() }
+        XCTAssertEqual(model.connectionState, .unavailable)
+        XCTAssertEqual(model.connectionProblem, .unreachable)
+        tvs.forEach { $0.connectError = nil }
+        await eventually("Never tried again") { self.model.connectionState == .connected }
+    }
+
     // MARK: Memory
 
     func testSwitchingTVsKeepsNoOldConnection() async {

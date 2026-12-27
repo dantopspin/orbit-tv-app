@@ -32,6 +32,13 @@ Text input now requires a connected session.
 - Samsung metadata, Sony and JointSpace redirect delegates: stateless.
 - Samsung, LG and Debug Fire trust delegates: immutable host, no mutable shared state.
 - SmartCastTrust: immutable host/port, lock-protected first-leaf fingerprint.
+- LocalTVTrust: lock-protected expected and seen key.
+- Vestel redirect delegate: stateless.
+- BlockedReason: lock-protected reason why the network refused.
+- WatchReplyHandler: only carries WatchConnectivity's reply block, which Apple
+  allows from any thread, and is called once.
+- `nonisolated(unsafe)` in AndroidTVVoice: a local value that the converter uses
+  before the call returns. The voice engine isn't connected to any screen.
 - AndroidTVServerKeyBox: lock-protected key slot.
 - AdapterCallbackGate: lock-protected one-shot result, timeout and continuation.
 - AndroidTVAppLinkObserver: lock-protected observer bookkeeping.
@@ -185,3 +192,54 @@ processes is needed, and none was added.
 **What the network can say.** An SSDP reply must be under 4 KB and its address
 must be plain HTTP on the sender itself. An announced Bonjour service must lead
 to an address inside the home. Answers from a TV are cut off at a fixed size.
+
+## Engine stabilization, December 2026
+
+Every brand runs through the same tests against pretend TVs that can refuse,
+fall silent, disconnect half-way, or send garbage, cut-off, huge and wrong
+answers (`PretendHome`, `BrandContractTests`). Android TV has its own pretend box
+(`AndroidBoxTests`), because it speaks TLS on a raw socket.
+
+"Yes" means that a test with a pretend TV passes. **No column is a test on a
+real TV.**
+
+| | Samsung | LG | Android TV | Vizio | Philips | Panasonic | Vestel |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Another TV at the saved address gets no press, key or pairing | Yes | Yes | Refused, not paired | Yes | Yes | Yes | Yes |
+| The same when it takes the address while Orbit is open | (1) | (1) | (1) | (2) | Yes | Yes (3) | Yes (3) |
+| A moved TV is found again, with pairing, name and room | Yes | Yes | Not tested | Yes | Yes | Yes | Yes |
+| A network fault while connecting never costs the pairing | Yes | Yes | Two faults | Yes | (4) | (4) | (4) |
+| Only the TV's own refusal ends the pairing | Yes | Yes | Yes | Yes | (4) | (4) | (4) |
+| A press that goes wrong is never sent twice or later | Yes | Yes | Not tested | Yes | Yes | Yes | Yes |
+| Nothing is sent after leaving | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| A frozen TV is given up on by itself | Yes | Yes | Once connected | Yes | Yes | Yes | Yes |
+| Many connections leave nothing behind (15 for Android TV, 25 for the rest) | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+
+1. These keep one connection open, which can't move to another TV. The next
+   connection checks who is there, as in the first row. Not tested on its own.
+2. Vizio's key fingerprint is checked on every connection. Not tested here,
+   because pretend TVs have no certificate.
+3. Orbit asks again after a pause: 20 seconds for Panasonic, 60 for Vestel. A TV
+   that swaps places faster than that could still get a press.
+4. These brands need no pairing. The connection does work again afterwards.
+
+The shared parts, such as the queue, switching, going to the background and
+network loss, are tested once in the app model, and with random days in
+`LongDayTests`. A failing day prints its number; `ORBIT_STRESS_FIRST_DAY` repeats it.
+
+**Found and fixed**
+
+- A connection that iOS itself cancelled left the screen on "Connecting" for good.
+- Vestel: a TV of the same brand that took over the address could get a press.
+  Orbit now asks who it is before the first press after a pause.
+- Philips: one garbled answer counted as "another TV" and ended the remote.
+- LG, Samsung, Vizio: garbage from the TV showed a raw iOS error.
+- Watch: a request delivered twice was answered "done" the second time, even
+  when the first had failed. Both now get the same answer.
+- Control Center buttons named no TV. They now carry the one they were made for.
+- A widget or Watch press could still be sent long after the tap when connecting
+  was slow. The limit now also holds after connecting.
+- Purchases: an App Store question without an answer blocked all later ones.
+
+**Can't be promised.** When the connection is gone, a "let go" can't reach the
+TV. Orbit tries for a few seconds and never sends it to another TV.

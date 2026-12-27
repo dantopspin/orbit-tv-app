@@ -103,6 +103,12 @@ final class VestelTVAdapter: TVControlling {
     private let expectedIdentity: String?
     private let http: VestelHTTP
     private let isReachable: @Sendable (String, UInt16) async -> Bool
+    private let now: () -> TimeInterval
+    private var verifiedAt: TimeInterval = 0
+    /// Nothing stays connected, so another TV could take over the address.
+    /// After a pause Orbit looks who is there before the next press. Not more
+    /// often, because these TVs handle one request at a time.
+    static let trustedFor: TimeInterval = 60
     private var address: VestelButtonAddress?
     private var servicesURL: URL?
     private var knownApps: [TVApp]?
@@ -116,8 +122,10 @@ final class VestelTVAdapter: TVControlling {
         device: TVDevice, expectedIdentity: String? = nil, http: VestelHTTP = VestelHTTP(),
         isReachable: @escaping @Sendable (String, UInt16) async -> Bool = {
             await LocalTCPProbe.isReachable(host: $0, port: $1, timeout: 1)
-        }
+        },
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
+        self.now = now
         self.device = device
         self.expectedIdentity = expectedIdentity
         self.http = http
@@ -148,6 +156,7 @@ final class VestelTVAdapter: TVControlling {
         let found = try await buttonAddress(of: tv)
         try check(epoch)
         device = tv.device
+        verifiedAt = now()
         address = found
         servicesURL = tv.servicesURL
         knownApps = nil
@@ -192,6 +201,7 @@ final class VestelTVAdapter: TVControlling {
     private func sendKey(_ code: Int) async throws {
         try await inOrder { [self] epoch in
             guard let address else { throw TVControlError.unreachable }
+            try await confirmIdentity(epoch)
             let reply = try await press(VestelWire.press(code, at: address, host: device.host))
             try check(epoch)
             // The TV says OK even to presses it ignores. So OK means the
@@ -246,7 +256,10 @@ final class VestelTVAdapter: TVControlling {
         request.httpBody = Data()
         request.setValue("text/plain; charset=utf-8", forHTTPHeaderField: "Content-Type")
         let opening = request
-        let reply = try await inOrder { [self] _ in try await press(opening, timeout: 10) }
+        let reply = try await inOrder { [self] epoch in
+            try await confirmIdentity(epoch)
+            return try await press(opening, timeout: 10)
+        }
         guard (200..<300).contains(reply.status) else {
             throw TVControlError.rejected(status: reply.status, message: "Your TV didn’t open \(app.name).")
         }
@@ -259,6 +272,13 @@ final class VestelTVAdapter: TVControlling {
     func select(input: TVInput) async throws {
         guard input.id == "source" else { throw TVControlError.unsupported }
         try await sendKey(VestelWire.source)
+    }
+
+    private func confirmIdentity(_ epoch: Int) async throws {
+        guard now() - verifiedAt > Self.trustedFor else { return }
+        _ = try await readTV()
+        try check(epoch)
+        verifiedAt = now()
     }
 
     private func check(_ epoch: Int) throws {

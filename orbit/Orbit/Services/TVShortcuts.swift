@@ -80,7 +80,8 @@ final class TVShortcutSession {
     }
 
     func run(
-        _ action: TVShortcutAction, on device: TVDevice, staysConnected: @MainActor () -> Bool = { false },
+        _ action: TVShortcutAction, on device: TVDevice, latest: TimeInterval = .infinity,
+        staysConnected: @MainActor () -> Bool = { false },
         makeAdapter: () -> TVControlling
     ) async throws {
         idleTask?.cancel()
@@ -92,7 +93,7 @@ final class TVShortcutSession {
         }
 
         do {
-            try await attempt(action)
+            try await attempt(action, latest: latest)
         } catch {
             // Closed by someone else: the TV was removed or needs Pro now.
             let wasTakenAway = link == nil
@@ -105,7 +106,7 @@ final class TVShortcutSession {
             }
             link = Link(device: device, adapter: makeAdapter())
             do {
-                try await attempt(action)
+                try await attempt(action, latest: latest)
             } catch {
                 await close()
                 throw Self.explain(error, name: device.name)
@@ -165,8 +166,8 @@ final class TVShortcutSession {
         UIApplication.shared.endBackgroundTask(task)
     }
 
-    private func attempt(_ action: TVShortcutAction) async throws {
-        let work = Task { @MainActor in try await perform(action) }
+    private func attempt(_ action: TVShortcutAction, latest: TimeInterval) async throws {
+        let work = Task { @MainActor in try await perform(action, latest: latest) }
         let limit = Task {
             try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
             work.cancel()
@@ -175,7 +176,7 @@ final class TVShortcutSession {
         try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }
 
-    private func perform(_ action: TVShortcutAction) async throws {
+    private func perform(_ action: TVShortcutAction, latest: TimeInterval) async throws {
         guard let link else { throw TVControlError.unreachable }
         let adapter = link.adapter
         let name = link.device.name
@@ -189,6 +190,8 @@ final class TVShortcutSession {
         guard case .none = info.pairingRequirement else { throw TVShortcutError.notPaired(name) }
         guard info.state != .off || action.isPower else { throw TVShortcutError.tvIsOff(name) }
         self.link?.info = info
+        // Connecting took so long that the press would surprise everyone.
+        guard ProcessInfo.processInfo.systemUptime < latest else { throw TVControlError.unreachable }
 
         switch action {
         case .press(let command, let times):

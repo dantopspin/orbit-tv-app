@@ -163,6 +163,25 @@ swift-clocks, swift-property-based, toxiproxy and swift-protobuf were
 considered and not added. The tests use a small clock and a repeatable random
 generator of their own, and Orbit reads only a few protobuf fields.
 
+## Engine stabilization references, December 2026
+
+Read at these revisions. No code was copied and no package was added.
+
+| Project | License | Revision | Result |
+| --- | --- | --- | --- |
+| [tronikos/androidtvremote2](https://github.com/tronikos/androidtvremote2) | Apache-2.0 | `387de891bd7d` | Text counters, cursor and key bytes: Orbit already does the same |
+| [home-assistant-libs/aiowebostv](https://github.com/home-assistant-libs/aiowebostv) | Apache-2.0 | `1e2f8c9080a2` | Shutdown notice and longer wait for an answer: already the same |
+| [jareksedy/WebOSClient](https://github.com/jareksedy/WebOSClient) | MIT | `46f708bfe908` | Pairing without a signed manifest: Orbit never had one |
+| [wdesimini/TVCommanderKit](https://github.com/wdesimini/TVCommanderKit) | MIT | `4c7b27aefe30` | Typing uses the same message as Orbit |
+| [danielperna84/ha-philipsjs](https://github.com/danielperna84/ha-philipsjs) | MIT | `6113917b8c56` | Changes concern Ambilight and v6, which Orbit doesn't offer |
+| [raman325/vizaio](https://github.com/raman325/vizaio) | MIT | `5131743ecc62` | Recent changes concern soundbars |
+| [RevenueCat/purchases-ios](https://github.com/RevenueCat/purchases-ios) | MIT | `653c46210763` | Idea: start the test store before anything else asks, in its own process |
+
+Shopify/toxiproxy (MIT, `b8b62b6238c2`), pointfreeco/swift-clocks (MIT,
+`73807e1965e3`), apple/swift-nio (Apache-2.0, `f033a1d06891`), WeTransfer/Mocker
+(MIT, `77b5abb4c803`) and wiremock/wiremock (Apache-2.0, `750a4e3d66ef`) were
+considered for the pretend TVs. A few small test classes were enough.
+
 ## Engine phase three references, December 2026
 
 No code was copied and no package was added. Read for comparison:

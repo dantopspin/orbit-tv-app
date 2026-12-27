@@ -140,8 +140,7 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
         self.injectedSession = session
     }
 
-    private func activeSession() -> URLSession {
-        if let session { return session }
+    static func configuration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 2.5
         config.timeoutIntervalForResource = 4
@@ -149,7 +148,12 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.connectionProxyDictionary = [:]
-        let session = URLSession(configuration: config, delegate: JointSpaceNoRedirect(), delegateQueue: nil)
+        return config
+    }
+
+    private func activeSession() -> URLSession {
+        if let session { return session }
+        let session = URLSession(configuration: Self.configuration(), delegate: JointSpaceNoRedirect(), delegateQueue: nil)
         self.session = session
         return session
     }
@@ -255,8 +259,9 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
         guard connected else { throw TVControlError.unreachable }
         let data = try await request("system")
         try check(epoch)
-        let observed = try? JointSpaceV1Identity.parse(data)
-        guard connected, observed?.id == device.id else {
+        // An unreadable answer stops this press, but isn't another device.
+        let observed = try JointSpaceV1Identity.parse(data)
+        guard connected, observed.id == device.id else {
             connected = false
             throw TVControlError.otherDevice
         }

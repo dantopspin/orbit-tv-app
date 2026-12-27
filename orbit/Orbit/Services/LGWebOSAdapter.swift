@@ -1050,7 +1050,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
     private func decode(
         _ data: Data
     ) throws -> [String: Any] {
-        guard let root = try JSONSerialization.jsonObject(
+        guard let root = try? JSONSerialization.jsonObject(
             with: data
         ) as? [String: Any] else {
             throw TVControlError.invalidResponse

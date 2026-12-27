@@ -1,0 +1,68 @@
+name: Long Run
+
+# Hundreds of random days with Orbit, on another set of random numbers each
+# time. Too slow for every pull request, and Macs are scarce, so once a week.
+# To repeat a failure, start this by hand with the day it names.
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      first_day:
+        description: First day (the random number to start from)
+        default: "1"
+      days:
+        description: How many days
+        default: "400"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: long-run
+  cancel-in-progress: true
+
+jobs:
+  long-run:
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: orbit
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      DESTINATION: platform=iOS Simulator,OS=18.5,name=iPhone 16 Pro
+      # xcodebuild hands these to the tests without the first part of the name.
+      TEST_RUNNER_ORBIT_STRESS_DAYS: ${{ inputs.days || '400' }}
+      TEST_RUNNER_ORBIT_STRESS_FIRST_DAY: ${{ inputs.first_day || format('{0}000', github.run_number) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Live many random days
+        run: >
+          xcodebuild
+          -project Orbit.xcodeproj
+          -scheme Orbit
+          -configuration Debug
+          -destination "$DESTINATION"
+          CODE_SIGN_IDENTITY=-
+          CODE_SIGN_STYLE=Manual
+          DEVELOPMENT_TEAM=
+          -test-timeouts-enabled YES
+          -default-test-execution-time-allowance 1500
+          -maximum-test-execution-time-allowance 1500
+          -resultBundlePath "$RUNNER_TEMP/results/long-run.xcresult"
+          -only-testing:OrbitTests/LongDayTests
+          test
+
+      - name: Keep the test results of a failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: long-run-results-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results
+          retention-days: 14
+          if-no-files-found: ignore

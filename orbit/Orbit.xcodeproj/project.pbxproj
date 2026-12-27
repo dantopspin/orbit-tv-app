@@ -36,6 +36,10 @@
 		7E5700F10000000000000001 /* DiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5700F20000000000000001 /* DiscoveryTests.swift */; };
 		7E5701010000000000000001 /* AndroidBoxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5701020000000000000001 /* AndroidBoxTests.swift */; };
 		7E5707010000000000000001 /* VestelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5707020000000000000001 /* VestelTests.swift */; };
+		7E57FG010000000000000001 /* EngineSpeedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FG020000000000000001 /* EngineSpeedTests.swift */; };
+		7E57FF010000000000000001 /* LongDayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FF020000000000000001 /* LongDayTests.swift */; };
+		7E57FE010000000000000001 /* BrandContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FE020000000000000001 /* BrandContractTests.swift */; };
+		7E57FD010000000000000001 /* PretendHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FD020000000000000001 /* PretendHome.swift */; };
 		7E57FC010000000000000001 /* TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FC020000000000000001 /* TestSupport.swift */; };
 		7E57FB010000000000000001 /* UpdateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FB020000000000000001 /* UpdateTests.swift */; };
 		7E57F2010000000000000001 /* EngineFaultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F2020000000000000001 /* EngineFaultTests.swift */; };
@@ -174,6 +178,10 @@
 		7E5700F20000000000000001 /* DiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryTests.swift; sourceTree = "<group>"; };
 		7E5701020000000000000001 /* AndroidBoxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AndroidBoxTests.swift; sourceTree = "<group>"; };
 		7E5707020000000000000001 /* VestelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VestelTests.swift; sourceTree = "<group>"; };
+		7E57FG020000000000000001 /* EngineSpeedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineSpeedTests.swift; sourceTree = "<group>"; };
+		7E57FF020000000000000001 /* LongDayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LongDayTests.swift; sourceTree = "<group>"; };
+		7E57FE020000000000000001 /* BrandContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrandContractTests.swift; sourceTree = "<group>"; };
+		7E57FD020000000000000001 /* PretendHome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PretendHome.swift; sourceTree = "<group>"; };
 		7E57FC020000000000000001 /* TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestSupport.swift; sourceTree = "<group>"; };
 		7E57FB020000000000000001 /* UpdateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateTests.swift; sourceTree = "<group>"; };
 		7E57F2020000000000000001 /* EngineFaultTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineFaultTests.swift; sourceTree = "<group>"; };
@@ -311,6 +319,10 @@
 				7E5700F20000000000000001 /* DiscoveryTests.swift */,
 				7E5701020000000000000001 /* AndroidBoxTests.swift */,
 				7E5707020000000000000001 /* VestelTests.swift */,
+				7E57FG020000000000000001 /* EngineSpeedTests.swift */,
+				7E57FF020000000000000001 /* LongDayTests.swift */,
+				7E57FE020000000000000001 /* BrandContractTests.swift */,
+				7E57FD020000000000000001 /* PretendHome.swift */,
 				7E57FC020000000000000001 /* TestSupport.swift */,
 				7E57FB020000000000000001 /* UpdateTests.swift */,
 				7E57F2020000000000000001 /* EngineFaultTests.swift */,
@@ -617,6 +629,10 @@
 				7E5700F10000000000000001 /* DiscoveryTests.swift in Sources */,
 				7E5701010000000000000001 /* AndroidBoxTests.swift in Sources */,
 				7E5707010000000000000001 /* VestelTests.swift in Sources */,
+				7E57FG010000000000000001 /* EngineSpeedTests.swift in Sources */,
+				7E57FF010000000000000001 /* LongDayTests.swift in Sources */,
+				7E57FE010000000000000001 /* BrandContractTests.swift in Sources */,
+				7E57FD010000000000000001 /* PretendHome.swift in Sources */,
 				7E57FC010000000000000001 /* TestSupport.swift in Sources */,
 				7E57FB010000000000000001 /* UpdateTests.swift in Sources */,
 				7E57F2010000000000000001 /* EngineFaultTests.swift in Sources */,

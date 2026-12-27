@@ -31,6 +31,23 @@ storage are not in this repository. If one of them used other names, Orbit
 starts as if new: nothing is deleted from its settings, but pairing keys under
 the same Keychain service are cleared, as on any fresh install.
 
+**Rork or React Native:** neither this repository nor the Mac holds such a
+source or an old app file. How it stored data is unknown, so no migration was
+written for it. Guessing could damage real data.
+
+### Trying a real update (about 15 minutes, iPhone needed)
+
+1. Install the older build from TestFlight (Previous Builds). Don't delete it later.
+2. In it, pair two TVs, name them and their rooms, star an app, change a setting.
+   Note whether Pro is active. Take screenshots.
+3. Update to the new build in TestFlight, over the old one.
+4. Open it with Wi-Fi off. Both TVs, names, rooms, stars and settings are there.
+5. Turn Wi-Fi on. Both TVs connect without a code or a question on the TV.
+6. Pro is still active. If not, tap Restore Purchases and note both results.
+7. Close Orbit fully and open it again. Steps 4 to 6 still hold.
+
+If something is missing, don't delete Orbit. Send Share Diagnostics first.
+
 The original released binary/source and its storage schema were not available for comparison. Native UserDefaults use `orbit.*` keys; credentials are stored in Keychain. A previously initialized native install is preserved, and the initialization guard now also protects existing native state when the marker is absent. This is not a migration from an unknown Rork/React Native data store.
 
 Before releasing, test an actual upgrade over the installed App Store version without uninstalling: saved TVs and room labels, pairing/reconnect including DHCP, onboarding/settings, Free slot, paid entitlements and restore purchases. Obtain the previous release's storage keys, Keychain access groups and IAP identifiers if it uses different formats; implement only verified migrations. Also test a fresh installation separately.

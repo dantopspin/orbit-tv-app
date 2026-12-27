@@ -113,6 +113,19 @@ Skip steps for something the TV doesn't have, such as a code or Power.
 | 20 | With a TestFlight subscription, use TV 2 until it ends | Orbit goes back to the Free TV without being reopened, and TV 2 stays saved |
 | 21 | Buy Pro again | TV 2 works without pairing |
 
+## What only a real iPhone and TV can show
+
+The Simulator and the pretend TVs can't tell anything about these:
+
+| # | Do this | It passes when |
+|---|---|---|
+| 22 | Find TV on the home Wi-Fi, with Samsung and LG TVs on | They appear by themselves, or only by address: note which. Searching the whole network needs Apple's multicast permission |
+| 23 | Turn the TV off for 10 minutes, then press Power in Orbit | Note whether it wakes, by Wi-Fi and by cable. Depends on the TV |
+| 24 | Let the TV install a software update, open Orbit | It connects without pairing, or explains why not |
+| 25 | Press on the Watch with the iPhone locked in another room, then with it out of reach | It arrives once, or the Watch says it can't. Never later |
+| 26 | Choose another TV in Orbit, then use a Control Center button at once | The new TV, or the one the button was made for. Never both |
+| 27 | Leave Orbit open for 20 minutes and look at Settings › Battery | Note the share. Nothing was measured yet |
+
 ## For one brand
 
 - **Daewoo / Vestel:** is it found by itself? Do the buttons work? What happens
@@ -122,5 +135,9 @@ Skip steps for something the TV doesn't have, such as a code or Power.
   the message about the remote service appear when that service is stopped?
 - **Samsung:** which input does the TV show, and does
   `http://<TV address>:7676/` answer at all? (See COMPATIBILITY.md.)
+- **Google TV:** does typing work in YouTube and in Settings? Does opening an app work?
+- **Vizio:** does the code appear, and does the TV keep working after a restart?
+- **Philips:** only models with the older, code-free interface. Which model and year?
+- **Panasonic:** only older Viera. If it asks for a code, note the model: not supported.
 - **LG:** both ways to pair, "Allow" and a code. Leave the remote open for
   15 minutes: does the volume still follow the TV's own remote?

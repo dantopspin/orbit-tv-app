@@ -35,7 +35,7 @@ final class StoreKitFlowTests: XCTestCase {
     }
 
     private func buy(_ productID: String) async throws -> UInt64 {
-        nonisolated(unsafe) let session = session!
+        let session = session!
         return try await within(30, "Buying \(productID)") { try await session.buyProduct(identifier: productID).id }
     }
 

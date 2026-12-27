@@ -3583,15 +3583,17 @@ final class AppModel {
                     )
                     if connection.state == .connected { self.sendHeldPresses(for: deviceID) }
                 }
-            } catch is CancellationError {
-                return
             } catch {
+                // Whatever Orbit cancelled itself ends here.
                 guard !Task.isCancelled,
                       let self,
                       self.ownsSession(adapter, epoch: epoch),
                       self.currentDevice?.id == deviceID else {
                     return
                 }
+                // iOS can cancel an attempt, too, such as when the phone moves
+                // to another Wi-Fi. That is a lost connection like any other.
+                let error: Error = error is CancellationError ? TVControlError.unreachable : error
 
                 let wasVerifyingFreeTV =
                     self.pendingFreeVerification != nil
@@ -4142,6 +4144,8 @@ final class AppModel {
         _ action: TVShortcutAction, deviceID: String? = nil, lifetime: TimeInterval = AppModel.shortcutLifetime
     ) async throws {
         let deadline = Self.uptime + lifetime
+        // Connecting may take a little longer, but not without end.
+        let latest = deadline + 6
         guard let device = deviceID.map({ id in deviceStore.availableDevices.first { $0.id == id } })
                 ?? deviceStore.availableDevices.first(where: { $0.id == deviceStore.selectedDeviceID }) else {
             throw TVShortcutError.noTV
@@ -4171,7 +4175,7 @@ final class AppModel {
             try self.checkPro(action, on: device)
             guard self.isPaired(with: device) else { throw TVShortcutError.notPaired(device.shortcutName) }
             try await self.shortcutSession.run(
-                action, on: device,
+                action, on: device, latest: latest,
                 staysConnected: { UIApplication.shared.applicationState == .background }
             ) { self.makeSessionAdapter(for: device) }
         }

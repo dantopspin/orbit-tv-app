@@ -490,6 +490,28 @@ final class WatchInboxTests: XCTestCase {
         XCTAssertEqual(inbox.check(question, now: Date(timeIntervalSince1970: 120)), .run)
         XCTAssertEqual(WatchWire.decode(WatchEnvelope.self, from: WatchWire.encode(press))?.id, press.id)
     }
+
+    /// The second copy may not say "done" while the first one failed.
+    @MainActor
+    func testARequestThatArrivesTwiceRunsOnceAndGetsTheSameAnswer() async {
+        let desk = WatchDesk(), press = WatchEnvelope(request: .press("power", tvID: "a"))
+        var runs = 0
+        @MainActor @Sendable func work(_ request: WatchRequest) async -> WatchReply {
+            runs += 1
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            return WatchReply(snapshot: OrbitSnapshot(), problem: .noAnswer)
+        }
+        let first = Task { @MainActor in await desk.answer(press, by: work) }
+        let second = Task { @MainActor in await desk.answer(press, by: work) }
+        let during = await [first.value, second.value]
+        let after = await desk.answer(press, by: work)
+        XCTAssertEqual((during + [after]).map { $0?.problem }, [.noAnswer, .noAnswer, .noAnswer])
+        XCTAssertEqual(runs, 1)
+
+        let late = await desk.answer(WatchEnvelope(sentAt: .now - 60, request: .press("power", tvID: "a")), by: work)
+        XCTAssertNil(late)
+        XCTAssertEqual(runs, 1)
+    }
 }
 
 // MARK: Brands
