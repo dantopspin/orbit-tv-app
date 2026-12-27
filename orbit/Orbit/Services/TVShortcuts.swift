@@ -94,10 +94,12 @@ final class TVShortcutSession {
         do {
             try await attempt(action)
         } catch {
+            // Closed by someone else: the TV was removed or needs Pro now.
+            let wasTakenAway = link == nil
             await close()
             // The TV may have dropped the open connection. Power isn't tried
             // again: if the first press did arrive, a second would undo it.
-            guard canReuse, !action.isPower, !Task.isCancelled,
+            guard canReuse, !wasTakenAway, !action.isPower, !Task.isCancelled,
                   (error as? TVControlError)?.affectsConnectionState == true else {
                 throw Self.explain(error, name: device.name)
             }
@@ -183,6 +185,7 @@ final class TVShortcutSession {
         } else {
             info = try await adapter.connect()
         }
+        try checkStillOpen(adapter)
         guard case .none = info.pairingRequirement else { throw TVShortcutError.notPaired(name) }
         guard info.state != .off || action.isPower else { throw TVShortcutError.tvIsOff(name) }
         self.link?.info = info
@@ -193,6 +196,7 @@ final class TVShortcutSession {
             let count = action.isPower ? 1 : min(max(times, 1), 20)
             for index in 0..<count {
                 if index > 0 { try await Task.sleep(nanoseconds: 120_000_000) }
+                try checkStillOpen(adapter)
                 try await adapter.send(command)
             }
         case .open(let app):
@@ -203,6 +207,12 @@ final class TVShortcutSession {
             guard info.capabilities.contains(.inputSelection) else { throw TVShortcutError.unsupported(name) }
             try await adapter.select(input: input)
         }
+    }
+
+    /// Some TVs take a press without an open connection, so a closed one has
+    /// to stop it here.
+    private func checkStillOpen(_ adapter: TVControlling) throws {
+        guard link?.adapter === adapter else { throw TVControlError.unreachable }
     }
 
     static func explain(_ error: Error, name: String) -> TVShortcutError {

@@ -203,7 +203,7 @@ final class PanasonicVieraAdapter: TVControlling {
             throw try Self.controlError(error)
         }
         for expected in [expectedIdentity, TVReconnectIdentity.expectedID(for: device)] {
-            if let expected, expected != found.tv.id { throw TVControlError.invalidResponse }
+            if let expected, expected != found.tv.id { throw TVControlError.otherDevice }
         }
         guard !found.actions.needsEncryption else { throw TVControlError.permissionDenied(Self.encryptedHelp) }
         guard found.actions.takesKeys else { throw TVControlError.permissionDenied(Self.remoteOffHelp) }

@@ -368,7 +368,7 @@ final class VestelButtonTests: XCTestCase {
         state.description = VestelFixtures.older
         state.refusals = 1
         let failure = await message { try await remote.send(.volumeUp) }
-        XCTAssertNotNil(failure)
+        XCTAssertEqual(failure, TVConnectionProblem.otherDeviceMessage)
         XCTAssertEqual(state.presses.count, 1)
     }
 

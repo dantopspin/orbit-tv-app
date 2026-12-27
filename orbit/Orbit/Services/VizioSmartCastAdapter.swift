@@ -293,9 +293,9 @@ final class VizioSmartCastAdapter: TVControlling {
             transport = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         }
         let identity = try await request("/state/device/deviceinfo").tvIdentity()
-        if let expectedIdentity, expectedIdentity != identity.id { throw TVControlError.invalidResponse }
+        if let expectedIdentity, expectedIdentity != identity.id { throw TVControlError.otherDevice }
         // A canonical candidate also has to match the actual device.
-        if let candidate = TVReconnectIdentity.expectedID(for: device), candidate != identity.id { throw TVControlError.invalidResponse }
+        if let candidate = TVReconnectIdentity.expectedID(for: device), candidate != identity.id { throw TVControlError.otherDevice }
         device.id = identity.id
         device.name = identity.name
         device.port = port

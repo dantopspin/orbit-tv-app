@@ -165,8 +165,8 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
 
     func identify() async throws -> TVDevice {
         let observed = try JointSpaceV1Identity.parse(await request("system"))
-        if let expectedIdentity, observed.id != expectedIdentity { throw TVControlError.invalidResponse }
-        if let canonical = TVReconnectIdentity.expectedID(for: device), canonical != observed.id { throw TVControlError.invalidResponse }
+        if let expectedIdentity, observed.id != expectedIdentity { throw TVControlError.otherDevice }
+        if let canonical = TVReconnectIdentity.expectedID(for: device), canonical != observed.id { throw TVControlError.otherDevice }
         var result = device
         result.id = observed.id
         result.name = observed.name

@@ -164,6 +164,26 @@ final class InterruptionTests: XCTestCase {
         XCTAssertFalse(presses(second).contains("down"))
     }
 
+    func testAShortcutWaitingForTheRemoteIsRefusedOnceProEnded() async {
+        var isStuck = false
+        await start(owning: [lifetime], on: second) { [second] tv in tv.isStuck = isStuck && tv.device.id == second.id }
+        // Would count as paired, so only Pro can stop the press.
+        model.markConnected(second.id)
+        isStuck = true
+        model.refreshSelection()
+        await eventually("Never connecting") { self.tvs.last?.waiting == 1 }
+        let waiting = Task { try await model.runShortcut(.press(.down, times: 1), deviceID: second.id) }
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        store.owned = []
+        await model.purchases.refreshEntitlements()
+        do {
+            try await waiting.value
+            XCTFail("Pressed without Pro")
+        } catch { XCTAssertEqual(error as? TVShortcutError, .otherTVNeedsPro) }
+        tvs.forEach { $0.isStuck = false }
+        XCTAssertFalse(presses(second).contains("down"))
+    }
+
     func testWithoutAFreeTVOnRecordNotEveryTVIsFree() async {
         await start(owning: [lifetime], on: second)
         UserDefaults.standard.removeObject(forKey: AppSettings.Keys.freeDeviceID)

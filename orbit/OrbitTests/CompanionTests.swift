@@ -5,6 +5,7 @@ import XCTest
 private final class LinkedTV: TVControlling {
     let device: TVDevice
     var sendError: Error?
+    var onSend: () async -> Void = {}
     private(set) var log: [String] = []
 
     init(_ device: TVDevice) { self.device = device }
@@ -15,6 +16,7 @@ private final class LinkedTV: TVControlling {
     }
     func disconnect() async { log.append("disconnect") }
     func send(_ command: RemoteCommand) async throws {
+        await onSend()
         if let sendError { throw sendError }
         log.append(command.rawValue)
     }
@@ -108,6 +110,27 @@ final class StayingConnectedTests: XCTestCase {
             XCTAssertEqual(error as? TVShortcutError, .unreachable("Test TV"))
         }
         XCTAssertEqual(made.count, 1)
+    }
+
+    /// The TV was removed, or needs Pro now, in the middle of a press.
+    func testAConnectionTakenAwayIsNotOpenedAgain() async throws {
+        let session = session()
+        try await press(.up, session)
+        let tv = made[0]
+        tv.onSend = { await session.close(for: "tv") }
+        do {
+            try await session.run(.press(.down, times: 5), on: device, staysConnected: { true }) {
+                let another = LinkedTV(device)
+                made.append(another)
+                return another
+            }
+            XCTFail("The press should fail")
+        } catch {
+            XCTAssertEqual(error as? TVShortcutError, .unreachable("Test TV"))
+        }
+        XCTAssertEqual(made.count, 1)
+        // The press that was already on its way, and none after it.
+        XCTAssertEqual(tv.log, ["connect", "up", "disconnect", "down"])
     }
 
     func testARefusalIsNotTriedAgain() async throws {

@@ -6,7 +6,7 @@ struct TVEventLog: Equatable, Sendable {
     enum Event: Equatable, Sendable {
         case connecting
         case connected(milliseconds: Int)
-        case needsPairing
+        case needsPairing, paired, pairingFailed
         case problem(TVConnectionProblem)
         case pressFailed
         case otherTV
@@ -18,6 +18,8 @@ struct TVEventLog: Equatable, Sendable {
             case .connecting: "connecting"
             case .connected(let milliseconds): "connected in \(milliseconds) ms"
             case .needsPairing: "waiting to be paired"
+            case .paired: "paired"
+            case .pairingFailed: "pairing failed"
             case .problem(let problem): "no connection: \(problem.rawValue)"
             case .pressFailed: "a press failed"
             case .otherTV: "changed TV"

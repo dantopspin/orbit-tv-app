@@ -3795,6 +3795,7 @@ final class AppModel {
             }
             guard ownsSession(adapter, epoch: epoch), pairingAttempt == attempt else { return false }
             recordSuccessfulConnection(resolvedDevice)
+            log.add(.paired, at: Self.uptime)
 
             pairingRequirement = .none
             currentCapabilities = resolvedDevice.capabilities
@@ -3809,6 +3810,7 @@ final class AppModel {
             return true
         } catch {
             guard ownsSession(adapter, epoch: epoch), pairingAttempt == attempt else { return false }
+            log.add(.pairingFailed, at: Self.uptime)
             lastControlError = userFacingMessage(for: error)
             return false
         }
@@ -4093,6 +4095,8 @@ final class AppModel {
             guard self.deviceStore.devices.contains(where: { $0.id == device.id }) else { throw TVShortcutError.noTV }
             try self.checkPro(action, on: device)
             if try await self.runShortcutOnOpenRemote(action, device: device) { return }
+            // That can wait for the remote to connect, and Pro can end meanwhile.
+            try self.checkPro(action, on: device)
             guard self.isPaired(with: device) else { throw TVShortcutError.notPaired(device.shortcutName) }
             try await self.shortcutSession.run(
                 action, on: device,
@@ -4614,12 +4618,7 @@ final class AppModel {
         if repairRequiredDeviceID != currentDevice?.id {
             lastControlError = TVConnectionProblem.noNetworkMessage
         }
-        let previous = backgroundDisconnect
-        let activeAdapter = adapter
-        backgroundDisconnect = Task {
-            await previous?.value
-            await activeAdapter?.disconnect()
-        }
+        if let adapter { enqueueDisconnect(adapter) }
     }
 
     private func networkBecameAvailable() {

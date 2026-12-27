@@ -620,7 +620,7 @@ final class PanasonicTests: XCTestCase {
 
         let saved = adapter(state, "192.168.1.93", id: id)
         let refused = await problem { _ = try await saved.connect() }
-        XCTAssertNotNil(refused)
+        guard case .otherDevice = refused as? TVControlError else { return XCTFail("\(String(describing: refused))") }
     }
 
     func testAPressIsNeverRepeatedAndFailuresAreToldApart() async throws {
