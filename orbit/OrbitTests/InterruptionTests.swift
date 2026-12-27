@@ -97,6 +97,8 @@ final class InterruptionTests: XCTestCase {
         model.deviceStore.addOrUpdate(first)
         if selected.id != first.id { model.deviceStore.addOrUpdate(second) }
         UserDefaults.standard.set(first.id, forKey: AppSettings.Keys.freeDeviceID)
+        // The app asks at launch, too.
+        if !store.isSlow { await model.purchases.refreshEntitlements() }
         model.connect()
         await eventually("Never tried to connect") { self.model.connectionState != .connecting }
     }
@@ -191,6 +193,27 @@ final class InterruptionTests: XCTestCase {
         await model.purchases.refreshEntitlements()
         XCTAssertTrue(model.canUse(second))
         XCTAssertFalse(model.canUse(first))
+    }
+
+    func testTheFreeTVWorksWhileTheAppStoreIsSilent() async throws {
+        store.isSlow = true
+        await start(owning: [], on: first)
+        XCTAssertEqual(model.connectionState, .connected)
+        XCTAssertFalse(model.purchases.entitlementsResolved)
+        try await model.runShortcut(.press(.mute, times: 1), deviceID: first.id)
+        XCTAssertEqual(presses(first), ["mute"])
+
+        // Any other TV waits until Apple has answered.
+        model.deviceStore.addOrUpdate(second)
+        model.deviceStore.select(second)
+        model.refreshSelection()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(tvs.contains { $0.device.id == second.id && $0.log.contains("connect") })
+        store.isSlow = false
+        await eventually("Never went back to the Free TV") {
+            self.model.currentDevice?.id == self.first.id && self.model.connectionState == .connected
+        }
+        XCTAssertFalse(tvs.contains { $0.device.id == second.id && $0.log.contains("connect") })
     }
 
     func testOldAnswersNeverReplaceNewerOnes() async {

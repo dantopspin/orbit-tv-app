@@ -312,7 +312,7 @@ final class EngineModelTests: XCTestCase {
 
     /// A model that is connected to the returned TV.
     private func connected(_ prepare: @escaping (PretendTV) -> Void = { _ in }) async -> PretendTV {
-        model = AppModel()
+        model = AppModel(purchases: PurchaseManager(owned: { [] }))
         model.makeAdapter = { [unowned self] device, _ in
             let tv = PretendTV(device)
             prepare(tv)

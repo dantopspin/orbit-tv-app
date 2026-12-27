@@ -3338,6 +3338,11 @@ final class AppModel {
         return freeID == nil || freeID == device.id
     }
 
+    /// The one TV that works with or without Pro.
+    private func isFreeTV(_ device: TVDevice) -> Bool {
+        UserDefaults.standard.string(forKey: AppSettings.Keys.freeDeviceID) == device.id
+    }
+
     @discardableResult
     func activate(_ device: TVDevice) -> Bool {
         guard canUse(device) else {
@@ -3388,7 +3393,8 @@ final class AppModel {
             }
             return
         }
-        guard purchases.entitlementsResolved else {
+        // The App Store can take its time. The Free TV doesn't wait for it.
+        guard purchases.entitlementsResolved || currentDevice.map(isFreeTV) == true else {
             entitlementTask?.cancel()
             entitlementTask = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -4076,7 +4082,8 @@ final class AppModel {
             throw TVShortcutError.noTV
         }
 
-        await purchases.refreshEntitlements()
+        // A basic button on the Free TV needs no answer from the App Store.
+        if action.proName != nil || !isFreeTV(device) { await purchases.refreshEntitlements() }
         try checkPro(action, on: device)
 
         // A second tap on the same app while it opens isn't a second request.
