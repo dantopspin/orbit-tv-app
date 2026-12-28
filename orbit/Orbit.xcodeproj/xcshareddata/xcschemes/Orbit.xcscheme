@@ -34,6 +34,20 @@
                ReferencedContainer = "container:Orbit.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "7E57210B0000000000000001"
+               BuildableName = "OrbitUITests.xctest"
+               BlueprintName = "OrbitUITests"
+               ReferencedContainer = "container:Orbit.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -50,6 +64,17 @@
                BlueprintIdentifier = "7E5700080000000000000001"
                BuildableName = "OrbitTests.xctest"
                BlueprintName = "OrbitTests"
+               ReferencedContainer = "container:Orbit.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "7E57210B0000000000000001"
+               BuildableName = "OrbitUITests.xctest"
+               BlueprintName = "OrbitUITests"
                ReferencedContainer = "container:Orbit.xcodeproj">
             </BuildableReference>
          </TestableReference>

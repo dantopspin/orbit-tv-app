@@ -36,6 +36,9 @@
 		7E5700F10000000000000001 /* DiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5700F20000000000000001 /* DiscoveryTests.swift */; };
 		7E5701010000000000000001 /* AndroidBoxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5701020000000000000001 /* AndroidBoxTests.swift */; };
 		7E5707010000000000000001 /* VestelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5707020000000000000001 /* VestelTests.swift */; };
+		7E57FN010000000000000001 /* FakeAndroidBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FN020000000000000001 /* FakeAndroidBox.swift */; };
+		7E57FM010000000000000001 /* SettingsFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FM020000000000000001 /* SettingsFileTests.swift */; };
+		7E57FJ010000000000000001 /* ConnectionReportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FJ020000000000000001 /* ConnectionReportTests.swift */; };
 		7E57FG010000000000000001 /* EngineSpeedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FG020000000000000001 /* EngineSpeedTests.swift */; };
 		7E57FF010000000000000001 /* LongDayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FF020000000000000001 /* LongDayTests.swift */; };
 		7E57FE010000000000000001 /* BrandContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FE020000000000000001 /* BrandContractTests.swift */; };
@@ -57,6 +60,8 @@
 		7E570D010000000000000001 /* SwipeSteps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E570D020000000000000001 /* SwipeSteps.swift */; };
 		7E57F6010000000000000001 /* TVKnownState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F6020000000000000001 /* TVKnownState.swift */; };
 		7E57F9010000000000000001 /* TVEventLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F9020000000000000001 /* TVEventLog.swift */; };
+		7E57FK010000000000000001 /* OrbitSettingsFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FK020000000000000001 /* OrbitSettingsFile.swift */; };
+		7E57FH010000000000000001 /* TVConnectionReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FH020000000000000001 /* TVConnectionReport.swift */; };
 		7E57F7010000000000000001 /* ProAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57F7020000000000000001 /* ProAccess.swift */; };
 		A1B2C3D4E5F60718293A4B5C /* SamsungTizenAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C2D3E4F5061728394A5B6C /* SamsungTizenAdapter.swift */; };
 		A7D91F4E12B34010A0000001 /* AndroidTVIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7D91F4E12B34010A0000011 /* AndroidTVIdentity.swift */; };
@@ -90,6 +95,9 @@
 		7E5712210000000000000001 /* CompanionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5712100000000000000001 /* CompanionTests.swift */; };
 		7E5712310000000000000001 /* OrbitWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 7E5712250000000000000001 /* OrbitWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		7E57123C0000000000000001 /* OrbitWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 7E5712260000000000000001 /* OrbitWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		7E5721010000000000000001 /* RemoteUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5721040000000000000001 /* RemoteUITests.swift */; };
+		7E5721020000000000000001 /* FakeAndroidBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E57FN020000000000000001 /* FakeAndroidBox.swift */; };
+		7E5721030000000000000001 /* AndroidTVIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7D91F4E12B34010A0000011 /* AndroidTVIdentity.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -113,6 +121,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 7E5712320000000000000001;
 			remoteInfo = OrbitWatch;
+		};
+		7E5721060000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 98F54143AB4E86B28C3AFEE0 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 0E8A3AD980EC179856012B7E;
+			remoteInfo = Orbit;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -167,6 +182,8 @@
 		7E570D020000000000000001 /* SwipeSteps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeSteps.swift; sourceTree = "<group>"; };
 		7E57F6020000000000000001 /* TVKnownState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVKnownState.swift; sourceTree = "<group>"; };
 		7E57F9020000000000000001 /* TVEventLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVEventLog.swift; sourceTree = "<group>"; };
+		7E57FK020000000000000001 /* OrbitSettingsFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbitSettingsFile.swift; sourceTree = "<group>"; };
+		7E57FH020000000000000001 /* TVConnectionReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVConnectionReport.swift; sourceTree = "<group>"; };
 		7E57F7020000000000000001 /* ProAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProAccess.swift; sourceTree = "<group>"; };
 		7A4FF7F962C7F66B27D6CDC6 /* .gitignore */ = {isa = PBXFileReference; lastKnownFileType = text; path = .gitignore; sourceTree = "<group>"; };
 		7C41EFDB57B45D7A3E35C7BE /* TVServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVServices.swift; sourceTree = "<group>"; };
@@ -178,6 +195,9 @@
 		7E5700F20000000000000001 /* DiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryTests.swift; sourceTree = "<group>"; };
 		7E5701020000000000000001 /* AndroidBoxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AndroidBoxTests.swift; sourceTree = "<group>"; };
 		7E5707020000000000000001 /* VestelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VestelTests.swift; sourceTree = "<group>"; };
+		7E57FN020000000000000001 /* FakeAndroidBox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FakeAndroidBox.swift; sourceTree = "<group>"; };
+		7E57FM020000000000000001 /* SettingsFileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsFileTests.swift; sourceTree = "<group>"; };
+		7E57FJ020000000000000001 /* ConnectionReportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionReportTests.swift; sourceTree = "<group>"; };
 		7E57FG020000000000000001 /* EngineSpeedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineSpeedTests.swift; sourceTree = "<group>"; };
 		7E57FF020000000000000001 /* LongDayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LongDayTests.swift; sourceTree = "<group>"; };
 		7E57FE020000000000000001 /* BrandContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrandContractTests.swift; sourceTree = "<group>"; };
@@ -232,6 +252,8 @@
 		7E5712100000000000000001 /* CompanionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionTests.swift; sourceTree = "<group>"; };
 		7E5712250000000000000001 /* OrbitWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = OrbitWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		7E5712260000000000000001 /* OrbitWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OrbitWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		7E5721040000000000000001 /* RemoteUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteUITests.swift; sourceTree = "<group>"; };
+		7E5721050000000000000001 /* OrbitUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OrbitUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -258,6 +280,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		7E5712340000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7E5721080000000000000001 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -305,6 +334,8 @@
 				7E570D020000000000000001 /* SwipeSteps.swift */,
 				7E57F6020000000000000001 /* TVKnownState.swift */,
 				7E57F9020000000000000001 /* TVEventLog.swift */,
+				7E57FK020000000000000001 /* OrbitSettingsFile.swift */,
+				7E57FH020000000000000001 /* TVConnectionReport.swift */,
 				7E57F7020000000000000001 /* ProAccess.swift */,
 			);
 			path = Core;
@@ -319,6 +350,9 @@
 				7E5700F20000000000000001 /* DiscoveryTests.swift */,
 				7E5701020000000000000001 /* AndroidBoxTests.swift */,
 				7E5707020000000000000001 /* VestelTests.swift */,
+				7E57FN020000000000000001 /* FakeAndroidBox.swift */,
+				7E57FM020000000000000001 /* SettingsFileTests.swift */,
+				7E57FJ020000000000000001 /* ConnectionReportTests.swift */,
 				7E57FG020000000000000001 /* EngineSpeedTests.swift */,
 				7E57FF020000000000000001 /* LongDayTests.swift */,
 				7E57FE020000000000000001 /* BrandContractTests.swift */,
@@ -393,6 +427,7 @@
 				7E5712240000000000000001 /* OrbitWatch */,
 				86E76DCFD8B38CD6265704AD /* Docs */,
 				7E5700040000000000000001 /* OrbitTests */,
+				7E57210A0000000000000001 /* OrbitUITests */,
 				AA4ACA445B3FBAF47CDE31AC /* README.md */,
 				7A4FF7F962C7F66B27D6CDC6 /* .gitignore */,
 				FBDC4F23F93125BBEEAE800C /* Products */,
@@ -421,6 +456,7 @@
 				7E5712250000000000000001 /* OrbitWidgets.appex */,
 				7E5712260000000000000001 /* OrbitWatch.app */,
 				7E5700030000000000000001 /* OrbitTests.xctest */,
+				7E5721050000000000000001 /* OrbitUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -457,6 +493,14 @@
 				7E57120D0000000000000001 /* PrivacyInfo.xcprivacy */,
 			);
 			path = OrbitWatch;
+			sourceTree = "<group>";
+		};
+		7E57210A0000000000000001 /* OrbitUITests */ = {
+			isa = PBXGroup;
+			children = (
+				7E5721040000000000000001 /* RemoteUITests.swift */,
+			);
+			path = OrbitUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -538,6 +582,24 @@
 			productReference = 7E5712260000000000000001 /* OrbitWatch.app */;
 			productType = "com.apple.product-type.application";
 		};
+		7E57210B0000000000000001 /* OrbitUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7E57210F0000000000000001 /* Build configuration list for PBXNativeTarget "OrbitUITests" */;
+			buildPhases = (
+				7E5721070000000000000001 /* Sources */,
+				7E5721080000000000000001 /* Frameworks */,
+				7E5721090000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				7E57210C0000000000000001 /* PBXTargetDependency */,
+			);
+			name = OrbitUITests;
+			productName = OrbitUITests;
+			productReference = 7E5721050000000000000001 /* OrbitUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -552,6 +614,10 @@
 						CreatedOnToolsVersion = 16.0;
 					};
 					7E5700080000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = 0E8A3AD980EC179856012B7E;
+					};
+					7E57210B0000000000000001 = {
 						CreatedOnToolsVersion = 16.0;
 						TestTargetID = 0E8A3AD980EC179856012B7E;
 					};
@@ -575,6 +641,7 @@
 			targets = (
 				0E8A3AD980EC179856012B7E /* Orbit */,
 				7E5700080000000000000001 /* OrbitTests */,
+				7E57210B0000000000000001 /* OrbitUITests */,
 				7E5712270000000000000001 /* OrbitWidgets */,
 				7E5712320000000000000001 /* OrbitWatch */,
 			);
@@ -615,6 +682,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7E5721090000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -629,6 +703,9 @@
 				7E5700F10000000000000001 /* DiscoveryTests.swift in Sources */,
 				7E5701010000000000000001 /* AndroidBoxTests.swift in Sources */,
 				7E5707010000000000000001 /* VestelTests.swift in Sources */,
+				7E57FN010000000000000001 /* FakeAndroidBox.swift in Sources */,
+				7E57FM010000000000000001 /* SettingsFileTests.swift in Sources */,
+				7E57FJ010000000000000001 /* ConnectionReportTests.swift in Sources */,
 				7E57FG010000000000000001 /* EngineSpeedTests.swift in Sources */,
 				7E57FF010000000000000001 /* LongDayTests.swift in Sources */,
 				7E57FE010000000000000001 /* BrandContractTests.swift in Sources */,
@@ -661,6 +738,8 @@
 				7E570D010000000000000001 /* SwipeSteps.swift in Sources */,
 				7E57F6010000000000000001 /* TVKnownState.swift in Sources */,
 				7E57F9010000000000000001 /* TVEventLog.swift in Sources */,
+				7E57FK010000000000000001 /* OrbitSettingsFile.swift in Sources */,
+				7E57FH010000000000000001 /* TVConnectionReport.swift in Sources */,
 				7E57F7010000000000000001 /* ProAccess.swift in Sources */,
 				B46191C88860464B549D4323 /* TVModels.swift in Sources */,
 				598AD026B35881C47DB1EC7A /* OrbitApp.swift in Sources */,
@@ -721,6 +800,16 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7E5721070000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7E5721010000000000000001 /* RemoteUITests.swift in Sources */,
+				7E5721020000000000000001 /* FakeAndroidBox.swift in Sources */,
+				7E5721030000000000000001 /* AndroidTVIdentity.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -738,6 +827,11 @@
 			isa = PBXTargetDependency;
 			target = 7E5712320000000000000001 /* OrbitWatch */;
 			targetProxy = 7E5712390000000000000001 /* PBXContainerItemProxy */;
+		};
+		7E57210C0000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 0E8A3AD980EC179856012B7E /* Orbit */;
+			targetProxy = 7E5721060000000000000001 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -964,6 +1058,38 @@
 			};
 			name = Release;
 		};
+		7E57210D0000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.dantopspin.orbitremoteUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) ORBIT_UI_TESTS";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Orbit;
+			};
+			name = Debug;
+		};
+		7E57210E0000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.dantopspin.orbitremoteUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) ORBIT_UI_TESTS";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Orbit;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -1008,6 +1134,15 @@
 			buildConfigurations = (
 				7E5712370000000000000001 /* Debug */,
 				7E5712380000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7E57210F0000000000000001 /* Build configuration list for PBXNativeTarget "OrbitUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7E57210D0000000000000001 /* Debug */,
+				7E57210E0000000000000001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
