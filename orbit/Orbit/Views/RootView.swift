@@ -50,30 +50,24 @@ struct NoTVHomeView: View {
 
     var body: some View {
         NavigationStack {
-            OrbitScreen(fillsHeight: true) {
-                Spacer(minLength: 0)
-
+            OrbitScreen {
                 OrbitHero(
                     title: "No TV Yet",
                     message: "Set it up when you’re near your TV."
                 )
 
-                VStack(alignment: .leading, spacing: OrbitLayout.isSmallPhone ? 12 : 20) {
+                OrbitFactList {
                     OrbitFact(
                         symbol: .icon("tv"),
                         title: "Works with",
-                        detail: "Samsung, LG, Google TV, Android TV",
-                        fillsWidth: false
+                        detail: "Samsung, LG, Google TV, Android TV"
                     )
                     OrbitFact(
                         symbol: .icon("wifi"),
                         title: "Same Wi-Fi",
-                        detail: "For both your iPhone and your TV",
-                        fillsWidth: false
+                        detail: "For both your iPhone and your TV"
                     )
                 }
-
-                Spacer(minLength: 0)
             } footer: {
                 Button("Set Up My TV") {
                     showDiscovery = true

@@ -34,13 +34,13 @@ struct SettingsView: View {
                 preferences
 
                 about
-                    .padding(.top, 12)
+                    .padding(.top, OrbitLayout.groupGap)
 
                 Text("Orbit \(AppVersion.text)")
                     .font(.footnote)
                     .foregroundStyle(Color.orbitSecondary)
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 12)
+                    .padding(.top, 16)
             }
             .navigationTitle("Settings")
             .toolbar {
@@ -87,7 +87,7 @@ struct SettingsView: View {
             }
             .buttonStyle(QuietButtonStyle())
         } else {
-            Color.clear.frame(height: 12)
+            Color.clear.frame(height: OrbitLayout.groupGap)
         }
     }
 
@@ -236,7 +236,7 @@ private struct SettingsPlanCard: View {
 
             action
         }
-        .padding(16)
+        .padding(OrbitLayout.cardPadding)
         .background(
             RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .fill(Color.orbitSurface)
@@ -326,6 +326,7 @@ private struct CustomRemoteView: View {
     var body: some View {
         OrbitScreen(spacing: 0) {
             OrbitGroupTitle("Open with")
+                .padding(.top, OrbitLayout.listTop - 20)
 
             RemoteModeBar(
                 mode: store.preferences.defaultMode,
@@ -596,7 +597,7 @@ private struct HelpQuestionRow: View {
                 .foregroundStyle(.primary)
                 .padding(.vertical, 8)
                 .padding(.horizontal, 18)
-                .frame(minHeight: 52)
+                .frame(minHeight: OrbitLayout.rowHeight)
                 .contentShape(Rectangle())
             }
             .buttonStyle(OrbitRowButtonStyle())
@@ -922,8 +923,9 @@ struct PremiumView: View {
         }
         .buttonStyle(OrbitPressStyle(cornerRadius: 22))
         .accessibilityLabel("Close")
-        .padding(.leading, OrbitLayout.margin)
-        .padding(.top, isSmall ? 12 : 16)
+        // Where the bar puts the close button on other screens.
+        .padding(.leading, OrbitLayout.isTallPhone ? 24 : 20)
+        .padding(.top, OrbitLayout.isTallPhone ? 20 : 16)
     }
 
     private var hero: some View {
@@ -952,7 +954,13 @@ struct PremiumView: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, isSmall ? 12 : 16)
+        .padding(.top, heroTop)
+    }
+
+    /// Tall phones start the logo lower, clear of the close button. The
+    /// room comes from around the feature list, so the plans stay put.
+    private var heroTop: CGFloat {
+        isSmall ? 12 : 16 + min(28, max(0, (UIScreen.main.bounds.height - 844) / 4))
     }
 
     private var heroImage: String? {
