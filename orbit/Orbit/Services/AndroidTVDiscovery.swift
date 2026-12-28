@@ -167,15 +167,6 @@ enum LocalTCPProbe {
         }
     }
 
-    /// Whether a device is there but keeps the port closed. An address
-    /// nobody uses stays silent instead of refusing.
-    static func refuses(host: String, port: UInt16, timeout: TimeInterval) async -> Bool {
-        guard let port = NWEndpoint.Port(rawValue: port) else { return false }
-        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: port)
-        guard case .refused = await EndpointResolver.answer(endpoint: endpoint, timeout: timeout) else { return false }
-        return true
-    }
-
     /// For the known TV protocol ports, stop at the first successful
     /// connection. Cancellation is propagated to the losing probes.
     static func anyReachable(

@@ -53,6 +53,10 @@ Release candidate adapter for Remote Service v2, using the pinned AndroidTVRemot
 
 Needs hardware validation across Google and OEM Android TV implementations.
 
+Known not to work: one X96Q PRO box (Allwinner H313, December 2023 firmware)
+whose remote service is installed but keeps its ports closed. Google's own app
+fails on it too. See [X96Q_PRO_INVESTIGATION.md](X96Q_PRO_INVESTIGATION.md).
+
 ## Roku
 
 Development-only.

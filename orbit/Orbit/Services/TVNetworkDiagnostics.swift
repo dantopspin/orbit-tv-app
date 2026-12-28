@@ -76,6 +76,18 @@ enum TVServiceKind: String, Sendable, CaseIterable, Hashable {
         }
     }
 
+    // What it means when the device answered that this port is closed.
+    var closedExplanation: String {
+        switch self {
+        case .androidTVRemote, .androidTVPairing:
+            return "Closed. The device is on, but this service isn’t running on it. Orbit needs it to control an Android TV."
+        case .androidTVWake, .androidADB:
+            return "Closed. That’s normal, and it isn’t needed to connect."
+        case .samsungTizen, .lgWebOS, .rokuECP, .fireTV, .tvPortal:
+            return "Closed. The device is on, but it doesn’t offer this service."
+        }
+    }
+
     var meaning: String {
         switch self {
         case .androidTVRemote:
@@ -109,6 +121,9 @@ struct TVServiceFinding: Identifiable, Sendable, Hashable {
 struct TVDiagnosticsReport: Sendable, Equatable {
     let host: String
     let openFindings: [TVServiceFinding]
+    /// Ports where the device itself said "closed". That is an answer:
+    /// it is on and reachable, and only that service is missing.
+    var closedPorts: Set<UInt16> = []
     let probedPortCount: Int
     let legacyAndroidTVServices: Int
 
@@ -144,6 +159,7 @@ enum TVNetworkDiagnostics {
     static func note(
         for kind: TVServiceKind,
         answered: Bool,
+        closed: Bool = false,
         remoteServiceAnswered: Bool
     ) -> String {
         if !answered,
@@ -151,8 +167,8 @@ enum TVNetworkDiagnostics {
             remoteServiceAnswered {
             return "The TV answered its remote port but not the wake port — it may just be asleep. Power the TV on, then try again."
         }
-        return answered
-            ? kind.answerNote : kind.failureExplanation
+        if answered { return kind.answerNote }
+        return closed ? kind.closedExplanation : kind.failureExplanation
     }
 
     // Reruns ONLY the probes that found nothing last time, merges the
@@ -160,22 +176,7 @@ enum TVNetworkDiagnostics {
     static func reprobe(
         previous: TVDiagnosticsReport
     ) async -> TVDiagnosticsReport {
-        let previouslyOpen = Set(previous.openFindings.map(\.port))
-        let missingPorts = servicePorts.map(\.port).filter { !previouslyOpen.contains($0) }
-        async let newlyOpen = probePorts(host: previous.host, ports: missingPorts)
-        async let legacyCount = countLegacyAndroidTVServices()
-        let open = previouslyOpen.union(await newlyOpen)
-        let merged = servicePorts.filter { open.contains($0.port) }
-        async let deviceIsOn = isOn(host: previous.host, openPorts: open)
-
-        return classify(
-            host: previous.host,
-            openPorts: merged.map(\.port),
-            openKinds: merged.map(\.kind),
-            probedPortCount: previous.probedPortCount,
-            legacyAndroidTVServices: await legacyCount,
-            deviceIsOn: await deviceIsOn
-        )
+        await probe(host: previous.host, alreadyOpen: Set(previous.openFindings.map(\.port)))
     }
 
     // One row per protocol family, in probe order, with the ports
@@ -193,60 +194,70 @@ enum TVNetworkDiagnostics {
         return order.map { ($0, portsByKind[$0] ?? []) }
     }
 
-    static func probe(host: String) async -> TVDiagnosticsReport {
-        async let ports = probePorts(host: host, ports: servicePorts.map(\.port))
-        async let legacyCount = countLegacyAndroidTVServices()
-        let open = await ports
-        let findings = servicePorts.filter { open.contains($0.port) }
-        async let deviceIsOn = isOn(host: host, openPorts: open)
+    typealias Look = @Sendable (_ host: String, _ port: UInt16, _ timeout: TimeInterval) async -> TVAddressAnswer
 
-        return classify(
+    /// A device can take seconds to answer while its Wi-Fi is waking or
+    /// weak: an X96Q PRO box needed up to 4.9 seconds for a ping.
+    static let patientTimeout: TimeInterval = 5
+
+    static func probe(
+        host: String,
+        alreadyOpen: Set<UInt16> = [],
+        look: @escaping Look = { await LocalTCPProbe.answer(host: $0, port: $1, timeout: $2) },
+        legacyServices: @escaping @Sendable () async -> Int = { await countLegacyAndroidTVServices() }
+    ) async -> TVDiagnosticsReport {
+        // One patient look runs beside the quick ones, so it costs hardly
+        // any extra time. It ends early when a quick one gets an answer.
+        async let patient = look(host, 6466, patientTimeout)
+        async let legacyCount = legacyServices()
+        var answers = await probePorts(
+            host: host, ports: servicePorts.map(\.port).filter { !alreadyOpen.contains($0) }
+        ) { await look($0, $1, 1.2) }
+        for port in alreadyOpen { answers[port] = .open }
+        if !answers.values.contains(where: { $0 == .open || $0 == .refused }) {
+            answers[6466] = await patient
+        }
+
+        let findings = servicePorts.filter { answers[$0.port] == .open }
+        let closed = Set(answers.filter { $0.value == .refused }.keys)
+        var report = classify(
             host: host,
             openPorts: findings.map(\.port),
             openKinds: findings.map(\.kind),
             probedPortCount: servicePorts.count,
             legacyAndroidTVServices: await legacyCount,
-            deviceIsOn: await deviceIsOn
+            // An address that is off or unused stays silent instead.
+            deviceIsOn: !findings.isEmpty || !closed.isEmpty
         )
+        report.closedPorts = closed
+        return report
     }
 
-    /// A device with every port closed still refuses connections, which
-    /// tells it apart from an address that is off or unused.
-    static func isOn(host: String, openPorts: Set<UInt16>) async -> Bool {
-        guard openPorts.isEmpty else { return true }
-        async let remote = LocalTCPProbe.refuses(host: host, port: 6466, timeout: 1.2)
-        async let pairing = LocalTCPProbe.refuses(host: host, port: 6467, timeout: 1.2)
-        let answers = await [remote, pairing]
-        return answers.contains(true)
-    }
-
-    /// Run at most four probes at once; retain canonical report order
-    /// independently of the order in which connections finish.
+    /// Run at most four probes at once; the order in which connections
+    /// finish doesn't matter to the report.
     static func probePorts(
         host: String,
         ports: [UInt16],
-        probe: @escaping @Sendable (String, UInt16) async -> Bool = { host, port in
-            await LocalTCPProbe.isReachable(host: host, port: port, timeout: 1.2)
-        }
-    ) async -> Set<UInt16> {
-        await withTaskGroup(of: (UInt16, Bool).self) { group in
+        probe: @escaping @Sendable (String, UInt16) async -> TVAddressAnswer
+    ) async -> [UInt16: TVAddressAnswer] {
+        await withTaskGroup(of: (UInt16, TVAddressAnswer).self) { group in
             var remaining = Array(Set(ports)).sorted().makeIterator()
             for _ in 0..<4 {
                 guard let port = remaining.next(), !Task.isCancelled else { break }
                 group.addTask { (port, await probe(host, port)) }
             }
-            var open: Set<UInt16> = []
-            for await (port, answered) in group {
+            var answers: [UInt16: TVAddressAnswer] = [:]
+            for await (port, answer) in group {
                 if Task.isCancelled {
                     group.cancelAll()
                     break
                 }
-                if answered { open.insert(port) }
+                answers[port] = answer
                 if let next = remaining.next() {
                     group.addTask { (next, await probe(host, next)) }
                 }
             }
-            return open
+            return answers
         }
     }
 
@@ -318,7 +329,7 @@ enum TVNetworkDiagnostics {
             headline =
                 "A device is on at this address, but it isn’t running a remote service Orbit can use. If it’s an Android TV box, restart it, and check in its app settings that Android TV Remote Service is enabled."
             detail =
-                "Some boxes never start that service, even when it’s enabled. Orbit can’t control those over Wi-Fi."
+                "Some boxes never start that service, even when it’s enabled. If Google’s own Google TV app can’t find yours either, the cause is in the box."
         } else {
             headline =
                 "No TV services answered at that address. Check the address, and that the TV is on, awake, and connected to the same Wi-Fi."

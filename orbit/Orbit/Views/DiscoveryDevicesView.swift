@@ -797,7 +797,7 @@ private struct TVDiagnosticsView: View {
                             title: row.title,
                             detail: "\(row.note) (\(row.portsLabel))"
                         )
-                        .accessibilityValue(row.answered ? "Answered" : "No answer")
+                        .accessibilityValue(row.answered ? "Answered" : row.closed ? "Closed" : "No answer")
                     }
 
                     if report.legacyAndroidTVServices > 0 {
@@ -845,6 +845,7 @@ private struct TVDiagnosticsView: View {
 
         return TVNetworkDiagnostics.serviceRows.map { row in
             let answered = report.openFindings.contains { $0.kind == row.kind }
+            let closed = !answered && row.ports.contains(where: report.closedPorts.contains)
             let ports = row.ports.map(String.init).joined(separator: ", ")
 
             return DiagnosticsRowModel(
@@ -852,9 +853,11 @@ private struct TVDiagnosticsView: View {
                 title: row.kind.meaning,
                 portsLabel: row.ports.count == 1 ? "port \(ports)" : "ports \(ports)",
                 answered: answered,
+                closed: closed,
                 note: TVNetworkDiagnostics.note(
                     for: row.kind,
                     answered: answered,
+                    closed: closed,
                     remoteServiceAnswered: remoteServiceAnswered
                 )
             )
@@ -867,6 +870,7 @@ private struct DiagnosticsRowModel: Identifiable {
     let title: String
     let portsLabel: String
     let answered: Bool
+    let closed: Bool
     let note: String
 }
 

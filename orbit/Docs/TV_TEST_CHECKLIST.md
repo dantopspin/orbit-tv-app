@@ -72,8 +72,9 @@ iPhone, TV and box on the same Wi-Fi. No VPN on the iPhone.
 | X9 | Restart the box with Orbit open | Orbit explains the wait, then connects by itself |
 | X10 | Unplug the box | Orbit says so within about 20 seconds |
 
-If the box shows no code, note the exact message in Orbit. Its remote service
-may be missing or stopped, and that message tells which.
+**Result, 28 December 2026: X1 fails, the rest can't be tested.** The box is on
+but refuses every remote port, and Google's own app can't find it either. See
+[X96Q_PRO_INVESTIGATION.md](X96Q_PRO_INVESTIGATION.md).
 
 **Both** need Orbit Pro. Hold an arrow on one and switch to the other: the
 second one must not move.
