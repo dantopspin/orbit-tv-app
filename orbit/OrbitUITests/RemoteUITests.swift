@@ -216,7 +216,8 @@ final class RemoteUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("orbit")
-        app.buttons["Send"].firstMatch.tap()
+        // The keyboard has a Send key too.
+        app.navigationBars.buttons["Send"].tap()
         eventually("The text never came") { !tv.typed.isEmpty }
         XCTAssertEqual(tv.typed.count, 1)
         XCTAssertTrue(String(decoding: tv.typed[0], as: UTF8.self).contains("orbit"))
