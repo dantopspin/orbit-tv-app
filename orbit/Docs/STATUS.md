@@ -92,8 +92,26 @@ remote that nobody touches used 0.16 % of one processor core. 200 more
 connections added 0.3 MB (Samsung) and 0.7 MB (LG). Battery, Wi-Fi and real
 delays are not measured.
 
-Every pull request runs the unit tests, the purchase tests on their own, and a
-Release build with its package check. `long-run.yml` lives 400 random days once a
+### Connection steps, state and interface tests (December 2026)
+
+- Share Diagnostics lists the eight steps of the last connection, with the time
+  each took, where it stopped and one setting worth trying. "Stopped here" means
+  something said so; silence is written as "reason not known". It has no names,
+  addresses or codes.
+- Samsung, Vizio, Panasonic and Philips TVs are asked for their volume and power
+  again every 30 seconds while the remote is open, so the TV's own remote is
+  noticed. An answer older than 75 seconds is no longer shown as known. After a
+  held volume button the volume is read again.
+- The Watch ignores news from the iPhone that is older than what it shows.
+- A settings file (remote layout, names, rooms, favorites) can be made and read,
+  but no screen offers it. It adds no TV: a description waits until Orbit has
+  connected to that very TV.
+- `OrbitUITests` touches the real app on the simulator and checks the keys that
+  arrive at pretend Android TVs. Watch, widgets and Control Center are only
+  covered below the interface, by unit tests. A real TV may behave differently.
+
+Every pull request runs the unit tests, the purchase tests on their own, the
+interface tests, and a Release build with its package check. `long-run.yml` lives 400 random days once a
 week, or by hand with a chosen number.
 
 ## Remaining before internal TestFlight
