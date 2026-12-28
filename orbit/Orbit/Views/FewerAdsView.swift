@@ -229,7 +229,7 @@ struct FewerAdsView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14)
-                .padding(.top, 14)
+                .padding(.top, OrbitLayout.listTop)
                 .padding(.bottom, 18)
 
             OrbitGroup {
@@ -385,7 +385,7 @@ private struct FewerAdsSteps: View {
             }
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, isSmall ? 0 : 12)
+            .padding(.top, isSmall ? 0 : OrbitLayout.listTop)
 
             ConnectionStatusBar()
 
@@ -436,14 +436,12 @@ private struct FewerAdsSteps: View {
     }
 
     private var done: some View {
-        OrbitScreen(spacing: 0, fillsHeight: true) {
-            Spacer(minLength: 0)
+        OrbitScreen {
             OrbitHero(
                 title: "All Done",
                 message: "You’ll still see some ads. After a TV update, check these settings again.",
                 systemImage: "checkmark"
             )
-            Spacer(minLength: 0)
         } footer: {
             Button("Done") { dismiss() }
                 .buttonStyle(OrbitPrimaryButtonStyle())

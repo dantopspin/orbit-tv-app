@@ -227,46 +227,50 @@ struct DiscoveryView: View {
             VStack(spacing: 16) {
                 savedTVRow
 
-                OrbitFact(
-                    symbol: .icon("power"),
-                    title: "The TV is on",
-                    detail: "Standby may not be enough"
-                )
-                OrbitFact(
-                    symbol: .icon("wifi"),
-                    title: "Same Wi-Fi as this iPhone",
-                    detail: "Not a guest network"
-                )
-                OrbitFact(
-                    symbol: .icon("tv"),
-                    title: "A supported TV",
-                    detail: "Samsung, LG, Google TV or Android TV"
-                )
+                OrbitFactList {
+                    OrbitFact(
+                        symbol: .icon("power"),
+                        title: "The TV is on",
+                        detail: "Standby may not be enough"
+                    )
+                    OrbitFact(
+                        symbol: .icon("wifi"),
+                        title: "Same Wi-Fi as this iPhone",
+                        detail: "Not a guest network"
+                    )
+                    OrbitFact(
+                        symbol: .icon("tv"),
+                        title: "A supported TV",
+                        detail: "Samsung, LG, Google TV or Android TV"
+                    )
+                }
             }
 
         case .unsupported:
             VStack(spacing: 16) {
                 savedTVRow
 
-                OrbitFact(
-                    symbol: .icon("checkmark"),
-                    title: "Works with",
-                    detail: "Samsung, LG, Google TV and Android TV"
-                )
-                OrbitFact(
-                    symbol: .icon("info.circle"),
-                    title: "In Beta",
-                    detail: "Vizio, older Philips and Panasonic, and Vestel-made TVs such as Daewoo"
-                )
-                OrbitFact(
-                    symbol: .icon("xmark"),
-                    title: "Not yet",
-                    detail: "Roku, Fire TV and Hisense VIDAA"
-                )
+                OrbitFactList {
+                    OrbitFact(
+                        symbol: .icon("checkmark"),
+                        title: "Works with",
+                        detail: "Samsung, LG, Google TV and Android TV"
+                    )
+                    OrbitFact(
+                        symbol: .icon("info.circle"),
+                        title: "In Beta",
+                        detail: "Vizio, older Philips and Panasonic, and Vestel-made TVs such as Daewoo"
+                    )
+                    OrbitFact(
+                        symbol: .icon("xmark"),
+                        title: "Not yet",
+                        detail: "Roku, Fire TV and Hisense VIDAA"
+                    )
+                }
             }
 
         case .denied:
-            VStack(spacing: 16) {
+            OrbitFactList {
                 OrbitFact(
                     symbol: .number(1),
                     title: "Open iPhone Settings",
@@ -727,7 +731,7 @@ private struct BetaTVView: View {
                 message: "Support for these TVs is new, so some buttons may not work."
             )
 
-            VStack(spacing: 20) {
+            OrbitFactList {
                 OrbitFact(
                     symbol: .icon("appletvremote.gen4"),
                     title: "Try it before you buy Pro",
@@ -786,7 +790,7 @@ private struct TVDiagnosticsView: View {
                     systemImage: nil
                 )
 
-                VStack(spacing: 16) {
+                OrbitFactList {
                     ForEach(rows(report)) { row in
                         OrbitFact(
                             symbol: .icon(row.answered ? "checkmark" : "xmark"),
@@ -911,7 +915,7 @@ struct DevicesView: View {
                         .padding(.top, 10)
                     }
                 }
-                .padding(.top, 14)
+                .padding(.top, OrbitLayout.listTop)
             } footer: {
                 addButton
             }
@@ -1198,10 +1202,10 @@ private struct TVDetailsView: View {
     }
 
     var body: some View {
-        OrbitScreen(spacing: 12) {
+        OrbitScreen(spacing: OrbitLayout.groupGap) {
             if let device {
                 summary(device)
-                    .padding(.top, 14)
+                    .padding(.top, OrbitLayout.listTop)
                 labels(device)
                 facts(device)
             }
@@ -1269,21 +1273,21 @@ private struct TVDetailsView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(16)
+            .padding(OrbitLayout.cardPadding)
 
             if !isCurrent {
                 Button("Connect") {
                     onSwitch(device)
                 }
                 .buttonStyle(OrbitPrimaryButtonStyle(height: 48))
-                .padding([.horizontal, .bottom], 16)
+                .padding([.horizontal, .bottom], OrbitLayout.cardPadding)
             } else if appModel.connectionState == .unavailable {
                 Button("Reconnect") {
                     Haptics.shared.play(.key)
                     appModel.connectFromUserAction()
                 }
                 .buttonStyle(OrbitPrimaryButtonStyle(height: 48))
-                .padding([.horizontal, .bottom], 16)
+                .padding([.horizontal, .bottom], OrbitLayout.cardPadding)
             }
         }
     }
@@ -1422,7 +1426,7 @@ private struct TVRoomView: View {
                 }
                 .buttonStyle(OrbitRowButtonStyle())
             }
-            .padding(.top, 14)
+            .padding(.top, OrbitLayout.listTop)
         } footer: {
             Button("Save", action: save)
                 .buttonStyle(OrbitPrimaryButtonStyle())
@@ -1452,7 +1456,7 @@ private struct TVRoomView: View {
             .foregroundStyle(.primary)
             .padding(.horizontal, 18)
             .padding(.vertical, 8)
-            .frame(minHeight: 52)
+            .frame(minHeight: OrbitLayout.rowHeight)
             .contentShape(Rectangle())
         }
         .accessibilityAddTraits(isChosen ? .isSelected : [])
@@ -1501,7 +1505,7 @@ private struct TVWakeAddressView: View {
                     .padding(.horizontal, 14)
                     .padding(.top, 10)
             }
-            .padding(.top, 14)
+            .padding(.top, OrbitLayout.listTop)
         } footer: {
             Button("Save", action: save)
                 .buttonStyle(OrbitPrimaryButtonStyle())

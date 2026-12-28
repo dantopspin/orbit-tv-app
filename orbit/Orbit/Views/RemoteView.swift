@@ -836,7 +836,6 @@ struct RemoteView: View {
                             tvName: appModel.currentDevice?.name ?? "Your TV",
                             lastStep: "Orbit connects by itself"
                         )
-                        .padding(.top, 24)
 
                         Spacer(minLength: 0)
                     } else {
@@ -1500,6 +1499,8 @@ struct TVPairingSheet: View {
                 title: "Enter the Code",
                 message: "It’s on your \(tvName) screen."
             )
+            // Keeps Pair above the keyboard on an iPhone SE.
+            .padding(.top, OrbitLayout.isSmallPhone ? -OrbitLayout.heroTop : 0)
 
             VStack(spacing: 16) {
                 PairingCodeField(
@@ -1643,7 +1644,7 @@ struct TVApprovalSteps: View {
                 message: "\(tvName) is asking for permission."
             )
 
-            VStack(spacing: 16) {
+            OrbitFactList {
                 OrbitFact(
                     symbol: .number(1),
                     title: "Look at your TV",

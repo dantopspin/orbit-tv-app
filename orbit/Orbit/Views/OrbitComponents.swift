@@ -11,9 +11,42 @@ enum OrbitLayout {
 
     /// iPhone SE sized screens get smaller badges, titles and gaps.
     @MainActor
-    static var isSmallPhone: Bool {
-        UIScreen.main.bounds.height < 700
+    static var isSmallPhone: Bool { screenHeight < 700 }
+
+    /// Plus and Pro Max sized screens have room for taller rows.
+    @MainActor
+    static var isTallPhone: Bool { screenHeight >= 900 }
+
+    @MainActor
+    private static var screenHeight: CGFloat { UIScreen.main.bounds.height }
+
+    // Every screen starts at one of these two heights, so a title never
+    // moves when a screen changes or the next one opens.
+
+    /// Above the icon and title of a screen like Find Your TV. Grows
+    /// with the phone, so tall ones don't keep all the room at the end.
+    @MainActor
+    static var heroTop: CGFloat {
+        max(16, (screenHeight - 780) / 2)
     }
+
+    /// Above the first group of a screen with its title in the bar.
+    static let listTop: CGFloat = 16
+
+    /// Between two groups of rows without a title.
+    @MainActor
+    static var groupGap: CGFloat { isSmallPhone ? 16 : 24 }
+
+    /// Around the content of a card such as the plan in Settings.
+    @MainActor
+    static var cardPadding: CGFloat { isTallPhone ? 20 : 16 }
+
+    @MainActor
+    static var rowHeight: CGFloat { isTallPhone ? 56 : 52 }
+
+    /// A row with a second line.
+    @MainActor
+    static var detailRowHeight: CGFloat { isTallPhone ? 64 : 60 }
 }
 
 /// A scrolling column with its main actions held at the bottom. At
@@ -109,6 +142,8 @@ struct OrbitHero: View {
     let title: String
     let message: String
     var systemImage: String? = "tv"
+    /// False under a picture, which then sets where the screen starts.
+    var startsScreen = true
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -134,17 +169,30 @@ struct OrbitHero: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, systemImage == nil ? 16 : 0)
+        .padding(.top, top)
+    }
+
+    private var top: CGFloat {
+        startsScreen ? OrbitLayout.heroTop : 16
     }
 }
 
-/// A tip or a step. Never tappable.
+/// The facts under a title: lined up with each other, centered as a group.
+struct OrbitFactList<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: OrbitLayout.isSmallPhone ? 12 : 20) {
+            content()
+        }
+    }
+}
+
+/// A tip or a step, in an `OrbitFactList`. Never tappable.
 struct OrbitFact: View {
     let symbol: OrbitBadge.Symbol
     let title: String
     let detail: String
-    /// False lets a short list hug its text, so it can be centered.
-    var fillsWidth = true
 
     var body: some View {
         HStack(spacing: 14) {
@@ -158,7 +206,6 @@ struct OrbitFact: View {
                     .foregroundStyle(Color.orbitSecondary)
             }
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
         }
         .padding(.horizontal, 8)
         .accessibilityElement(children: .combine)
@@ -434,7 +481,7 @@ struct OrbitRow: View {
         }
         .foregroundStyle(.primary)
         .padding(.vertical, 8)
-        .frame(minHeight: detail == nil ? 52 : 60)
+        .frame(minHeight: detail == nil ? OrbitLayout.rowHeight : OrbitLayout.detailRowHeight)
         .padding(.leading, showsChevron ? 14 : 0)
         .padding(.trailing, showsChevron ? 16 : 0)
         .contentShape(Rectangle())
@@ -501,7 +548,7 @@ struct OrbitValueRow: View {
         .padding(.leading, 18)
         .padding(.trailing, isButton ? 16 : 18)
         .padding(.vertical, 8)
-        .frame(minHeight: 52)
+        .frame(minHeight: OrbitLayout.rowHeight)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
@@ -562,7 +609,7 @@ struct OrbitPage<Content: View>: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, OrbitLayout.margin)
-            .padding(.top, 14)
+            .padding(.top, OrbitLayout.listTop)
             .padding(.bottom, 24)
         }
         .scrollBounceBehavior(.basedOnSize)

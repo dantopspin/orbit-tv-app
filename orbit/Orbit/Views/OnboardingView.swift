@@ -31,6 +31,8 @@ private struct WelcomeScreen: View {
 
     var body: some View {
         OrbitScreen(spacing: 0, fillsHeight: true) {
+            Spacer(minLength: 0)
+
             SetupIntro(
                 title: "Welcome to Orbit",
                 message: "Your TV remote, on your iPhone."
@@ -40,23 +42,19 @@ private struct WelcomeScreen: View {
                 OrbitFact(
                     symbol: .icon("dpad"),
                     title: "Arrows, volume and power",
-                    detail: "Free for one TV",
-                    fillsWidth: false
+                    detail: "Free for one TV"
                 )
                 OrbitFact(
                     symbol: .icon("person"),
                     title: "No account",
-                    detail: "Nothing to sign up for",
-                    fillsWidth: false
+                    detail: "Nothing to sign up for"
                 )
                 OrbitFact(
                     symbol: .icon("wifi"),
                     title: "Stays on your Wi-Fi",
-                    detail: "Commands go straight to your TV",
-                    fillsWidth: false
+                    detail: "Commands go straight to your TV"
                 )
             }
-            .padding(.top, OrbitLayout.isSmallPhone ? 0 : 8)
 
             Spacer(minLength: 0)
         } footer: {
@@ -70,9 +68,7 @@ private struct ConnectScreen: View {
     let onContinue: () -> Void
 
     var body: some View {
-        OrbitScreen(spacing: 0, fillsHeight: true) {
-            Spacer(minLength: 0)
-
+        OrbitScreen(spacing: 0) {
             SetupIntro(
                 title: "Connect Your TV",
                 message: "Three things and you’re ready."
@@ -82,24 +78,20 @@ private struct ConnectScreen: View {
                 OrbitFact(
                     symbol: .number(1),
                     title: "Turn on your TV",
-                    detail: "Samsung, LG, Google TV or Android TV",
-                    fillsWidth: false
+                    detail: "Samsung, LG, Google TV or Android TV"
                 )
                 OrbitFact(
                     symbol: .number(2),
                     title: "Use the same Wi-Fi",
-                    detail: "For both your iPhone and your TV",
-                    fillsWidth: false
+                    detail: "For both your iPhone and your TV"
                 )
                 OrbitFact(
                     symbol: .number(3),
                     title: "Tap Allow when iPhone asks",
-                    detail: "That’s how Orbit finds your TV",
-                    fillsWidth: false
+                    detail: "That’s how Orbit finds your TV"
                 )
             }
-
-            Spacer(minLength: 0)
+            .padding(.top, OrbitLayout.heroTop)
         } footer: {
             Button("Find My TV", action: onContinue)
                 .buttonStyle(OrbitPrimaryButtonStyle())
@@ -128,12 +120,10 @@ private struct SetupIntro<Picture: View, Facts: View>: View {
                         .accessibilityHidden(true)
                 }
 
-                OrbitHero(title: title, message: message, systemImage: nil)
+                OrbitHero(title: title, message: message, systemImage: nil, startsScreen: false)
             }
 
-            VStack(alignment: .leading, spacing: isSmall ? 12 : 20) {
-                facts()
-            }
+            OrbitFactList(content: facts)
         }
     }
 }
@@ -155,7 +145,8 @@ private struct RemotePicture: View {
     }
 
     private var scale: CGFloat {
-        OrbitLayout.isSmallPhone ? 0.88 : 1
+        if OrbitLayout.isSmallPhone { return 0.88 }
+        return UIScreen.main.bounds.height < 900 ? 1 : 1.08
     }
 
     var body: some View {
@@ -241,11 +232,15 @@ private struct RemotePicture: View {
 
 /// An iPhone and a TV on the same network.
 private struct ConnectionPicture: View {
-    private let scale: CGFloat = OrbitLayout.isSmallPhone ? 0.9 : 1.2
+    private let scale: CGFloat = OrbitLayout.isSmallPhone
+        ? 0.9
+        : UIScreen.main.bounds.height < 900 ? 1.2 : 1.4
 
     var body: some View {
         Canvas { context, _ in
             context.scaleBy(x: scale, y: scale)
+            // Starts at the TV's top edge, in line with other screens' icons.
+            context.translateBy(x: 0, y: -14)
 
             func fill(_ rect: CGRect, radius: CGFloat, _ color: Color) {
                 context.fill(
@@ -269,7 +264,7 @@ private struct ConnectionPicture: View {
             fill(CGRect(x: 187, y: 62, width: 34, height: 30), radius: 7, screen.opacity(0.35))
             fill(CGRect(x: 228, y: 62, width: 34, height: 30), radius: 7, screen.opacity(0.35))
         }
-        .frame(width: 280 * scale, height: 128 * scale)
+        .frame(width: 280 * scale, height: 114 * scale)
     }
 }
 
