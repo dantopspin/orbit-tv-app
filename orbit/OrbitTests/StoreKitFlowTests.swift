@@ -39,24 +39,44 @@ final class StoreKitFlowTests: XCTestCase {
         return try await within(30, "Buying \(productID)") { try await session.buyProduct(identifier: productID).id }
     }
 
-    /// The test store's first list of what it sold took between 20 and 73 seconds
-    /// on GitHub's machines, and later ones almost none. That is its time, not
+    /// The test store can take over a minute to answer on GitHub's machines,
+    /// also about an end or a refund it was just told of. That is its time, not
     /// Orbit's, so Orbit's own limit starts after it. A question can also be
     /// lost, so it is asked again, as Orbit does.
-    private func storeAnswers() async throws {
-        try await within(90, "Listing what the test store sold") {
+    private func storeKnows(_ what: String, _ answer: @escaping @Sendable () async -> Bool) async throws {
+        try await within(90, what) {
             try await withCheckedThrowingContinuation { continuation in
                 let once = Once<Void>(continuation)
                 // Apart from each other, so a lost one holds up nothing.
                 for wait in stride(from: 0, to: 90, by: 10) {
                     Task {
                         try? await Task.sleep(for: .seconds(wait))
-                        guard once.isWaiting else { return }
-                        for await _ in Transaction.currentEntitlements {}
-                        once.finish(.success(()))
+                        while once.isWaiting {
+                            if await answer() { return once.finish(.success(())) }
+                            try? await Task.sleep(for: .milliseconds(200))
+                        }
                     }
                 }
             }
+        }
+    }
+
+    private func storeKnowsItsSales() async throws {
+        try await storeKnows("Listing what the test store sold") {
+            for await _ in Transaction.currentEntitlements {}
+            return true
+        }
+    }
+
+    /// The same three questions that Orbit asks about a purchase that ended.
+    private func storeKnowsTheEnd(of productID: String) async throws {
+        try await storeKnows("Hearing from the test store that \(productID) ended") {
+            for await result in Transaction.currentEntitlements where result.unsafePayloadValue.productID == productID {
+                return false
+            }
+            guard let newest = await Transaction.latest(for: productID)?.unsafePayloadValue else { return false }
+            _ = await newest.subscriptionStatus
+            return newest.revocationDate != nil || (newest.expirationDate.map { $0 <= .now } ?? false)
         }
     }
 
@@ -114,18 +134,20 @@ final class StoreKitFlowTests: XCTestCase {
 
     func testLifetimeGivesProUntilItIsRefunded() async throws {
         let transactionID = try await buy(PurchaseManager.lifetimeID)
-        try await storeAnswers()
+        try await storeKnowsItsSales()
         let purchases = await purchases("Lifetime gave no Pro") { $0.hasLifetime }
         XCTAssertTrue(purchases.isPremium)
         try session.refundTransaction(identifier: UInt(transactionID))
+        try await storeKnowsTheEnd(of: PurchaseManager.lifetimeID)
         await wait("A refund kept Pro", purchases) { !$0.isPremium }
     }
 
     func testASubscriptionGivesProUntilItExpires() async throws {
         _ = try await buy(PurchaseManager.yearlyID)
-        try await storeAnswers()
+        try await storeKnowsItsSales()
         let purchases = await purchases("Yearly gave no Pro") { $0.activeProductID == PurchaseManager.yearlyID }
         try session.expireSubscription(productIdentifier: PurchaseManager.yearlyID)
+        try await storeKnowsTheEnd(of: PurchaseManager.yearlyID)
         await wait("An ended subscription kept Pro", purchases) { !$0.isPremium }
     }
 }
