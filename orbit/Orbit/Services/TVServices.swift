@@ -1892,6 +1892,10 @@ final class PurchaseManager {
         answerLimit = 10
         now = { .now }
         sleep = { try await Task.sleep(for: .seconds($0)) }
+        #if DEBUG
+        // The App Store can stay silent, such as on a new simulator.
+        isPremium = UserDefaults.standard.bool(forKey: AppSettings.Keys.premiumOverride)
+        #endif
         updatesTask = observeTransactions()
         Task { await refresh() }
     }
