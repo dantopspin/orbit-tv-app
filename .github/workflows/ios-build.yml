@@ -306,7 +306,7 @@ jobs:
   build:
     needs: static
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: orbit
@@ -369,6 +369,7 @@ jobs:
           -maximum-test-execution-time-allowance 60
           -resultBundlePath "$RUNNER_TEMP/results/unit.xcresult"
           -skip-testing:OrbitTests/StoreKitFlowTests
+          -skip-testing:OrbitUITests
           test-without-building
 
       # Apple's test store only works when it is the first store an app talks
@@ -390,6 +391,25 @@ jobs:
           -maximum-test-execution-time-allowance 120
           -resultBundlePath "$RUNNER_TEMP/results/purchases.xcresult"
           -only-testing:OrbitTests/StoreKitFlowTests
+          test-without-building
+
+      # Touches the real app, which talks to pretend TVs in the test's own process.
+      - name: Run Orbit interface tests
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        run: >
+          xcodebuild
+          -project Orbit.xcodeproj
+          -scheme Orbit
+          -configuration Debug
+          -destination "platform=iOS Simulator,id=$SIMULATOR_ID"
+          CODE_SIGN_IDENTITY=-
+          CODE_SIGN_STYLE=Manual
+          DEVELOPMENT_TEAM=
+          -test-timeouts-enabled YES
+          -default-test-execution-time-allowance 180
+          -maximum-test-execution-time-allowance 180
+          -resultBundlePath "$RUNNER_TEMP/results/interface.xcresult"
+          -only-testing:OrbitUITests
           test-without-building
 
       - name: Keep the test results of a failure

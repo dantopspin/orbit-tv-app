@@ -686,6 +686,9 @@ private enum DiagnosticReport {
         Problem: \(appModel.connectionProblem?.rawValue ?? "none")
         Presses: \(appModel.log.pressTimes)
 
+        Last connection
+        \(appModel.connectionReport?.text ?? "none yet")
+
         Recent events
         \(appModel.log.text(now: AppModel.uptime))
         """

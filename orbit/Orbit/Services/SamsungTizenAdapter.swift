@@ -4,6 +4,7 @@ import Security
 @MainActor
 final class SamsungTizenAdapter: NSObject, TVControlling {
     private(set) var device: TVDevice
+    var onStage: ((TVConnectionStage) -> Void)?
     private let expectedIdentity: String?
 
     private static let appName = "Orbit"
@@ -105,6 +106,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
         try Task.checkCancellation()
         guard connectionGeneration == generation else { throw CancellationError() }
         self.metadata = metadata
+        onStage?(.network)
 
         let identified = resolvedDevice(from: metadata)
         guard metadata.stableID?.isEmpty == false,
@@ -118,6 +120,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             }
         }
         device = identified
+        onStage?(.identity)
 
         let storedCredential = try? PairingCredentialStore.load(
             SamsungCredential.self,
@@ -211,6 +214,7 @@ final class SamsungTizenAdapter: NSObject, TVControlling {
             guard connectionGeneration == generation, self.transport === transport else {
                 throw CancellationError()
             }
+            onStage?(.negotiation)
             switch Self.eventName(data) {
             case "ms.channel.connect":
                 return try parseEnvelope(data)

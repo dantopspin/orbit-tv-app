@@ -7,6 +7,7 @@ import CryptoKit
 @MainActor
 final class AndroidTVAdapter: TVControlling {
     private(set) var device: TVDevice
+    var onStage: ((TVConnectionStage) -> Void)?
     private let expectedIdentity: String?
     private let ports: AndroidTVPorts
     private let silence: TimeInterval
@@ -84,6 +85,11 @@ final class AndroidTVAdapter: TVControlling {
         } catch let error as AndroidTVLinkError {
             guard lifecycleGeneration == generation else { throw CancellationError() }
             try Task.checkCancellation()
+            if error == .serviceNotRunning { onStage?(.network) }
+            if let seen = observedServerIdentity() {
+                onStage?(.network)
+                if expectedIdentity == nil || seen == expectedIdentity { onStage?(.identity) }
+            }
 
             // Certified TVs refuse the certificate. Generic boxes may just
             // hang up or stay silent, so an unpaired TV gets the benefit of

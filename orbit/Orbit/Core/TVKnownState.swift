@@ -81,6 +81,14 @@ struct TVKnownState: Equatable, Sendable {
     private var estimated: Set<Field> = []
     private var lastReport = TVLiveState()
     private var answerTimes: [TimeInterval] = []
+    /// When each field last changed or was guessed.
+    private var newsTimes: [Field: TimeInterval] = [:]
+    /// Fields the TV only told because Orbit asked. Nothing says when those
+    /// change, such as by the TV's own remote.
+    private var askedFields: [Field: TimeInterval] = [:]
+
+    /// How long an answer counts without a newer one.
+    static let answerLifetime: TimeInterval = 75
 
     init(deviceID: String? = nil) { self.deviceID = deviceID }
 
@@ -114,6 +122,8 @@ struct TVKnownState: Equatable, Sendable {
         estimated = []
         values = TVLiveState()
         lastReport = TVLiveState()
+        newsTimes = [:]
+        askedFields = [:]
         self.report(report, at: time)
     }
 
@@ -125,6 +135,8 @@ struct TVKnownState: Equatable, Sendable {
         for field in Field.allCases where !Self.isSame(field, new, lastReport) {
             Self.copy(field, from: new, to: &values)
             estimated.remove(field)
+            newsTimes[field] = time
+            askedFields[field] = nil
             if Self.isKnown(field, new) { reported.insert(field) } else { reported.remove(field) }
         }
         values.apps = new.apps
@@ -136,26 +148,42 @@ struct TVKnownState: Equatable, Sendable {
     }
 
     /// An answer to Orbit's own question, so every value in it is fresh.
-    /// What the TV left out is no longer known.
-    mutating func answered(_ new: TVLiveState, at time: TimeInterval) {
+    /// What the TV left out is no longer known. News that came after the
+    /// question is newer than the answer.
+    mutating func answered(_ new: TVLiveState, askedAt: TimeInterval = .infinity, at time: TimeInterval) {
         guard isInContact else { return }
         let before = confirmed
-        for field in Field.allCases {
+        for field in Field.allCases where newsTimes[field].map({ $0 <= askedAt }) ?? true {
             if Self.isKnown(field, new) {
                 Self.copy(field, from: new, to: &values)
                 estimated.remove(field)
                 reported.insert(field)
+                askedFields[field] = time
             } else if reported.contains(field), !estimated.contains(field) {
                 Self.copy(field, from: new, to: &values)
                 reported.remove(field)
+                askedFields[field] = nil
             }
         }
         lastHeard = time
         prove(since: before, at: time)
     }
 
+    var hasAnswers: Bool { !askedFields.isEmpty }
+
+    /// The TV stopped answering, which doesn't say that it is off. But what it
+    /// said a while ago can't be shown as fact any more.
+    mutating func forgetOldAnswers(at time: TimeInterval) {
+        for (field, answered) in askedFields where time - answered > Self.answerLifetime {
+            askedFields[field] = nil
+            guard !estimated.contains(field) else { continue }
+            Self.copy(field, from: TVLiveState(), to: &values)
+            reported.remove(field)
+        }
+    }
+
     /// The TV took a request, but doesn't say what it did.
-    mutating func estimate(_ field: Field, _ change: (inout TVLiveState) -> Void) {
+    mutating func estimate(_ field: Field, at time: TimeInterval, _ change: (inout TVLiveState) -> Void) {
         guard isInContact else { return }
         var next = values
         change(&next)
@@ -163,6 +191,7 @@ struct TVKnownState: Equatable, Sendable {
         if knowledge(of: field) == .confirmed, Self.isSame(field, next, values) { return }
         values = next
         estimated.insert(field)
+        newsTimes[field] = time
     }
 
     mutating func sent(_ command: RemoteCommand, delivery: TVDelivery, took: TimeInterval, at time: TimeInterval) {
@@ -175,8 +204,8 @@ struct TVKnownState: Equatable, Sendable {
         // A TV that reports what is playing needs no guess.
         guard knowledge(of: .playback) != .confirmed else { return }
         switch command {
-        case .play: estimate(.playback) { $0.playback = .playing }
-        case .pause: estimate(.playback) { $0.playback = .paused }
+        case .play: estimate(.playback, at: time) { $0.playback = .playing }
+        case .pause: estimate(.playback, at: time) { $0.playback = .paused }
         default: break
         }
     }

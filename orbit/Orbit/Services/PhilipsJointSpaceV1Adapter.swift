@@ -127,6 +127,7 @@ private final class JointSpaceNoRedirect: NSObject, URLSessionTaskDelegate, @unc
 @MainActor
 final class PhilipsJointSpaceV1Adapter: TVControlling {
     private(set) var device: TVDevice
+    var onStage: ((TVConnectionStage) -> Void)?
     private let expectedIdentity: String?
     private var requests: TVRequestSession?
     private let injectedSession: URLSession?
@@ -170,6 +171,7 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
 
     func identify() async throws -> TVDevice {
         let observed = try JointSpaceV1Identity.parse(await request("system"))
+        onStage?(.network)
         if let expectedIdentity, observed.id != expectedIdentity { throw TVControlError.otherDevice }
         if let canonical = TVReconnectIdentity.expectedID(for: device), canonical != observed.id { throw TVControlError.otherDevice }
         var result = device
@@ -186,6 +188,7 @@ final class PhilipsJointSpaceV1Adapter: TVControlling {
         let identified = try await identify()
         try check(epoch)
         device = identified
+        onStage?(.identity)
 
         // Optional v1 inputs: an absent or rejected source list never
         // prevents the essential remote from working.

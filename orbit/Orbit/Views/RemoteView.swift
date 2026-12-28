@@ -497,13 +497,13 @@ struct TouchpadView: View {
                     style: .continuous
                 )
             )
-            .onTapGesture {
-                onCommand(.select, false)
-            }
-            .simultaneousGesture(
+            // One or the other: iOS still counts a touch that moved a little
+            // as a tap, so a short swipe would also press OK.
+            .gesture(
                 DragGesture(minimumDistance: SwipeSteps.firstStep)
                     .updating($isSwiping) { _, swiping, _ in swiping = true }
                     .onChanged(follow)
+                    .exclusively(before: TapGesture().onEnded { onCommand(.select, false) })
             )
             // Also runs when the system takes the touch away.
             .onChange(of: isSwiping) { _, swiping in
@@ -513,6 +513,7 @@ struct TouchpadView: View {
             .accessibilityHint(
                 "Swipe to navigate. Double tap to select."
             )
+            .accessibilityAction { onCommand(.select, false) }
             .accessibilityAction(named: "Up") {
                 onCommand(.up, false)
             }
@@ -980,8 +981,9 @@ struct RemoteView: View {
             appModel.releaseAllNativeHolds()
             dismissControlErrorToast()
         }
-        .onChange(of: appModel.purchases.isPremium) { _, isPremium in
-            if !isPremium { mode = .dpad }
+        // Pro and what the TV can do are often known only after this opens.
+        .onChange(of: preferredMode) { _, preferred in
+            mode = preferred
         }
         .onChange(of: keepScreenAwake) { _, value in
             UIApplication.shared.isIdleTimerDisabled = value

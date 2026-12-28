@@ -153,7 +153,9 @@ final class OrbitCompanions: NSObject {
         let session = WCSession.default
         guard session.activationState == .activated, session.isWatchAppInstalled else { return }
         do {
-            try session.updateApplicationContext([WatchWire.snapshotKey: WatchWire.encode(snapshot)])
+            try session.updateApplicationContext([
+                WatchWire.snapshotKey: WatchWire.encode(snapshot), WatchWire.madeAtKey: Date.now
+            ])
             sentToWatch = snapshot
         } catch {
             // The Watch also asks for this each time it opens.

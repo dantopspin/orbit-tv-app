@@ -725,6 +725,8 @@ protocol TVControlling: AnyObject {
     var delivery: TVDelivery { get }
     /// False once a permanent connection is known to be gone.
     var isOpen: Bool { get }
+    /// Told each step of connecting that the TV has proven.
+    var onStage: ((TVConnectionStage) -> Void)? { get set }
     /// Asks a TV that reports nothing by itself. Nil when it can't be asked or
     /// didn't answer, which says nothing about whether it is on.
     func readState() async -> TVLiveState?
@@ -753,6 +755,7 @@ extension TVControlling {
     var liveState: TVLiveState { TVLiveState() }
     var delivery: TVDelivery { .transmitted }
     var isOpen: Bool { true }
+    var onStage: ((TVConnectionStage) -> Void)? { get { nil } set {} }
     func readState() async -> TVLiveState? { nil }
 
     var events: AsyncStream<TVAdapterEvent> {
@@ -1889,6 +1892,10 @@ final class PurchaseManager {
         answerLimit = 10
         now = { .now }
         sleep = { try await Task.sleep(for: .seconds($0)) }
+        #if DEBUG
+        // The App Store can stay silent, such as on a new simulator.
+        isPremium = UserDefaults.standard.bool(forKey: AppSettings.Keys.premiumOverride)
+        #endif
         updatesTask = observeTransactions()
         Task { await refresh() }
     }
@@ -2238,6 +2245,18 @@ final class PurchaseManager {
     }
 }
 
+/// Saved settings that may come from a newer Orbit or be damaged.
+enum SavedSettings {
+    /// What can't be read is set aside before the next change replaces it.
+    static func read<Value: Decodable>(_ type: Value.Type, forKey key: String, in defaults: UserDefaults = .standard) -> Value? {
+        guard let stored = defaults.object(forKey: key) else { return nil }
+        if let data = stored as? Data, let value = try? JSONDecoder().decode(type, from: data) { return value }
+        let copy = key + ".unreadable"
+        if defaults.object(forKey: copy) == nil { defaults.set(stored, forKey: copy) }
+        return nil
+    }
+}
+
 @MainActor
 @Observable
 final class RemoteCustomizationStore {
@@ -2246,17 +2265,9 @@ final class RemoteCustomizationStore {
     }
 
     init() {
-        if let data = UserDefaults.standard.data(
-            forKey: AppSettings.Keys.remoteCustomization
-        ),
-           let decoded = try? JSONDecoder().decode(
-               RemoteCustomizationPreferences.self,
-               from: data
-           ) {
-            preferences = decoded
-        } else {
-            preferences = RemoteCustomizationPreferences()
-        }
+        preferences = SavedSettings.read(
+            RemoteCustomizationPreferences.self, forKey: AppSettings.Keys.remoteCustomization
+        ) ?? RemoteCustomizationPreferences()
     }
 
     func setDefaultMode(_ mode: RemoteControlMode) {
@@ -2295,17 +2306,9 @@ final class RemoteFavoritesStore {
     private(set) var favoritesByDevice: [String: [RemoteFavorite]] = [:]
 
     init() {
-        guard let data = UserDefaults.standard.data(
-            forKey: AppSettings.Keys.remoteFavorites
-        ),
-        let decoded = try? JSONDecoder().decode(
-            [String: [RemoteFavorite]].self,
-            from: data
-        ) else {
-            return
-        }
-
-        favoritesByDevice = decoded
+        favoritesByDevice = SavedSettings.read(
+            [String: [RemoteFavorite]].self, forKey: AppSettings.Keys.remoteFavorites
+        ) ?? [:]
     }
 
     func favorites(
@@ -2340,6 +2343,15 @@ final class RemoteFavoritesStore {
         }
 
         favoritesByDevice[deviceID] = items
+        persist()
+    }
+
+    /// Adds what isn't there yet and leaves the rest alone.
+    func add(_ items: [RemoteFavorite], for deviceID: String) {
+        let old = favoritesByDevice[deviceID] ?? []
+        let new = items.filter { item in !old.contains { $0.id == item.id } }
+        guard !new.isEmpty else { return }
+        favoritesByDevice[deviceID] = old + new
         persist()
     }
 
@@ -2635,6 +2647,8 @@ final class AppModel {
     var liveTVState: TVLiveState { knownState.confirmed }
     /// What happened lately, for Share Diagnostics.
     @ObservationIgnored private(set) var log = TVEventLog()
+    /// How far the last attempt to connect came, for Share Diagnostics.
+    @ObservationIgnored private(set) var connectionReport: TVConnectionReport?
     /// Why there is no connection. Nil while there is one.
     private(set) var connectionProblem: TVConnectionProblem?
     var pairingRequirement: TVPairingRequirement = .none
@@ -2757,6 +2771,9 @@ final class AppModel {
     static let longestHold: TimeInterval = 30
     /// Tests don't wait that long.
     @ObservationIgnored var holdLimit = AppModel.longestHold
+    /// How often a TV that reports nothing by itself is asked again while the
+    /// remote is on screen. Someone may be using the TV's own remote.
+    @ObservationIgnored var stateInterval: TimeInterval = 30
     @ObservationIgnored private var sessionEpoch = 0
     /// The connection the last real press went to. A held button repeats only
     /// there, never on a TV that was chosen while the finger was down.
@@ -3555,6 +3572,12 @@ final class AppModel {
         }
 
         log.add(.connecting, at: Self.uptime)
+        connectionReport = TVConnectionReport(platform: device.platform, at: Self.uptime)
+        adapter.onStage = { [weak self, weak adapter] stage in
+            // An attempt that was given up has nothing more to tell.
+            guard let self, let adapter, self.ownsSession(adapter, epoch: epoch) else { return }
+            self.connectionReport?.reach(stage, at: Self.uptime)
+        }
         connectTask = Task { @MainActor [weak self, adapter] in
             do {
                 await disconnectBarrier?.value
@@ -3586,7 +3609,9 @@ final class AppModel {
                 }
                 if case .none = connection.pairingRequirement {
                     self.log.add(.connected(milliseconds: Int((Self.uptime - started) * 1000)), at: Self.uptime)
+                    self.connectionReport?.reach(.connected, at: Self.uptime)
                 } else {
+                    self.connectionReport?.waitForCode(at: Self.uptime)
                     self.log.add(.needsPairing, at: Self.uptime)
                 }
                 self.requestedWakeDeviceID = nil
@@ -3658,7 +3683,11 @@ final class AppModel {
                    self.deviceStore.devices.contains(where: { $0.id == deviceID }),
                    self.networkAvailable != false,
                    self.shouldSearchForEndpoint(error: error, deviceID: deviceID) {
-                    if let recovered = await findMoved(device, expected),
+                    let recovered = await findMoved(device, expected)
+                    if self.ownsSession(adapter, epoch: epoch) {
+                        self.connectionReport?.search = recovered == nil ? .notFound : .found
+                    }
+                    if let recovered,
                        self.ownsSession(adapter, epoch: epoch),
                        self.currentDevice?.id == deviceID,
                        self.deviceStore.updateVerifiedEndpoint(savedID: deviceID, candidate: recovered) {
@@ -3673,6 +3702,7 @@ final class AppModel {
                 let problem = self.problem(for: error, deviceID: deviceID)
                 self.connectionProblem = problem
                 self.log.add(.problem(problem), at: Self.uptime)
+                self.connectionReport?.fail(problem)
                 self.currentCapabilities =
                     self.currentDevice?.capabilities ??
                     self.currentCapabilities
@@ -3731,6 +3761,7 @@ final class AppModel {
               UIApplication.shared.applicationState == .active else { return }
         connectionProblem = refined
         log.add(.problem(refined), at: Self.uptime)
+        connectionReport?.fail(refined)
         // An adapter that knows its TV already said more than "not ready".
         if refined == .notReady, case .transport = error as? TVControlError { return }
         if let message = refined.message { lastControlError = message }
@@ -3851,7 +3882,9 @@ final class AppModel {
     }
 
     private func recordSuccessfulConnection(_ device: TVDevice) {
+        let isNew = !hasConnectedBefore(device.id)
         markConnected(device.id)
+        applyImportedSettings(to: device, isNew: isNew)
         lastRecovery.removeValue(forKey: device.id)
         LastReachedTVStore.save(device)
         discovery.refreshLastReachedRecord()
@@ -3892,6 +3925,7 @@ final class AppModel {
             guard ownsSession(adapter, epoch: epoch), pairingAttempt == attempt else { return false }
             recordSuccessfulConnection(resolvedDevice)
             log.add(.paired, at: Self.uptime)
+            connectionReport?.reach(.connected, at: Self.uptime)
 
             pairingRequirement = .none
             currentCapabilities = resolvedDevice.capabilities
@@ -4009,6 +4043,7 @@ final class AppModel {
                 do {
                     try await adapter.endPress(command)
                     self.deliveredPresses += 1
+                    if command.changesReadableState { self.readStateSoon(from: adapter, epoch: epoch) }
                 } catch {
                     guard self.ownsSession(adapter, epoch: epoch) else { return }
                     self.applyControlError(error)
@@ -4114,19 +4149,30 @@ final class AppModel {
 
     static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    /// Asks once, after quick presses have ended and the TV had time to act.
-    /// TVs that report changes by themselves have no answer to give here.
+    /// Asks after quick presses have ended and the TV had time to act, and now
+    /// and then after that. TVs that report changes by themselves have no
+    /// answer to give here, and are left alone.
     private func readStateSoon(from adapter: TVControlling, epoch: Int, after delay: TimeInterval = 0.6) {
         stateTask?.cancel()
-        stateTask = Task { @MainActor [weak self, adapter] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled, let state = await adapter.readState(),
-                  // A newer press makes this answer old.
-                  !Task.isCancelled,
-                  let self, self.ownsSession(adapter, epoch: epoch),
-                  self.connectionState == .connected || self.connectionState == .off else { return }
-            self.known.answered(state, at: Self.uptime)
-            if let power = state.powerState { self.connectionState = power }
+        stateTask = Task { @MainActor [weak self, weak adapter] in
+            var wait = delay
+            while true {
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                guard !Task.isCancelled, let source = adapter else { return }
+                let askedAt = Self.uptime
+                let state = await source.readState()
+                // A newer press makes this answer old.
+                guard !Task.isCancelled, let self, self.ownsSession(source, epoch: epoch),
+                      self.connectionState == .connected || self.connectionState == .off else { return }
+                if let state {
+                    self.known.answered(state, askedAt: askedAt, at: Self.uptime)
+                    if let power = state.powerState, power != self.connectionState { self.connectionState = power }
+                } else {
+                    self.known.forgetOldAnswers(at: Self.uptime)
+                    guard self.known.hasAnswers else { return }
+                }
+                wait = self.stateInterval
+            }
         }
     }
 
@@ -4364,7 +4410,7 @@ final class AppModel {
             lastFailedCommand = nil
             try await adapter.confirmLaunch()
             guard ownsSession(adapter, epoch: epoch) else { return false }
-            known.estimate(.foregroundApp) { $0.foregroundAppID = app.id }
+            known.estimate(.foregroundApp, at: Self.uptime) { $0.foregroundAppID = app.id }
             commandSucceeded()
             readStateSoon(from: adapter, epoch: epoch, after: 2)
             return true
@@ -4391,7 +4437,7 @@ final class AppModel {
             guard ownsSession(adapter, epoch: epoch) else { return false }
             // "Source" only opens the TV's own list.
             if !["source", "KEY_SOURCE"].contains(input.id) {
-                known.estimate(.input) { $0.inputID = input.id }
+                known.estimate(.input, at: Self.uptime) { $0.inputID = input.id }
             }
             commandSucceeded()
             readStateSoon(from: adapter, epoch: epoch, after: 1.5)
@@ -4553,6 +4599,7 @@ final class AppModel {
             let problem = problem(for: TVControlError.unreachable, deviceID: deviceID)
             connectionProblem = problem
             log.add(.problem(problem), at: Self.uptime)
+            connectionReport?.fail(problem)
             lastControlError =
                 userFacingMessage(from: message)
             scheduleReconnect(
@@ -4580,6 +4627,7 @@ final class AppModel {
             retireFailedSession(adapter)
             connectionProblem = .notAllowed
             log.add(.problem(.notAllowed), at: Self.uptime)
+            connectionReport?.fail(.notAllowed)
             lastControlError = message ??
                 "Your TV removed Orbit. Tap Reconnect and choose Allow on the TV."
         }
@@ -4716,6 +4764,7 @@ final class AppModel {
         pairingRequirement = .none
         connectionState = .unavailable
         connectionProblem = .noNetwork
+        connectionReport?.fail(.noNetwork)
         if repairRequiredDeviceID != currentDevice?.id {
             lastControlError = TVConnectionProblem.noNetworkMessage
         }

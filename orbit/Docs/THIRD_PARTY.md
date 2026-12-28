@@ -206,3 +206,29 @@ Read for the last pass, again without copying code or adding a package:
 | [pupnp/pupnp](https://github.com/pupnp/pupnp) | BSD-3-Clause | `194908b61d11` | License and revision only |
 | [neoge/vestel_vr_remote](https://github.com/neoge/vestel_vr_remote) | MIT | `2a02c4f3384f` | Never checks who is there, and tests with a key press. Orbit does neither |
 | [florianholzapfel/panasonic-viera](https://github.com/florianholzapfel/panasonic-viera) | MIT | `4f2cf51d3058` | File list only |
+
+## ashhart/Orbit, December 2026
+
+[ashhart/Orbit](https://github.com/ashhart/Orbit) at
+`8440ff243a18fb6cb7f99271cfe21acf4279d271`, an app that controls computers. Its
+owner allowed the reuse of their original code. **No file, passage or picture was
+copied.** Each item below is Orbit's own code for the same need.
+
+| Read there | Orbit's own answer |
+| --- | --- |
+| `Orbit/Model/ConnectionReport.swift` | `Orbit/Core/TVConnectionReport.swift`: eight steps, proven or not, for Share Diagnostics |
+| `Orbit/Model/WatchBridge.swift` and the Watch store | `WatchNews` in `Shared/WatchMessages.swift`: older news never replaces newer |
+| Status measurements and `StatusTests` | `TVKnownState`: answers have an age, and a missing answer isn't "off" |
+| `Orbit/Views/ProfileTransfer.swift` | `Orbit/Core/OrbitSettingsFile.swift`: size, version and content checks; no screen yet |
+| `OrbitUITests` with local test servers | `OrbitUITests/RemoteUITests.swift` with Orbit's own pretend Android TV |
+
+Before anything is ever copied from it:
+
+- The repository has no license file at this revision. A public repository
+  without one gives no rights by itself, so the owner's permission has to be in
+  writing, or a license has to be added.
+- Commit `8cd967b` is by another author (`0xmerkle`), whose permission the owner
+  can't give alone. It touches the status measurements.
+- `Packages/rootshell-vnc`, which holds the swipe recognizer, is a vendored
+  package with its own license and isn't the owner's original code.
+- The origin of its artwork is not stated.

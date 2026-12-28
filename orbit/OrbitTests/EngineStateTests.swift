@@ -40,7 +40,7 @@ final class KnownStateTests: XCTestCase {
         var known = TVKnownState(deviceID: "tv")
         let first = state { $0.foregroundAppID = "home"; $0.volume = 5 }
         known.connected(with: first, at: 0)
-        known.estimate(.foregroundApp) { $0.foregroundAppID = "netflix" }
+        known.estimate(.foregroundApp, at: 0.5) { $0.foregroundAppID = "netflix" }
         XCTAssertEqual(known.knowledge(of: .foregroundApp), .estimated)
         XCTAssertNil(known.confirmed.foregroundAppID)
 
@@ -49,7 +49,7 @@ final class KnownStateTests: XCTestCase {
         XCTAssertEqual(known.values.foregroundAppID, "netflix")
         known.report(state { $0.foregroundAppID = "netflix"; $0.volume = 6 }, at: 2)
         XCTAssertEqual(known.knowledge(of: .foregroundApp), .confirmed)
-        known.estimate(.foregroundApp) { $0.foregroundAppID = "netflix" }
+        known.estimate(.foregroundApp, at: 0.5) { $0.foregroundAppID = "netflix" }
         XCTAssertEqual(known.knowledge(of: .foregroundApp), .confirmed)
     }
 
@@ -92,6 +92,38 @@ final class KnownStateTests: XCTestCase {
         XCTAssertEqual(known.linkQuality, .slow)
     }
 
+    func testAnAnswerNeverReplacesNewsThatCameAfterTheQuestion() {
+        var known = TVKnownState(deviceID: "tv")
+        known.connected(with: TVLiveState(), at: 0)
+        known.answered(state { $0.foregroundAppID = "home"; $0.volume = 5 }, askedAt: 0, at: 1)
+        // Orbit opens an app while the next question is on its way.
+        known.estimate(.foregroundApp, at: 3) { $0.foregroundAppID = "netflix" }
+        known.answered(state { $0.foregroundAppID = "home"; $0.volume = 8 }, askedAt: 2, at: 4)
+        XCTAssertEqual(known.values.foregroundAppID, "netflix")
+        XCTAssertEqual(known.confirmed.volume, 8)
+        known.answered(state { $0.foregroundAppID = "netflix"; $0.volume = 8 }, askedAt: 5, at: 6)
+        XCTAssertEqual(known.confirmed.foregroundAppID, "netflix")
+    }
+
+    func testAnOldAnswerIsForgottenButAReportIsNot() {
+        var asked = TVKnownState(deviceID: "a")
+        asked.connected(with: TVLiveState(), at: 0)
+        asked.answered(state { $0.volume = 5; $0.powerState = .connected }, askedAt: 0, at: 10)
+        asked.forgetOldAnswers(at: 10 + TVKnownState.answerLifetime)
+        XCTAssertEqual(asked.confirmed.volume, 5)
+        asked.forgetOldAnswers(at: 11 + TVKnownState.answerLifetime)
+        XCTAssertEqual(asked.knowledge(of: .volume), .unknown)
+        // No answer isn't "off".
+        XCTAssertNil(asked.confirmed.powerState)
+        XCTAssertTrue(asked.isInContact)
+
+        // A TV that reports changes by itself would have said so.
+        var reports = TVKnownState(deviceID: "b")
+        reports.connected(with: state { $0.volume = 5 }, at: 0)
+        reports.forgetOldAnswers(at: 9_999)
+        XCTAssertEqual(reports.confirmed.volume, 5)
+    }
+
     /// Whatever happens in whatever order: nothing is confirmed without
     /// contact, and a confirmed volume is always the last one the TV gave.
     func testAnyOrderOfEventsKeepsTheRules() {
@@ -110,7 +142,7 @@ final class KnownStateTests: XCTestCase {
                 case 2 where known.isInContact && reports: known.report(state { $0.volume = volume }, at: time); last = volume
                 case 3 where known.isInContact && !reports: known.answered(state { $0.volume = volume }, at: time); last = volume
                 case 4: known.sent(.volumeUp, delivery: .transmitted, took: 0, at: time)
-                default: known.estimate(.input) { $0.inputID = "hdmi1" }
+                default: known.estimate(.input, at: time) { $0.inputID = "hdmi1" }
                 }
                 if known.isInContact {
                     XCTAssertEqual(known.confirmed.volume, last, "seed \(seed), step \(step)")
@@ -267,11 +299,16 @@ final class PretendTV: TVControlling {
     func connect() async throws -> TVConnectionInfo {
         log.append("connect")
         try await wait()
+        stages.forEach { onStage?($0) }
         if let connectError { throw connectError }
         return info
     }
     func disconnect() async { log.append("disconnect") }
-    func readState() async -> TVLiveState? { answer }
+    private(set) var questions = 0
+    func readState() async -> TVLiveState? { questions += 1; return answer }
+    var onStage: ((TVConnectionStage) -> Void)?
+    /// What it proves before it answers.
+    var stages: [TVConnectionStage] = []
     func send(_ command: RemoteCommand) async throws {
         try await wait()
         log.append(command.rawValue)
@@ -345,6 +382,60 @@ final class EngineModelTests: XCTestCase {
         await eventually("The volume was never read") { self.model.liveTVState.volume == 31 }
         XCTAssertEqual(tv.log.filter { $0 == "volumeUp" }.count, 3)
         XCTAssertEqual(model.knownState.knowledge(of: .volume), .confirmed)
+    }
+
+    func testTheVolumeIsReadAgainAfterAHeldButton() async {
+        let tv = await connected()
+        tv.answer = { var state = TVLiveState(); state.volume = 44; return state }()
+        let token = UUID()
+        model.nativeHold(.volumeUp, token: token, pressed: true)
+        await eventually("Never held") { tv.log.contains("hold volumeUp") }
+        model.nativeHold(.volumeUp, token: token, pressed: false)
+        await eventually("The new volume was never read") { self.model.liveTVState.volume == 44 }
+    }
+
+    /// Somebody uses the TV's own remote.
+    func testAChangeMadeWithoutOrbitIsNoticed() async {
+        let tv = await connected()
+        model.stateInterval = 0.02
+        tv.answer = { var state = TVLiveState(); state.volume = 12; return state }()
+        await eventually("Never read") { self.model.liveTVState.volume == 12 }
+        tv.answer = { var state = TVLiveState(); state.volume = 20; state.powerState = .off; return state }()
+        await eventually("The change was missed") { self.model.liveTVState.volume == 20 }
+        XCTAssertEqual(model.connectionState, .off)
+        // Silence says nothing about power.
+        tv.answer = nil
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertEqual(model.connectionState, .off)
+        XCTAssertEqual(tv.log, ["connect"])
+    }
+
+    func testATVThatCannotBeAskedIsLeftAlone() async {
+        let tv = await connected()
+        model.stateInterval = 0.01
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(tv.questions, 1)
+    }
+
+    func testTheReportSaysWhereTheConnectionStopped() async {
+        _ = await connected { $0.stages = [.network]; $0.connectError = TVControlError.otherDevice }
+        await eventually("Never failed") { self.model.connectionReport?.failure != nil }
+        XCTAssertEqual(model.connectionReport?.reached, .network)
+        XCTAssertEqual(model.connectionReport?.failure, .init(stage: .identity, isConfirmed: true))
+        XCTAssertFalse(model.connectionReport!.text.contains("192.0.2.7"))
+        XCTAssertFalse(model.connectionReport!.text.contains("Test TV"))
+    }
+
+    func testAnAttemptThatWasGivenUpReportsNothing() async {
+        let old = await connected()
+        let tell = old.onStage
+        XCTAssertEqual(model.connectionReport?.reached, .connected)
+        model.networkAvailabilityChanged(false)
+        model.networkAvailabilityChanged(true)
+        await eventually("Never came back") { self.model.connectionState == .connected && self.tvs.count > 1 }
+        let report = model.connectionReport
+        tell?(.connected)
+        XCTAssertEqual(model.connectionReport, report)
     }
 
     func testALostConnectionIsNotOffAndItsLateNewsIsIgnored() async {
@@ -493,6 +584,32 @@ final class WatchInboxTests: XCTestCase {
 
     /// The second copy may not say "done" while the first one failed.
     @MainActor
+    func testOlderNewsNeverReplacesNewerNews() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        var news = WatchNews()
+        XCTAssertTrue(news.accepts(start, now: start))
+        XCTAssertTrue(news.accepts(start + 5, now: start + 5))
+        XCTAssertFalse(news.accepts(start + 2, now: start + 6))
+        XCTAssertTrue(news.accepts(start + 5, now: start + 6), "The same news may arrive twice")
+        XCTAssertTrue(news.accepts(nil, now: start + 7), "An older iPhone app gives no time")
+        // Still true after the Watch app was closed.
+        var later = WatchNews(latest: news.latest)
+        XCTAssertFalse(later.accepts(start + 2, now: start + 60))
+    }
+
+    func testAClockThatWasSetBackDoesNotStopTheNews() {
+        let start = Date(timeIntervalSince1970: 100_000)
+        var news = WatchNews(latest: start)
+        XCTAssertTrue(news.accepts(start - 3_600, now: start - 3_599))
+        XCTAssertFalse(news.accepts(start - 3_700, now: start - 3_598))
+    }
+
+    func testAnAnswerFromAnOlderIPhoneAppCanBeRead() throws {
+        let old = try XCTUnwrap(WatchWire.decode(WatchReply.self, from: Data(#"{"snapshot":{"isPro":true,"apps":[]}}"#.utf8)))
+        XCTAssertNil(old.madeAt)
+        XCTAssertNotNil(WatchReply(snapshot: OrbitSnapshot()).madeAt)
+    }
+
     func testARequestThatArrivesTwiceRunsOnceAndGetsTheSameAnswer() async {
         let desk = WatchDesk(), press = WatchEnvelope(request: .press("power", tvID: "a"))
         var runs = 0

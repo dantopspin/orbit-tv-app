@@ -261,6 +261,7 @@ private struct SmartCastCredential: Codable {
 @MainActor
 final class VizioSmartCastAdapter: TVControlling {
     private(set) var device: TVDevice
+    var onStage: ((TVConnectionStage) -> Void)?
     private let expectedIdentity: String?
     private let emitter = TVAdapterEventEmitter()
     var events: AsyncStream<TVAdapterEvent> { emitter.stream }
@@ -321,6 +322,7 @@ final class VizioSmartCastAdapter: TVControlling {
             )
         }
         let identity = try await request("/state/device/deviceinfo").tvIdentity()
+        onStage?(.network)
         if let expectedIdentity, expectedIdentity != identity.id { throw TVControlError.otherDevice }
         // A canonical candidate also has to match the actual device.
         if let candidate = TVReconnectIdentity.expectedID(for: device), candidate != identity.id { throw TVControlError.otherDevice }
@@ -333,6 +335,7 @@ final class VizioSmartCastAdapter: TVControlling {
 
     func connect() async throws -> TVConnectionInfo {
         _ = try await identify()
+        onStage?(.identity)
         if let saved = try PairingCredentialStore.load(SmartCastCredential.self, platform: .vizio, deviceID: device.id) {
             guard trust?.fingerprint == saved.fingerprint else {
                 throw TVControlError.permissionDenied("The TV certificate changed. Forget the saved TV and pair again only if you recognize it.")

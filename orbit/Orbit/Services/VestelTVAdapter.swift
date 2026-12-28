@@ -102,6 +102,7 @@ final class VestelTVAdapter: TVControlling {
         "This TV doesn’t say which TV it is, so Orbit can’t be sure to press buttons on the right one."
 
     private(set) var device: TVDevice
+    var onStage: ((TVConnectionStage) -> Void)?
     private let expectedIdentity: String?
     private let http: VestelHTTP
     private let isReachable: @Sendable (String, UInt16) async -> Bool
@@ -142,6 +143,7 @@ final class VestelTVAdapter: TVControlling {
             try Task.checkCancellation()
             throw TVControlError.unreachable
         }
+        onStage?(.network)
         // Never press buttons on a different TV that took over this address.
         for expected in [expectedIdentity, TVReconnectIdentity.expectedID(for: device)] {
             if let expected, expected != tv.id { throw TVControlError.otherDevice }
@@ -154,6 +156,7 @@ final class VestelTVAdapter: TVControlling {
         address = nil
         let tv = try await readTV()
         try check(epoch)
+        onStage?(.identity)
         guard let proof = tv.proof else { throw TVControlError.permissionDenied(Self.namelessHelp) }
         let found = try await buttonAddress(of: tv)
         try check(epoch)
