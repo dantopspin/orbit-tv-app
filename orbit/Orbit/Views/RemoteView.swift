@@ -980,8 +980,9 @@ struct RemoteView: View {
             appModel.releaseAllNativeHolds()
             dismissControlErrorToast()
         }
-        .onChange(of: appModel.purchases.isPremium) { _, isPremium in
-            if !isPremium { mode = .dpad }
+        // Pro and what the TV can do are often known only after this opens.
+        .onChange(of: preferredMode) { _, preferred in
+            mode = preferred
         }
         .onChange(of: keepScreenAwake) { _, value in
             UIApplication.shared.isIdleTimerDisabled = value
