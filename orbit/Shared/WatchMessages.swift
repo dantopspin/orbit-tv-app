@@ -53,6 +53,26 @@ final class WatchDesk {
     }
 }
 
+/// Decides which of the iPhone's news still counts. It arrives in two ways, as
+/// an answer and in the background, and the slower one can be older.
+struct WatchNews {
+    /// When the iPhone made what the Watch shows.
+    private(set) var latest: Date?
+
+    init(latest: Date? = nil) { self.latest = latest }
+
+    /// News without a time comes from an older Orbit on the iPhone, where all
+    /// of it counts.
+    mutating func accepts(_ madeAt: Date?, now: Date = .now) -> Bool {
+        guard let madeAt else { return true }
+        // A time that hasn't come yet was made before the clock was set back.
+        // Holding on to it would turn away everything until then.
+        if let latest, madeAt < latest, latest <= now.addingTimeInterval(1) { return false }
+        latest = madeAt
+        return true
+    }
+}
+
 struct WatchReply: Codable, Equatable {
     enum Problem: String, Codable {
         case noTV, noAnswer, other
@@ -64,10 +84,13 @@ struct WatchReply: Codable, Equatable {
     var message: String?
     /// Whether something is playing, when the TV says so.
     var isPlaying: Bool?
+    /// When the snapshot was made.
+    var madeAt: Date? = .now
 }
 
 enum WatchWire {
     static let snapshotKey = "snapshot"
+    static let madeAtKey = "madeAt"
 
     static func encode<Value: Encodable>(_ value: Value) -> Data {
         (try? JSONEncoder().encode(value)) ?? Data()

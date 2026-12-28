@@ -26,12 +26,17 @@ final class WatchRemote: NSObject {
     @ObservationIgnored private var nextIsPlay = false
     /// Requests the iPhone hasn't answered yet.
     @ObservationIgnored private var unanswered: Set<UUID> = []
+    /// The question for the current TV that is still open. One is enough.
+    @ObservationIgnored private var openRefresh: UUID?
+    @ObservationIgnored private var news: WatchNews
 
     private static let savedKey = "snapshot"
+    private static let madeAtKey = "snapshotMadeAt"
 
     override init() {
         let saved = UserDefaults.standard.data(forKey: Self.savedKey)
         snapshot = saved.flatMap { WatchWire.decode(OrbitSnapshot.self, from: $0) } ?? OrbitSnapshot()
+        news = WatchNews(latest: UserDefaults.standard.object(forKey: Self.madeAtKey) as? Date)
         super.init()
         WCSession.default.delegate = self
         WCSession.default.activate()
@@ -77,7 +82,9 @@ final class WatchRemote: NSObject {
         guard session.activationState == .activated, session.isReachable else {
             return show(.noPhone)
         }
+        if request == .refresh, openRefresh != nil { return }
         let id = UUID()
+        if request == .refresh { openRefresh = id }
         unanswered.insert(id)
         session.sendMessageData(WatchWire.encode(WatchEnvelope(id: id, request: request))) { [weak self] data in
             Task { @MainActor in self?.receive(WatchWire.decode(WatchReply.self, from: data), to: id) }
@@ -95,15 +102,16 @@ final class WatchRemote: NSObject {
 
     private func giveUp(on id: UUID) {
         guard unanswered.remove(id) != nil else { return }
+        if openRefresh == id { openRefresh = nil }
         show(.noPhone)
     }
 
     private func receive(_ reply: WatchReply?, to id: UUID) {
-        // Even a late answer is the newest news there is.
         unanswered.remove(id)
+        if openRefresh == id { openRefresh = nil }
         guard let reply else { return show(.other("Update Orbit on your iPhone.")) }
-        keep(reply.snapshot)
-        if let isPlaying = reply.isPlaying { nextIsPlay = !isPlaying }
+        // A late answer can be older than what came in the meantime.
+        if keep(reply.snapshot, madeAt: reply.madeAt), let isPlaying = reply.isPlaying { nextIsPlay = !isPlaying }
         switch reply.problem {
         case nil:
             problem = nil
@@ -120,10 +128,15 @@ final class WatchRemote: NSObject {
         isRetrying = false
     }
 
-    private func keep(_ newSnapshot: OrbitSnapshot) {
-        guard snapshot != newSnapshot else { return }
+    /// Returns whether this was news.
+    @discardableResult
+    private func keep(_ newSnapshot: OrbitSnapshot, madeAt: Date?) -> Bool {
+        guard news.accepts(madeAt) else { return false }
+        UserDefaults.standard.set(news.latest, forKey: Self.madeAtKey)
+        guard snapshot != newSnapshot else { return true }
         snapshot = newSnapshot
         UserDefaults.standard.set(WatchWire.encode(newSnapshot), forKey: Self.savedKey)
+        return true
     }
 }
 
@@ -137,8 +150,9 @@ extension WatchRemote: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext context: [String: Any]) {
         guard let data = context[WatchWire.snapshotKey] as? Data,
               let snapshot = WatchWire.decode(OrbitSnapshot.self, from: data) else { return }
+        let madeAt = context[WatchWire.madeAtKey] as? Date
         Task { @MainActor in
-            self.keep(snapshot)
+            guard self.keep(snapshot, madeAt: madeAt) else { return }
             if self.problem == .noTV, snapshot.tvID != nil { self.problem = nil }
         }
     }
