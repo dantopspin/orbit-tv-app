@@ -4,6 +4,7 @@ import Security
 @MainActor
 final class LGWebOSAdapter: NSObject, TVControlling {
     private(set) var device: TVDevice
+    var onStage: ((TVConnectionStage) -> Void)?
     private let expectedIdentity: String?
 
     private static let securePort = 3001
@@ -154,10 +155,12 @@ final class LGWebOSAdapter: NSObject, TVControlling {
         do {
             let identified = try await identify()
             try checkConnection(generation)
+            onStage?(.network)
             if let expectedIdentity, identified.id != expectedIdentity {
                 throw TVControlError.otherDevice
             }
             device = identified
+            onStage?(.identity)
 
             let registered = try await connect(
                 using: "wss",
@@ -564,6 +567,7 @@ final class LGWebOSAdapter: NSObject, TVControlling {
             }
             try Task.checkCancellation()
             guard self.transport === transport else { throw CancellationError() }
+            onStage?(.negotiation)
 
             switch LGRegistrationEvent.parse(try decode(data)) {
             case .ignore:

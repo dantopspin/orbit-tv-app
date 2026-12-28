@@ -170,6 +170,7 @@ final class PanasonicVieraAdapter: TVControlling {
         "Your TV isn’t accepting a phone remote. In the TV’s menu, open Network, then TV Remote App Settings, and turn it on. Then try again."
 
     private(set) var device: TVDevice
+    var onStage: ((TVConnectionStage) -> Void)?
     private let expectedIdentity: String?
     private let http: VestelHTTP
     private var generation = 0
@@ -192,9 +193,11 @@ final class PanasonicVieraAdapter: TVControlling {
         } catch {
             throw try Self.controlError(error)
         }
+        onStage?(.network)
         for expected in [expectedIdentity, TVReconnectIdentity.expectedID(for: device)] {
             if let expected, expected != found.tv.id { throw TVControlError.otherDevice }
         }
+        onStage?(.identity)
         guard !found.actions.needsEncryption else { throw TVControlError.permissionDenied(Self.encryptedHelp) }
         guard found.actions.takesKeys else { throw TVControlError.permissionDenied(Self.remoteOffHelp) }
         return found.tv.device(found.actions)
