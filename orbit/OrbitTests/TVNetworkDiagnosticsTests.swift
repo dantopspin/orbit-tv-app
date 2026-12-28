@@ -140,13 +140,13 @@ final class TVNetworkDiagnosticsTests: XCTestCase {
         listener.newConnectionHandler = { $0.cancel() }
         let port = try await listener.startAndWait()
 
-        let whileOpen = await LocalTCPProbe.refuses(host: "127.0.0.1", port: port, timeout: 2)
-        XCTAssertFalse(whileOpen)
+        let whileOpen = await LocalTCPProbe.answer(host: "127.0.0.1", port: port, timeout: 2)
+        XCTAssertEqual(whileOpen, .open)
 
         listener.cancel()
         try await Task.sleep(nanoseconds: 200_000_000)
-        let whenClosed = await LocalTCPProbe.refuses(host: "127.0.0.1", port: port, timeout: 2)
-        XCTAssertTrue(whenClosed)
+        let whenClosed = await LocalTCPProbe.answer(host: "127.0.0.1", port: port, timeout: 2)
+        XCTAssertEqual(whenClosed, .refused)
     }
 
     func testAndroidTakesPriorityOverADB() {
@@ -194,26 +194,115 @@ extension TVNetworkDiagnosticsTests {
     func testBoundedProbeBatchDeduplicatesPortsAndKeepsOnlyAnswers() async {
         let recorder = ProbeConcurrencyRecorder()
         let ports: [UInt16] = [1, 2, 3, 4, 5, 6, 7, 8, 1, 2]
-        let open = await TVNetworkDiagnostics.probePorts(
+        let answers = await TVNetworkDiagnostics.probePorts(
             host: "192.168.1.24",
             ports: ports
         ) { _, port in
             await recorder.begin(port)
             try? await Task.sleep(nanoseconds: 10_000_000)
             await recorder.end()
-            return port.isMultiple(of: 2)
+            return port.isMultiple(of: 2) ? .open : .silent
         }
         let (peak, seen) = await recorder.report()
-        XCTAssertEqual(open, Set<UInt16>([2, 4, 6, 8]))
+        XCTAssertEqual(Set(answers.filter { $0.value == .open }.keys), Set<UInt16>([2, 4, 6, 8]))
         XCTAssertEqual(seen.sorted(), Array(1...8).map { UInt16($0) })
         XCTAssertLessThanOrEqual(peak, 4)
     }
 
     func testEmptyProbeBatchDoesNotCallTransport() async {
-        let open = await TVNetworkDiagnostics.probePorts(host: "192.168.1.24", ports: []) { _, _ in
+        let answers = await TVNetworkDiagnostics.probePorts(host: "192.168.1.24", ports: []) { _, _ in
             XCTFail("Empty batches must not open sockets")
-            return true
+            return .open
         }
-        XCTAssertTrue(open.isEmpty)
+        XCTAssertTrue(answers.isEmpty)
+    }
+}
+
+// A copy of what was measured on a real X96Q PRO box on 28 December 2026:
+// it answers pings, sometimes only after seconds, refuses every port Orbit
+// knows, and announces no Android TV service. Its settings list Android TV
+// Remote Service as installed and enabled. The answers here are SIMULATED.
+
+private actor PretendX96Q {
+    /// How long the box takes to say "closed". A look that gives up sooner
+    /// sees nothing, like the real thing.
+    let delay: TimeInterval
+    private(set) var looks: [UInt16: Int] = [:]
+
+    init(delay: TimeInterval = 0.03) { self.delay = delay }
+
+    func look(_ port: UInt16, _ timeout: TimeInterval) -> TVAddressAnswer {
+        looks[port, default: 0] += 1
+        return delay <= timeout ? .refused : .silent
+    }
+}
+
+extension TVNetworkDiagnosticsTests {
+    private func check(_ box: PretendX96Q) async -> TVDiagnosticsReport {
+        await TVNetworkDiagnostics.probe(
+            host: "192.168.1.24", look: { _, port, timeout in await box.look(port, timeout) }, legacyServices: { 0 }
+        )
+    }
+
+    func testABoxWithAStoppedRemoteServiceIsExplained() async {
+        let box = PretendX96Q()
+        let report = await check(box)
+
+        XCTAssertTrue(report.openFindings.isEmpty)
+        XCTAssertEqual(report.closedPorts, Set(TVNetworkDiagnostics.servicePorts.map(\.port)))
+        XCTAssertTrue(report.headline.hasPrefix("A device is on at this address"), report.headline)
+        // Nothing it did shows a brand or a pairing problem.
+        for wrong in ["Samsung", "LG", "Roku", "Fire TV", "pairing", "code"] {
+            XCTAssertFalse(report.headline.contains(wrong), report.headline)
+        }
+        // The quick looks once each, and the patient one. Nothing is retried.
+        let looks = await box.looks
+        XCTAssertEqual(looks[6467], 1)
+        XCTAssertLessThanOrEqual(looks.values.reduce(0, +), TVNetworkDiagnostics.servicePorts.count + 1)
+    }
+
+    func testABoxThatNeedsSecondsToAnswerIsNotCalledOff() async {
+        // The average of the first ping test. The quick looks all miss it.
+        let report = await check(PretendX96Q(delay: 3.438))
+
+        XCTAssertEqual(report.closedPorts, [6466])
+        XCTAssertTrue(report.headline.hasPrefix("A device is on at this address"), report.headline)
+    }
+
+    func testAnAddressThatNeverAnswersIsNotCalledClosed() async {
+        let report = await check(PretendX96Q(delay: 60))
+
+        XCTAssertTrue(report.closedPorts.isEmpty)
+        XCTAssertTrue(report.headline.contains("No TV services answered"), report.headline)
+    }
+
+    func testAClosedPortIsNotDescribedAsSilence() {
+        for kind in TVServiceKind.allCases {
+            let closed = TVNetworkDiagnostics.note(for: kind, answered: false, closed: true, remoteServiceAnswered: false)
+            XCTAssertTrue(closed.hasPrefix("Closed"), closed)
+            let silent = TVNetworkDiagnostics.note(for: kind, answered: false, remoteServiceAnswered: false)
+            XCTAssertFalse(silent.contains("Closed"), silent)
+        }
+    }
+
+    @MainActor
+    func testTypingTheAddressOfSuchABoxAddsNoTVAndEnds() async {
+        let box = PretendX96Q()
+        var sources = DiscoverySources.offline
+        sources.diagnose = { host in
+            await TVNetworkDiagnostics.probe(
+                host: host, look: { _, port, timeout in await box.look(port, timeout) }, legacyServices: { 0 }
+            )
+        }
+        let discovery = DiscoveryService(sources: sources)
+
+        let device = await discovery.addManualTV(host: "192.168.1.24")
+
+        XCTAssertNil(device, "Without a TV there is nothing to pair with")
+        XCTAssertTrue(discovery.devices.isEmpty)
+        XCTAssertFalse(discovery.isSearching)
+        XCTAssertFalse(discovery.localNetworkDenied)
+        XCTAssertEqual(discovery.lastError, discovery.lastDiagnostics?.headline)
+        XCTAssertEqual(discovery.lastDiagnostics?.closedPorts.contains(6466), true)
     }
 }

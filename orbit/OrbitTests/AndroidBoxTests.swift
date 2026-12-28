@@ -86,6 +86,24 @@ final class AndroidBoxTests: XCTestCase {
         try await pairAndPress()
     }
 
+    /// The X96Q PRO of December 2026: on, but both of its ports are closed.
+    func testABoxWithAStoppedRemoteServiceIsNamedAndNeverAsksForACode() async throws {
+        try await start()
+        box.stop()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let adapter = makeAdapter()
+
+        do {
+            let info = try await adapter.connect()
+            XCTFail("Nothing is listening, but got \(info)")
+        } catch TVControlError.transport(let message) {
+            XCTAssertTrue(message.hasPrefix("No remote service."), message)
+        }
+
+        XCTAssertFalse(isPaired("box"))
+        XCTAssertEqual(box.pairingsStarted, 0)
+    }
+
     func testPairingRepliesMayArriveInOnePiece() async throws {
         try await start { $0.sendsWholeReplies = true }
         try await pairAndPress()
