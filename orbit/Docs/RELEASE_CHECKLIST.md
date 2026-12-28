@@ -18,7 +18,7 @@ the Apple account. "Ready" means that the project side is finished.
 4. **Profiles.** Automatic signing makes them. The upload needs a distribution
    certificate, which Xcode can create.
 5. **Archive.** Product > Archive, then Distribute App > TestFlight. The version
-   is 1.2.0 (13). App Store Connect already has 11 and 12.
+   is 1.2.0 (14). App Store Connect already has 11, 12 and 13.
 6. **Check the archive** before uploading:
    `./check-package.sh <archive>/Products/Applications/Orbit.app`
 
