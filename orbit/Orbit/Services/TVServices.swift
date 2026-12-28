@@ -1895,6 +1895,8 @@ final class PurchaseManager {
         #if DEBUG
         // The App Store can stay silent, such as on a new simulator.
         isPremium = UserDefaults.standard.bool(forKey: AppSettings.Keys.premiumOverride)
+        // The switch decides, so nothing has to wait for the App Store.
+        entitlementsResolved = isPremium
         #endif
         updatesTask = observeTransactions()
         Task { await refresh() }

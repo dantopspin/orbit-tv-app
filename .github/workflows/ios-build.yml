@@ -387,8 +387,8 @@ jobs:
           CODE_SIGN_STYLE=Manual
           DEVELOPMENT_TEAM=
           -test-timeouts-enabled YES
-          -default-test-execution-time-allowance 120
-          -maximum-test-execution-time-allowance 120
+          -default-test-execution-time-allowance 180
+          -maximum-test-execution-time-allowance 180
           -resultBundlePath "$RUNNER_TEMP/results/purchases.xcresult"
           -only-testing:OrbitTests/StoreKitFlowTests
           test-without-building

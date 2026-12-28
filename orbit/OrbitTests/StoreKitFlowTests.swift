@@ -39,6 +39,27 @@ final class StoreKitFlowTests: XCTestCase {
         return try await within(30, "Buying \(productID)") { try await session.buyProduct(identifier: productID).id }
     }
 
+    /// The test store's first list of what it sold took between 20 and 73 seconds
+    /// on GitHub's machines, and later ones almost none. That is its time, not
+    /// Orbit's, so Orbit's own limit starts after it. A question can also be
+    /// lost, so it is asked again, as Orbit does.
+    private func storeAnswers() async throws {
+        try await within(90, "Listing what the test store sold") {
+            try await withCheckedThrowingContinuation { continuation in
+                let once = Once<Void>(continuation)
+                // Apart from each other, so a lost one holds up nothing.
+                for wait in stride(from: 0, to: 90, by: 10) {
+                    Task {
+                        try? await Task.sleep(for: .seconds(wait))
+                        guard once.isWaiting else { return }
+                        for await _ in Transaction.currentEntitlements {}
+                        once.finish(.success(()))
+                    }
+                }
+            }
+        }
+    }
+
     private struct TooSlow: Error, CustomStringConvertible {
         let what: String
         var description: String { what }
@@ -62,6 +83,7 @@ final class StoreKitFlowTests: XCTestCase {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<T, any Error>?
         init(_ continuation: CheckedContinuation<T, any Error>) { self.continuation = continuation }
+        var isWaiting: Bool { lock.withLock { continuation != nil } }
         func finish(_ result: Result<T, any Error>) {
             let waiting = lock.withLock { defer { continuation = nil }; return continuation }
             waiting?.resume(with: result)
@@ -92,6 +114,7 @@ final class StoreKitFlowTests: XCTestCase {
 
     func testLifetimeGivesProUntilItIsRefunded() async throws {
         let transactionID = try await buy(PurchaseManager.lifetimeID)
+        try await storeAnswers()
         let purchases = await purchases("Lifetime gave no Pro") { $0.hasLifetime }
         XCTAssertTrue(purchases.isPremium)
         try session.refundTransaction(identifier: UInt(transactionID))
@@ -100,12 +123,7 @@ final class StoreKitFlowTests: XCTestCase {
 
     func testASubscriptionGivesProUntilItExpires() async throws {
         _ = try await buy(PurchaseManager.yearlyID)
-        // After its first sale the test store syncs before it answers, which took
-        // over 20 seconds on a slow machine. That is its time, not Orbit's, so
-        // Orbit's own limit starts when the store is ready.
-        try await within(40, "Listing what the test store sold") {
-            for await _ in Transaction.currentEntitlements {}
-        }
+        try await storeAnswers()
         let purchases = await purchases("Yearly gave no Pro") { $0.activeProductID == PurchaseManager.yearlyID }
         try session.expireSubscription(productIdentifier: PurchaseManager.yearlyID)
         await wait("An ended subscription kept Pro", purchases) { !$0.isPremium }
