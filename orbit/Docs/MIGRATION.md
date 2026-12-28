@@ -91,4 +91,4 @@ future explicit user-facing repair flow; new in-memory changes in that case
 are not persisted. Do not suggest deleting or reinstalling the app as a
 migration fix. The published app's storage schema still needs verification.
 
-The project is now at `1.2.0` build `13`, because App Store Connect already has `1.2.0` build `12`. Every new upload needs a higher build number.
+The project is now at `1.2.0` build `14`, because App Store Connect already has `1.2.0` build `13`. Every new upload needs a higher build number.
